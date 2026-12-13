@@ -36,8 +36,29 @@
 
 测试助手会自动切换为**独立交付测试裁判**模式，严格遵守“**只测不改**”红线（严禁修改业务源码、测试源码、构建/生产配置或数据库/数据文件）：
 1. **自动适配测试基准**：优先对齐 `specs/project.md` 与 `specs/current/` 权威文档；若当前配套项目尚未完成 `specs/current/` 建档，会自动只读扫描源码推导核心功能清单。
-2. **全量体检 + 跨模块边界排查**：真实运行构建、Lint、全部测试，并排查主链路串联、空值边界、持久化刷新、跨模块回归与错误兜底。
+2. **全量体检 + 跨模块边界排查 + 界面实操自动探测**：真实运行构建、Lint、全部测试，并排查主链路串联、空值边界、持久化刷新、跨模块回归与错误兜底；同时自动探测当前会话是否已配置浏览器或桌面操控工具（如 `@playwright/mcp`、`chrome-devtools-mcp`、`Windows-MCP` 或桌面 Computer Use）：
+   - **已配置时**：在安全边界内（仅限被测应用窗口与本机测试地址，测完关闭临时进程）真实启动产品点测核心流程，采集 Console/Network 报错并保存实测截图至 `qa/reports/artifacts/`；
+   - **未配置时**：自动降级为代码与接口探测 + 人工终检清单，不阻塞测试流程。
 3. **报告与缺陷单落盘 + 门禁校验**：在 `qa/reports/` 生成完整测试报告（`YYYY-MM-DD-release-test.md`）与缺陷单（存在缺陷时生成 `YYYY-MM-DD-defects.md`），运行 `node .dev-coach/scripts/qa-check.mjs` 校验完整性，最后用大白话给出 `建议交付` / `带条件交付` / `暂不建议交付` 结论与人工终检清单；发现任何问题均需**经用户明确确认后再切换至 `06-bug-fix` 修复**。
+
+> **可选本机界面实测配置（按需装在本机，套件仓库依然零外部依赖）**：
+> - **Cursor**（在项目或全局 MCP 配置中按需添加）：
+>   ```json
+>   {
+>     "mcpServers": {
+>       "playwright": { "command": "npx", "args": ["@playwright/mcp@latest"] },
+>       "chrome-devtools": { "command": "npx", "args": ["chrome-devtools-mcp@latest"] },
+>       "windows-mcp": { "command": "uvx", "args": ["windows-mcp", "serve"] }
+>     }
+>   }
+>   ```
+> - **Codex CLI**（按需执行一条即可）：
+>   ```bash
+>   codex mcp add playwright npx "@playwright/mcp@latest"
+>   codex mcp add chrome-devtools npx chrome-devtools-mcp@latest
+>   codex mcp add windows-mcp uvx windows-mcp serve
+>   ```
+> - **视觉复杂界面补充**：网页 Canvas/复杂排版可配合 `Midscene.js`，Windows 自绘无控件树界面可配合 `UI-TARS` 纯视觉 Computer Use。
 
 > **配套使用说明**：当前阶段 `/ceshijiaofu` 交付测试助手作为 Dev Coach 的配套组件一并部署（暂不做单独部署到未使用过开发助手的外部项目，后续版本再支持独立部署）。
 

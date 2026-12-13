@@ -983,7 +983,36 @@ function isSingleSegmentUnbounded(segment) {
   }
   if (/^(?:npm|pnpm|yarn|bun)$/i.test(cmd)) {
     const subArgs = tokens.slice(idx + 1).map((t) => t.toLowerCase());
-    const nonFlagArgs = subArgs.filter((a) => !a.startsWith('-'));
+    const valueTakingFlags = new Set([
+      '--prefix',
+      '-c',
+      '--cwd',
+      '--filter',
+      '-f',
+      '--workspace',
+      '-w',
+      '--workspaces',
+      '--dir',
+      '--userconfig',
+      '--cache',
+      '--loglevel',
+      '--registry',
+    ]);
+    const nonFlagArgs = [];
+    for (let i = 0; i < subArgs.length; i += 1) {
+      const a = subArgs[i];
+      if (a === '--') {
+        nonFlagArgs.push(...subArgs.slice(i + 1));
+        break;
+      }
+      if (a.startsWith('-')) {
+        if (!a.includes('=') && valueTakingFlags.has(a) && i + 1 < subArgs.length) {
+          i += 1;
+        }
+        continue;
+      }
+      nonFlagArgs.push(a);
+    }
     const firstNonFlag = nonFlagArgs[0] || '';
     if (UNBOUNDED_SCRIPT_NAME_RE.test(firstNonFlag)) {
       return true;
@@ -1440,8 +1469,46 @@ async function runTakeover(opts) {
       if (fs.existsSync(targetDir) && fs.readdirSync(targetDir).length > 0) {
         throw new Error(`目标目录已存在且非空: ${targetDir}（请指定新的 --target 目录）`);
       }
-      fs.mkdirSync(targetDir, { recursive: true });
-      fs.cpSync(sourceDir, targetDir, { recursive: true });
+      const sourceGitPath = path.join(sourceDir, '.git');
+      const sourceGitIsFile = fs.existsSync(sourceGitPath) && fs.statSync(sourceGitPath).isFile();
+      if (sourceGitIsFile) {
+        const createdTargetDir = !fs.existsSync(targetDir);
+        const copyWithoutGitPointer = () => {
+          fs.mkdirSync(targetDir, { recursive: true });
+          fs.cpSync(sourceDir, targetDir, {
+            recursive: true,
+            filter: (p) => path.resolve(p) !== path.resolve(sourceGitPath),
+          });
+        };
+        try {
+          if (isGitRepoRoot(sourceDir) && hasHeadCommit(sourceDir)) {
+            fs.mkdirSync(path.dirname(targetDir), { recursive: true });
+            runGit(path.dirname(targetDir), ['clone', '--no-hardlinks', '--no-checkout', sourceDir, targetDir], {
+              timeout: 60000,
+            });
+            runGit(targetDir, ['read-tree', 'HEAD']);
+            copyWithoutGitPointer();
+            tryGit(targetDir, ['update-index', '-q', '--refresh']);
+          } else if (isGitRepoRoot(sourceDir)) {
+            copyWithoutGitPointer();
+            runGit(targetDir, ['init']);
+            const sym = tryGit(sourceDir, ['symbolic-ref', '--short', 'HEAD']);
+            if (sym.ok && sym.out) {
+              tryGit(targetDir, ['symbolic-ref', 'HEAD', `refs/heads/${sym.out}`]);
+            }
+          } else {
+            copyWithoutGitPointer();
+          }
+        } catch (err) {
+          if (createdTargetDir && fs.existsSync(targetDir)) {
+            fs.rmSync(targetDir, { recursive: true, force: true });
+          }
+          throw err;
+        }
+      } else {
+        fs.mkdirSync(targetDir, { recursive: true });
+        fs.cpSync(sourceDir, targetDir, { recursive: true });
+      }
     }
   }
 
@@ -1981,6 +2048,84 @@ function computeStealthKitStatusClean(
   });
 }
 
+function collectHeadRuntimeKitPaths(targetDir) {
+  const paths = new Set();
+  if (!hasHeadCommit(targetDir)) return paths;
+  const headRuntimeRes = tryGitRaw(targetDir, [
+    'ls-tree',
+    '-r',
+    '--name-only',
+    '-z',
+    'HEAD',
+    '--',
+    '.dev-coach',
+    '.dev-coach-tmp',
+  ]);
+  if (headRuntimeRes.ok && headRuntimeRes.out) {
+    for (const p of headRuntimeRes.out.split('\0')) {
+      if (p) paths.add(normalizePathSlashes(p));
+    }
+  }
+  return paths;
+}
+
+function shouldUpdateHeadAgentsFile(targetDir, agentsPath, shouldCheck) {
+  if (!shouldCheck || !fs.existsSync(agentsPath) || !isPathInHead(targetDir, 'AGENTS.md')) {
+    return false;
+  }
+  try {
+    const headAgentsBuf = execFileSync('git', ['show', 'HEAD:AGENTS.md'], {
+      cwd: targetDir,
+      stdio: ['ignore', 'pipe', 'pipe'],
+      env: buildGitEnv(),
+    });
+    const diskAgentsBuf = fs.readFileSync(agentsPath);
+    return Buffer.compare(headAgentsBuf, diskAgentsBuf) !== 0;
+  } catch {
+    return false;
+  }
+}
+
+function rewriteHeadRemovingKitFiles(targetDir, headKitFilesToRemove, shouldUpdateAgentsInHead, commitMessage) {
+  if (headKitFilesToRemove.size === 0 && !shouldUpdateAgentsInHead) return;
+  const tmpIndex = path.join(os.tmpdir(), `dev-coach-head-${process.pid}-${Date.now()}.idx`);
+  const indexEnv = { GIT_INDEX_FILE: tmpIndex };
+  try {
+    runGit(targetDir, ['read-tree', 'HEAD'], { env: indexEnv });
+    const removeList = [...headKitFilesToRemove];
+    for (let i = 0; i < removeList.length; i += 100) {
+      runGit(targetDir, ['update-index', '--force-remove', '--', ...removeList.slice(i, i + 100)], {
+        env: indexEnv,
+      });
+    }
+    if (shouldUpdateAgentsInHead) {
+      runGit(targetDir, ['add', '--', 'AGENTS.md'], { env: indexEnv });
+    }
+    const newTree = runGit(targetDir, ['write-tree'], { env: indexEnv }).trim();
+    const headTree = runGit(targetDir, ['rev-parse', 'HEAD^{tree}']).trim();
+    if (newTree !== headTree) {
+      const idArgs = getCommitIdentityArgs(targetDir);
+      const parentHead = runGit(targetDir, ['rev-parse', 'HEAD']).trim();
+      const newCommit = runGit(targetDir, [
+        ...idArgs,
+        'commit-tree',
+        newTree,
+        '-p',
+        parentHead,
+        '-m',
+        commitMessage,
+      ]).trim();
+      runGit(targetDir, ['update-ref', 'HEAD', newCommit]);
+      const resetPaths = [...removeList, ...(shouldUpdateAgentsInHead ? ['AGENTS.md'] : [])];
+      for (let i = 0; i < resetPaths.length; i += 100) {
+        tryGit(targetDir, ['reset', 'HEAD', '--', ...resetPaths.slice(i, i + 100)]);
+      }
+    }
+  } finally {
+    fs.rmSync(tmpIndex, { force: true });
+  }
+}
+
 function runMode(opts) {
   const targetDir = path.resolve(opts.target);
   if (!fs.existsSync(targetDir)) {
@@ -1995,6 +2140,12 @@ function runMode(opts) {
   if (!continueState && !stateObj) {
     throw new Error('当前目录尚未接管托管（未找到 .dev-coach/continue-state.json 或 state.json）');
   }
+  const manifestObj = readJsonFileSafe(path.join(targetDir, '.dev-coach', 'manifest.json'));
+  const manifestManagesAgents = Boolean(
+    manifestObj &&
+      manifestObj.files &&
+      (manifestObj.files['AGENTS.md#dev-coach'] || manifestObj.files['AGENTS.md#qa-coach'])
+  );
 
   const previousMode =
     (continueState && continueState.mode) ||
@@ -2005,6 +2156,12 @@ function runMode(opts) {
   const preExistingTrackedSet = new Set(
     (continueState && Array.isArray(continueState.preExistingTrackedKitFiles)
       ? continueState.preExistingTrackedKitFiles
+      : []
+    ).map(normalizePathSlashes)
+  );
+  const preExistingUntrackedSet = new Set(
+    (continueState && Array.isArray(continueState.preExistingUntrackedKitDirFiles)
+      ? continueState.preExistingUntrackedKitDirFiles
       : []
     ).map(normalizePathSlashes)
   );
@@ -2023,6 +2180,10 @@ function runMode(opts) {
     targetMode === 'managed' &&
     (stateModeDrifted || !fs.existsSync(agentsPath) || !diskHasAgentsMarkers);
 
+  const stateCreatedAgentsMd = Boolean(
+    (continueState && continueState.createdAgentsMd) || (stateObj && stateObj.createdAgentsMd)
+  );
+
   if (previousMode === targetMode && !hasStealthDrift && !hasManagedDrift) {
     if (targetMode === 'stealth' && isGit) {
       upsertStealthExclude(targetDir);
@@ -2030,7 +2191,7 @@ function runMode(opts) {
     const kitStatusClean =
       isGit && targetMode === 'stealth'
         ? computeStealthKitStatusClean(targetDir, continueState, agentsPath, {
-            nextCreatedAgentsMd: Boolean(continueState && continueState.createdAgentsMd),
+            nextCreatedAgentsMd: stateCreatedAgentsMd,
           })
         : true;
     return {
@@ -2046,9 +2207,12 @@ function runMode(opts) {
   const wasUserTrackedAgents =
     continueState && typeof continueState.trackedAgents === 'boolean'
       ? continueState.trackedAgents
-      : isGit && isPathInHead(targetDir, 'AGENTS.md');
+      : isGit &&
+        !stateCreatedAgentsMd &&
+        !(manifestManagesAgents && !continueState && !hasAgentsBackup) &&
+        isPathInHead(targetDir, 'AGENTS.md');
   const preExistingAgents = Boolean((continueState && continueState.preExistingAgents) || hasAgentsBackup);
-  let nextCreatedAgentsMd = Boolean(continueState && continueState.createdAgentsMd);
+  let nextCreatedAgentsMd = stateCreatedAgentsMd;
   let deletedAgentsInStealth = false;
 
   if (targetMode === 'managed') {
@@ -2077,6 +2241,8 @@ function runMode(opts) {
     const hadCreatedAgentsMd = nextCreatedAgentsMd;
     const diskHadMarkers =
       fs.existsSync(agentsPath) && hasAgentsKitMarkers(fs.readFileSync(agentsPath, 'utf8'));
+    const stagedHadMarkers =
+      isGit && hasAgentsKitMarkers(getStagedFileContent(targetDir, 'AGENTS.md'));
     const devCoachAgentsPath = path.join(targetDir, '.dev-coach', 'AGENTS.dev-coach.md');
     if (!fs.existsSync(devCoachAgentsPath)) {
       const { devEntry, qaEntry } = readEntryRulesFallback(targetDir);
@@ -2100,7 +2266,12 @@ function runMode(opts) {
       fs.copyFileSync(backupAgentsPath, agentsPath);
     } else if (diskHadMarkers && fs.existsSync(agentsPath)) {
       const stripped = stripAgentsBlocks(fs.readFileSync(agentsPath, 'utf8'));
-      if (!stripped && (hadCreatedAgentsMd || (!wasUserTrackedAgents && !preExistingAgents))) {
+      if (
+        !stripped &&
+        (hadCreatedAgentsMd ||
+          (manifestManagesAgents && !continueState) ||
+          (!wasUserTrackedAgents && !preExistingAgents))
+      ) {
         fs.rmSync(agentsPath, { force: true });
         nextCreatedAgentsMd = false;
         deletedAgentsInStealth = true;
@@ -2110,6 +2281,61 @@ function runMode(opts) {
     }
 
     if (isGit) {
+      if (hasHeadCommit(targetDir)) {
+        const headKitFilesToRemove = collectHeadRuntimeKitPaths(targetDir);
+        const candidatePaths = new Set();
+        if (continueState && Array.isArray(continueState.createdFiles)) {
+          for (const rel of continueState.createdFiles) {
+            candidatePaths.add(normalizePathSlashes(rel));
+          }
+        }
+        if (manifestObj && manifestObj.files && typeof manifestObj.files === 'object') {
+          for (const rel of Object.keys(manifestObj.files)) {
+            if (rel.includes('#') || rel === 'AGENTS.md') continue;
+            candidatePaths.add(normalizePathSlashes(rel));
+          }
+        }
+        for (const subDir of ['.cursor', '.codex', 'specs', 'qa']) {
+          for (const rel of collectFilesInSubdir(targetDir, subDir)) {
+            if (preExistingTrackedSet.has(rel) || preExistingUntrackedSet.has(rel)) continue;
+            if (isKitSignatureFile(targetDir, rel) || (continueState && !isPathTracked(targetDir, rel))) {
+              candidatePaths.add(rel);
+            }
+          }
+        }
+        for (const rel of candidatePaths) {
+          if (!rel || rel === 'AGENTS.md' || preExistingTrackedSet.has(rel) || preExistingUntrackedSet.has(rel)) {
+            continue;
+          }
+          if (isPathInHead(targetDir, rel)) {
+            headKitFilesToRemove.add(rel);
+          }
+        }
+        if (!fs.existsSync(agentsPath) && isPathInHead(targetDir, 'AGENTS.md')) {
+          if (
+            deletedAgentsInStealth ||
+            hadCreatedAgentsMd ||
+            (manifestManagesAgents && !continueState && !hasAgentsBackup) ||
+            !wasUserTrackedAgents ||
+            diskHadMarkers ||
+            stagedHadMarkers
+          ) {
+            headKitFilesToRemove.add('AGENTS.md');
+          }
+        }
+        const shouldUpdateAgentsInHead = shouldUpdateHeadAgentsFile(
+          targetDir,
+          agentsPath,
+          hasAgentsBackup || diskHadMarkers || stagedHadMarkers || hadCreatedAgentsMd
+        );
+        rewriteHeadRemovingKitFiles(
+          targetDir,
+          headKitFilesToRemove,
+          shouldUpdateAgentsInHead,
+          'dev-coach: 切换隐身托管并取消跟踪助手文件'
+        );
+      }
+
       unstageKitFiles(targetDir, preExistingTrackedSet, {
         createdAgentsMd: hadCreatedAgentsMd,
         hasAgentsBackup,
@@ -2138,6 +2364,7 @@ function runMode(opts) {
   }
   if (stateObj) {
     stateObj.mode = targetMode;
+    stateObj.createdAgentsMd = nextCreatedAgentsMd;
     fs.writeFileSync(statePath, JSON.stringify(stateObj, null, 2) + '\n', 'utf8');
   }
 
@@ -2181,6 +2408,7 @@ function isKitSignatureFile(targetDir, relPath) {
   const norm = normalizePathSlashes(relPath);
   if (KNOWN_KIT_FILES.includes(norm)) return true;
   if (/^specs\/active\/[^/]+\/(?:brief|plan|changes)\.md$/.test(norm)) return true;
+  if (/^qa\/reports\/\d{4}-\d{2}-\d{2}-(?:release-test|defects)(?:-\d+)?\.md$/.test(norm)) return true;
   if (norm === 'specs/project.md') {
     const raw = fs.readFileSync(path.join(targetDir, norm), 'utf8');
     return raw.includes('.dev-coach/scripts/checkpoint.mjs') || raw.includes('项目总览（Project Spec）');
@@ -2415,24 +2643,13 @@ function runShellOff(opts) {
   );
 
   // Capture HEAD-tracked runtime files before deleting .dev-coach/
-  const headKitFilesToRemove = new Set();
-  if (hasHead) {
-    const headRuntimeRes = tryGitRaw(targetDir, [
-      'ls-tree',
-      '-r',
-      '--name-only',
-      '-z',
-      'HEAD',
-      '--',
-      '.dev-coach',
-      '.dev-coach-tmp',
-    ]);
-    if (headRuntimeRes.ok && headRuntimeRes.out) {
-      for (const p of headRuntimeRes.out.split('\0')) {
-        if (p) headKitFilesToRemove.add(normalizePathSlashes(p));
-      }
-    }
-  }
+  const stateObj = readJsonFileSafe(path.join(targetDir, '.dev-coach', 'state.json'));
+  const manifestManagesAgents = Boolean(
+    manifestObj &&
+      manifestObj.files &&
+      (manifestObj.files['AGENTS.md#dev-coach'] || manifestObj.files['AGENTS.md#qa-coach'])
+  );
+  const headKitFilesToRemove = hasHead ? collectHeadRuntimeKitPaths(targetDir) : new Set();
 
   // 1. Optional archive
   let archivedTo = null;
@@ -2455,11 +2672,16 @@ function runShellOff(opts) {
   const agentsPath = path.join(targetDir, 'AGENTS.md');
   const backupAgentsPath = path.join(targetDir, '.dev-coach', 'backups', 'AGENTS.md.orig');
   const hasAgentsBackup = fs.existsSync(backupAgentsPath);
-  const createdAgentsMd = Boolean(continueState && continueState.createdAgentsMd);
+  const createdAgentsMd = Boolean(
+    (continueState && continueState.createdAgentsMd) || (stateObj && stateObj.createdAgentsMd)
+  );
   const wasUserTrackedAgents =
     continueState && typeof continueState.trackedAgents === 'boolean'
       ? continueState.trackedAgents
-      : isGit && isPathInHead(targetDir, 'AGENTS.md');
+      : isGit &&
+        !createdAgentsMd &&
+        !(manifestManagesAgents && !continueState && !hasAgentsBackup) &&
+        isPathInHead(targetDir, 'AGENTS.md');
   const diskHadMarkersBeforeRestore =
     fs.existsSync(agentsPath) && hasAgentsKitMarkers(fs.readFileSync(agentsPath, 'utf8'));
   const stagedHadMarkersBeforeRestore =
@@ -2470,7 +2692,12 @@ function runShellOff(opts) {
   } else if (diskHadMarkersBeforeRestore && fs.existsSync(agentsPath)) {
     const stripped = stripAgentsBlocks(fs.readFileSync(agentsPath, 'utf8'));
     const preExistingAgents = Boolean(continueState && continueState.preExistingAgents);
-    if (!stripped && (createdAgentsMd || (!wasUserTrackedAgents && !preExistingAgents))) {
+    if (
+      !stripped &&
+      (createdAgentsMd ||
+        (manifestManagesAgents && !continueState) ||
+        (!wasUserTrackedAgents && !preExistingAgents))
+    ) {
       fs.rmSync(agentsPath, { force: true });
     } else {
       fs.writeFileSync(agentsPath, stripped, 'utf8');
@@ -2503,14 +2730,12 @@ function runShellOff(opts) {
     }
   }
 
-  const deletedKitPaths = new Set();
   for (const rel of filesToDelete) {
     if (!rel || rel === 'AGENTS.md' || preExistingTrackedSet.has(rel) || preExistingUntrackedSet.has(rel)) continue;
     const full = path.join(targetDir, rel);
     if (!isSubDir(full, targetDir)) continue;
     if (fs.existsSync(full) && fs.statSync(full).isFile()) {
       fs.rmSync(full, { force: true });
-      deletedKitPaths.add(rel);
     }
   }
 
@@ -2526,74 +2751,40 @@ function runShellOff(opts) {
   }
 
   if (hasHead) {
-    for (const rel of deletedKitPaths) {
+    for (const rel of filesToDelete) {
+      if (!rel || rel === 'AGENTS.md' || preExistingTrackedSet.has(rel) || preExistingUntrackedSet.has(rel)) {
+        continue;
+      }
+      const full = path.join(targetDir, rel);
+      if (!isSubDir(full, targetDir)) continue;
+      if (fs.existsSync(full)) continue;
       if (isPathInHead(targetDir, rel)) {
         headKitFilesToRemove.add(rel);
       }
     }
     if (!fs.existsSync(agentsPath) && isPathInHead(targetDir, 'AGENTS.md')) {
-      if (createdAgentsMd || !wasUserTrackedAgents || diskHadMarkersBeforeRestore || stagedHadMarkersBeforeRestore) {
+      if (
+        createdAgentsMd ||
+        (manifestManagesAgents && !continueState && !hasAgentsBackup) ||
+        !wasUserTrackedAgents ||
+        diskHadMarkersBeforeRestore ||
+        stagedHadMarkersBeforeRestore
+      ) {
         headKitFilesToRemove.add('AGENTS.md');
       }
     }
 
-    let shouldUpdateAgentsInHead = false;
-    if (fs.existsSync(agentsPath) && isPathInHead(targetDir, 'AGENTS.md')) {
-      if (hasAgentsBackup || diskHadMarkersBeforeRestore || stagedHadMarkersBeforeRestore || createdAgentsMd) {
-        try {
-          const headAgentsBuf = execFileSync('git', ['show', 'HEAD:AGENTS.md'], {
-            cwd: targetDir,
-            stdio: ['ignore', 'pipe', 'pipe'],
-            env: buildGitEnv(),
-          });
-          const diskAgentsBuf = fs.readFileSync(agentsPath);
-          if (Buffer.compare(headAgentsBuf, diskAgentsBuf) !== 0) {
-            shouldUpdateAgentsInHead = true;
-          }
-        } catch {
-          // ignore
-        }
-      }
-    }
-
-    if (headKitFilesToRemove.size > 0 || shouldUpdateAgentsInHead) {
-      const tmpIndex = path.join(os.tmpdir(), `dev-coach-shelloff-${process.pid}-${Date.now()}.idx`);
-      const indexEnv = { GIT_INDEX_FILE: tmpIndex };
-      try {
-        runGit(targetDir, ['read-tree', 'HEAD'], { env: indexEnv });
-        const removeList = [...headKitFilesToRemove];
-        for (let i = 0; i < removeList.length; i += 100) {
-          runGit(targetDir, ['update-index', '--force-remove', '--', ...removeList.slice(i, i + 100)], {
-            env: indexEnv,
-          });
-        }
-        if (shouldUpdateAgentsInHead) {
-          runGit(targetDir, ['add', '--', 'AGENTS.md'], { env: indexEnv });
-        }
-        const newTree = runGit(targetDir, ['write-tree'], { env: indexEnv }).trim();
-        const headTree = runGit(targetDir, ['rev-parse', 'HEAD^{tree}']).trim();
-        if (newTree !== headTree) {
-          const idArgs = getCommitIdentityArgs(targetDir);
-          const parentHead = runGit(targetDir, ['rev-parse', 'HEAD']).trim();
-          const newCommit = runGit(targetDir, [
-            ...idArgs,
-            'commit-tree',
-            newTree,
-            '-p',
-            parentHead,
-            '-m',
-            'dev-coach: 脱壳清理开发助手托管文件',
-          ]).trim();
-          runGit(targetDir, ['update-ref', 'HEAD', newCommit]);
-          const resetPaths = [...removeList, ...(shouldUpdateAgentsInHead ? ['AGENTS.md'] : [])];
-          for (let i = 0; i < resetPaths.length; i += 100) {
-            tryGit(targetDir, ['reset', 'HEAD', '--', ...resetPaths.slice(i, i + 100)]);
-          }
-        }
-      } finally {
-        fs.rmSync(tmpIndex, { force: true });
-      }
-    }
+    const shouldUpdateAgentsInHead = shouldUpdateHeadAgentsFile(
+      targetDir,
+      agentsPath,
+      hasAgentsBackup || diskHadMarkersBeforeRestore || stagedHadMarkersBeforeRestore || createdAgentsMd
+    );
+    rewriteHeadRemovingKitFiles(
+      targetDir,
+      headKitFilesToRemove,
+      shouldUpdateAgentsInHead,
+      'dev-coach: 脱壳清理开发助手托管文件'
+    );
   }
 
   if (isGit) {

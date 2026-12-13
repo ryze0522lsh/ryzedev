@@ -10,6 +10,13 @@
 - **专用缺陷单**（存在任意 `P0`/`P1`/`P2` 缺陷时同步生成，无缺陷时无需生成）：
   - 当天首次：`YYYY-MM-DD-defects.md`（同日复测递增 `YYYY-MM-DD-defects-2.md`）
   - 内容包含：关联测试报告路径、缺陷编号（`DEF-001` 起）、级别（`P0`/`P1`/`P2`）、状态（默认 `待用户确认`）、复现步骤、预期结果、实际结果及证据与位置
+- **实测截图证据目录**（可选）：
+  - `artifacts/<报告基名>/`：存放通过浏览器或桌面操控工具实测时留存的关键页面与异常现场截图（不影响 `qa-check.mjs` 扫描报告）
+
+## 可选本机界面实测工具（按需在本机 Cursor/Codex 配置，不污染项目依赖）
+
+- **Web 网页**：`@playwright/mcp`（控件树点测主流程）+ `chrome-devtools-mcp`（采集 Console/Network 报错）；复杂视觉/Canvas 界面可选 `Midscene.js`
+- **Windows 桌面**：`Windows-MCP`（UI Automation 控件树精准操作）；自绘/无控件树界面可选 `UI-TARS` 纯视觉 Computer Use
 
 ## 缺陷分级说明
 

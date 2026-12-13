@@ -2499,7 +2499,7 @@ export async function runTier4RealWorldScenarios(ctx) {
 }
 
 // ============================================================================
-// Tier 5: Adversarial Coverage Hardening (T5-01..10)
+// Tier 5: Adversarial Coverage Hardening (T5-01..15)
 // ============================================================================
 export async function runTier5AdversarialHardening(ctx) {
   const { cloneSource, tmpRoot, run, rmDirRobust } = ctx;
@@ -2820,7 +2820,189 @@ export async function runTier5AdversarialHardening(ctx) {
       runContinue(kitPaths.continueScript, ['clean-check', '--target', spDir, '--json'], t5Root);
     }
 
-    console.log('✅ Tier 5 (对抗性边界加固测试 T5-01..10) 通过');
+    // T5-11 (P2/P2b): managed mode + checkpoint save + archive specs/active/<slug>/ & delete .cursor/rules/dev-coach.mdc -> shell-off
+    {
+      const r = path.join(t5Root, 'T5-11');
+      createGitRepoFixture(r, {
+        branch: 'main',
+        files: { 'app.js': 'export const ok = true;\n' },
+      });
+      const tk = parseJsonStrict(
+        runContinue(
+          kitPaths.continueScript,
+          ['takeover', '--source', r, '--mode', 'managed', '--direction', 'add auth', '--json'],
+          t5Root
+        ),
+        'T5-11-tk'
+      );
+      assert.equal(tk.ok, true);
+      run(process.execPath, ['.dev-coach/scripts/checkpoint.mjs', 'save', 'impl auth'], r);
+
+      const activeSlug = tk.specsSlug;
+      const activeDir = path.join(r, 'specs', 'active', activeSlug);
+      const archiveDir = path.join(r, 'specs', 'archive', `2026-12-13-${activeSlug}`);
+      assert.ok(fs.existsSync(activeDir), `T5-11: 缺少 specs/active/${activeSlug}`);
+      fs.mkdirSync(path.dirname(archiveDir), { recursive: true });
+      fs.renameSync(activeDir, archiveDir);
+      fs.writeFileSync(path.join(r, 'specs', 'current', 'auth.md'), '# Auth Spec\n', 'utf8');
+      fs.rmSync(path.join(r, '.cursor', 'rules', 'dev-coach.mdc'), { force: true });
+
+      const so = parseJsonStrict(
+        runContinue(kitPaths.continueScript, ['shell-off', '--target', r, '--json'], t5Root),
+        'T5-11-so'
+      );
+      assert.equal(so.ok, true);
+      assert.equal(so.clean, true);
+      const cc = parseJsonStrict(
+        runContinue(kitPaths.continueScript, ['clean-check', '--target', r, '--json'], t5Root),
+        'T5-11-cc'
+      );
+      assert.equal(cc.ok, true);
+      assert.equal(cc.clean, true);
+      assert.equal(runGit(['status', '--porcelain'], r).trim(), '', 'T5-11: 脱壳后 git status 必须为空');
+    }
+
+    // T5-12 (P6): takeover --source <git-worktree> --target <copyDir> isolates .git & leaves source worktree/main untouched
+    {
+      const wtMain = path.join(t5Root, 'T5-12-main');
+      const wtFeat = path.join(t5Root, 'T5-12-wt-feat');
+      const copyDir = path.join(t5Root, 'T5-12-copy');
+      createGitRepoFixture(wtMain, {
+        branch: 'main',
+        files: { 'index.js': 'console.log("main");\n' },
+      });
+      runGit(['worktree', 'add', '-b', 'feat', wtFeat], wtMain);
+      fs.writeFileSync(path.join(wtFeat, 'feat.js'), 'export const feat = 1;\n', 'utf8');
+      runGit(['add', 'feat.js'], wtFeat);
+      runGit(['-c', 'user.name=Test', '-c', 'user.email=test@local', 'commit', '-m', 'feat commit'], wtFeat);
+      fs.writeFileSync(path.join(wtFeat, 'wip.txt'), 'uncommitted wip\n', 'utf8');
+
+      const tk = parseJsonStrict(
+        runContinue(kitPaths.continueScript, ['takeover', '--source', wtFeat, '--target', copyDir, '--json'], t5Root),
+        'T5-12-tk'
+      );
+      assert.equal(tk.ok, true);
+      assert.equal(runGit(['symbolic-ref', '--short', 'HEAD'], wtFeat).trim(), 'feat', 'T5-12: --source worktree 分支不得被篡改');
+      assert.equal(runGit(['tag', '-l', 'devcoach-orig-snapshot'], wtMain).trim(), '', 'T5-12: 主仓库不得被写入快照 tag');
+      assert.ok(fs.statSync(path.join(copyDir, '.git')).isDirectory(), 'T5-12: targetDir/.git 必须为独立目录');
+      assert.equal(normLf(fs.readFileSync(path.join(copyDir, 'wip.txt'), 'utf8')), 'uncommitted wip\n');
+      assert.ok(runGit(['symbolic-ref', '--short', 'HEAD'], copyDir).trim().startsWith('devcoach/continue-'));
+
+      const so = parseJsonStrict(
+        runContinue(kitPaths.continueScript, ['shell-off', '--target', copyDir, '--json'], t5Root),
+        'T5-12-so'
+      );
+      assert.equal(so.ok, true);
+      assert.equal(so.clean, true);
+      runContinue(kitPaths.continueScript, ['clean-check', '--target', copyDir, '--json'], t5Root);
+    }
+
+    // T5-13 (P3a/P3b): standalone bootstrap.mjs (no pre-existing AGENTS.md) + checkpoint.mjs save -> mode --set stealth & shell-off
+    {
+      // T5-13a: mode --set stealth deletes AGENTS.md with kitStatusClean: true
+      const rMode = path.join(t5Root, 'T5-13a');
+      createGitRepoFixture(rMode, {
+        branch: 'main',
+        files: { 'app.js': 'console.log(1);\n' },
+      });
+      run(process.execPath, [kitPaths.bootstrapScript, '--target', rMode], t5Root);
+      assert.equal(JSON.parse(fs.readFileSync(path.join(rMode, '.dev-coach', 'state.json'), 'utf8')).createdAgentsMd, true);
+      // Idempotent re-run must preserve createdAgentsMd: true
+      run(process.execPath, [kitPaths.bootstrapScript, '--target', rMode], t5Root);
+      assert.equal(JSON.parse(fs.readFileSync(path.join(rMode, '.dev-coach', 'state.json'), 'utf8')).createdAgentsMd, true);
+      run(process.execPath, ['.dev-coach/scripts/checkpoint.mjs', 'save', 'c1'], rMode);
+      const md = parseJsonStrict(
+        runContinue(
+          path.join(rMode, '.dev-coach', 'scripts', 'continue.mjs'),
+          ['mode', '--target', rMode, '--set', 'stealth', '--json'],
+          t5Root
+        ),
+        'T5-13a-mode'
+      );
+      assert.equal(md.ok, true);
+      assert.equal(md.mode, 'stealth');
+      assert.equal(md.kitStatusClean, true, 'T5-13a: mode --set stealth 必须返回 kitStatusClean: true');
+      assert.ok(!fs.existsSync(path.join(rMode, 'AGENTS.md')), 'T5-13a: mode --set stealth 应删除套件新建的 AGENTS.md');
+      assert.equal(runGit(['status', '--porcelain'], rMode).trim(), '');
+
+      // T5-13b: shell-off deletes AGENTS.md and passes clean-check with empty git status
+      const rShell = path.join(t5Root, 'T5-13b');
+      createGitRepoFixture(rShell, {
+        branch: 'main',
+        files: { 'app.js': 'console.log(1);\n' },
+      });
+      run(process.execPath, [kitPaths.bootstrapScript, '--target', rShell], t5Root);
+      run(process.execPath, ['.dev-coach/scripts/checkpoint.mjs', 'save', 'c1'], rShell);
+      const so = parseJsonStrict(
+        runContinue(kitPaths.continueScript, ['shell-off', '--target', rShell, '--json'], t5Root),
+        'T5-13b-so'
+      );
+      assert.equal(so.ok, true);
+      assert.equal(so.clean, true);
+      assert.ok(!fs.existsSync(path.join(rShell, 'AGENTS.md')), 'T5-13b: shell-off 应删除套件新建的 AGENTS.md');
+      const cc = parseJsonStrict(
+        runContinue(kitPaths.continueScript, ['clean-check', '--target', rShell, '--json'], t5Root),
+        'T5-13b-cc'
+      );
+      assert.equal(cc.ok, true);
+      assert.equal(cc.clean, true);
+      assert.equal(runGit(['status', '--porcelain'], rShell).trim(), '', 'T5-13b: shell-off 后 git status 必须为空');
+    }
+
+    // T5-14 (P7): npm --prefix sub run test:watch skipped immediately without 15s timeout
+    {
+      const r = path.join(t5Root, 'T5-14');
+      createGitRepoFixture(r, {
+        branch: 'main',
+        files: {
+          'package.json': JSON.stringify({
+            name: 'prefix-watch',
+            scripts: {
+              test: 'npm --prefix sub run test:watch',
+            },
+          }),
+          'sub/package.json': JSON.stringify({
+            name: 'sub-pkg',
+            scripts: {
+              'test:watch': 'node -e "setInterval(()=>{},1000)"',
+            },
+          }),
+        },
+      });
+      const start = Date.now();
+      const tk = parseJsonStrict(
+        runContinue(kitPaths.continueScript, ['takeover', '--source', r, '--json'], t5Root, { timeout: 10000 }),
+        'T5-14-tk'
+      );
+      const elapsed = Date.now() - start;
+      assert.equal(tk.ok, true);
+      assert.ok(elapsed < 10000, `T5-14: --prefix 后的 watch 脚本应立即跳过而非超时（实际 ${elapsed}ms）`);
+      assert.notEqual(tk.baselineProbe.status, 'failed');
+      assert.equal((tk.baselineProbe.executed || []).length, 0);
+    }
+
+    // T5-15 (P5b): standalone bootstrap.mjs + qa/reports/2026-12-13-release-test.md -> shell-off deletes report & leaves git status empty
+    {
+      const r = path.join(t5Root, 'T5-15');
+      createGitRepoFixture(r, {
+        branch: 'main',
+        files: { 'app.js': 'console.log(1);\n' },
+      });
+      run(process.execPath, [kitPaths.bootstrapScript, '--target', r], t5Root);
+      const reportPath = path.join(r, 'qa', 'reports', '2026-12-13-release-test.md');
+      fs.mkdirSync(path.dirname(reportPath), { recursive: true });
+      fs.writeFileSync(reportPath, '# Release Test Report\n- 结论: 建议交付\n', 'utf8');
+      const so = parseJsonStrict(
+        runContinue(kitPaths.continueScript, ['shell-off', '--target', r, '--json'], t5Root),
+        'T5-15-so'
+      );
+      assert.equal(so.ok, true);
+      assert.equal(so.clean, true);
+      assert.ok(!fs.existsSync(reportPath), 'T5-15: shell-off 必须清理独立部署后的 qa/reports/*.md');
+      assert.equal(runGit(['status', '--porcelain'], r).trim(), '', 'T5-15: shell-off 后 git status 必须为空');
+    }
+
+    console.log('✅ Tier 5 (对抗性边界加固测试 T5-01..15) 通过');
   } finally {
     cleanupTrackedCacheKeys(createdCacheKeys);
     rmDirRobust(t5Root);

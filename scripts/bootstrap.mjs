@@ -475,9 +475,16 @@ export function deployKit(rawOptions = {}) {
 
   const { devEntry, qaEntry } = readEntryTemplates();
 
+  const agentsPath = path.join(targetRoot, 'AGENTS.md');
+  const agentsExistedBefore = fs.existsSync(agentsPath);
+  const prevCreatedAgentsMd = Boolean(existingState && existingState.createdAgentsMd);
+  const createdAgentsMd =
+    mode === 'managed'
+      ? prevCreatedAgentsMd || !agentsExistedBefore
+      : prevCreatedAgentsMd && agentsExistedBefore;
+
   // 1. 部署开发助手模块 (dev)
   if (mode === 'managed') {
-    const agentsPath = path.join(targetRoot, 'AGENTS.md');
     const agentsExisted = fs.existsSync(agentsPath);
     if (agentsExisted) {
       const backupAgentsPath = path.join(targetRoot, '.dev-coach', 'backups', 'AGENTS.md.orig');
@@ -637,6 +644,7 @@ export function deployKit(rawOptions = {}) {
     projectName,
     projectType,
     mode,
+    createdAgentsMd,
     adapters: agents,
     modules: [...PAIRED_MODULES],
     sourceRepo:
@@ -697,6 +705,7 @@ export function deployKit(rawOptions = {}) {
     projectName,
     projectType,
     mode,
+    createdAgentsMd,
     adapters: agents,
     modules: [...PAIRED_MODULES],
     state: statePayload,

@@ -105,8 +105,9 @@ specs/
 
 1. **基准自适应**：优先读取 `specs/project.md` 与 `specs/current/`；若当前项目尚未完成 `specs/current/` 建档，则只读扫描源码、配置与入口自动推导核心功能清单。
 2. **全量验证 + 跨模块边界排查**：真实执行构建、Lint、全部自动化测试，并覆盖主链路端到端、空值边界、刷新持久化、跨模块回归与错误兜底。
-3. **只测不改与缺陷单落盘**：测试期间严禁修改业务源码、测试源码、构建/生产配置或数据库/数据文件（仅允许写入 `qa/reports/`）；完整报告写入 `qa/reports/YYYY-MM-DD-release-test.md`（同日复测递增 `-2`、`-3`），存在缺陷时同时按 `P0`（阻断）/ `P1`（严重）/ `P2`（建议）分级输出专用缺陷单 `qa/reports/YYYY-MM-DD-defects.md`。
-4. **门禁自检与确认后修复回流**：通过 `qa-check.mjs` 校验报告完整性、结论一致性与阻断项；未经用户明确确认严禁切入修复流程，待用户确认后再转入 `06-bug-fix` 修复，修完建议新开干净会话重新输入 `/ceshijiaofu` 复测。
+3. **Web 与 Windows 桌面实操能力自动探测**：按“协议/控件树优先、纯视觉 Computer Use 兜底、无工具优雅降级”策略探测本机 MCP 或宿主操控能力（Web：`@playwright/mcp` + `chrome-devtools-mcp` / `Midscene.js`；Windows 桌面：`Windows-MCP` UI Automation / `UI-TARS`）。所有实操严格隔离在被测应用窗口与本机测试地址（`127.0.0.1` / `localhost`）内，测完关闭临时进程，并将截图证据保存至 `qa/reports/artifacts/`；未配工具时优雅降级并提示人工终检。
+4. **只测不改与缺陷单落盘**：测试期间严禁修改业务源码、测试源码、构建/生产配置或数据库/数据文件（仅允许写入 `qa/reports/`）；完整报告写入 `qa/reports/YYYY-MM-DD-release-test.md`（同日复测递增 `-2`、`-3`），存在缺陷时同时按 `P0`（阻断）/ `P1`（严重）/ `P2`（建议）分级输出专用缺陷单 `qa/reports/YYYY-MM-DD-defects.md`。
+5. **门禁自检与确认后修复回流**：通过 `qa-check.mjs` 校验报告完整性、结论一致性与阻断项；未经用户明确确认严禁切入修复流程，待用户确认后再转入 `06-bug-fix` 修复，修完建议新开干净会话重新输入 `/ceshijiaofu` 复测。
 
 ---
 
