@@ -38,22 +38,22 @@ const DEFAULT_CODEX_AGENTS = [
   {
     name: 'coach-manager',
     description: '里程碑编排管理分身：围绕已确认的里程碑统筹调度侦察/实现/验证分身按波次推进开发、把控 TDD 与 3 轮熔断并同步进度',
-    configFile: '.codex/agents/coach-manager.toml',
+    configFile: 'agents/coach-manager.toml',
   },
   {
     name: 'coach-explorer',
     description: '只读代码侦察分身：并行排查目录结构、入口、依赖与影响范围，不修改任何文件',
-    configFile: '.codex/agents/coach-explorer.toml',
+    configFile: 'agents/coach-explorer.toml',
   },
   {
     name: 'coach-worker',
     description: '隔离切片实现分身：在主助手分配的互不重叠文件范围内按垂直切片 TDD 实现并自测',
-    configFile: '.codex/agents/coach-worker.toml',
+    configFile: 'agents/coach-worker.toml',
   },
   {
     name: 'coach-verifier',
     description: '只读验证审查分身：独立执行构建测试验证与爆炸半径、反垃圾代码审查，不修改业务源码',
-    configFile: '.codex/agents/coach-verifier.toml',
+    configFile: 'agents/coach-verifier.toml',
   },
 ];
 
@@ -446,9 +446,35 @@ function collectTomlStatements(lines, prebuiltRecords = null) {
   return statements;
 }
 
+function unquoteTomlString(val) {
+  const trimmed = String(val || '').trim();
+  if (
+    (trimmed.startsWith('"') && trimmed.endsWith('"') && trimmed.length >= 2) ||
+    (trimmed.startsWith("'") && trimmed.endsWith("'") && trimmed.length >= 2)
+  ) {
+    return trimmed.slice(1, -1);
+  }
+  return trimmed;
+}
+
+function isPrefixedAgentConfigPath(val) {
+  return /^\.codex[\\/]agents[\\/]/i.test(unquoteTomlString(val));
+}
+
+function stripCodexPrefixFromAgentPath(val) {
+  const trimmed = String(val || '').trim();
+  const quote = trimmed.startsWith("'") ? "'" : '"';
+  const unquoted = unquoteTomlString(trimmed);
+  const normalized = unquoted.replace(/^\.codex[\\/]+/i, '').replace(/\\/g, '/');
+  return `${quote}${normalized}${quote}`;
+}
+
 function parseCodexTomlMeta(content) {
   const meta = {
     multiAgent: false,
+    multiAgentV2: false,
+    hasLegacyMultiAgent: false,
+    hasPrefixedConfigFile: false,
     maxConcurrentThreads: null,
     maxDepth: null,
     hasCoachManager: false,
@@ -482,8 +508,9 @@ function parseCodexTomlMeta(content) {
 
     if (section === '' && kv.key === 'features' && kv.val.startsWith('{')) {
       const tbl = parseTomlInlineTable(kv.val);
-      if (tbl && tbl.multi_agent === 'true') {
-        meta.multiAgent = true;
+      if (tbl) {
+        if (tbl.multi_agent_v2 === 'true') meta.multiAgentV2 = true;
+        if (tbl.multi_agent !== undefined) meta.hasLegacyMultiAgent = true;
       }
       continue;
     }
@@ -494,17 +521,26 @@ function parseCodexTomlMeta(content) {
         if (t !== null) meta.maxConcurrentThreads = t;
         const d = parseStrictTomlInt(tbl.max_depth);
         if (d !== null) meta.maxDepth = d;
-        if (tbl['coach-manager'] && typeof tbl['coach-manager'] === 'object') meta.hasCoachManager = true;
-        if (tbl['coach-explorer'] && typeof tbl['coach-explorer'] === 'object') meta.hasCoachExplorer = true;
-        if (tbl['coach-worker'] && typeof tbl['coach-worker'] === 'object') meta.hasCoachWorker = true;
-        if (tbl['coach-verifier'] && typeof tbl['coach-verifier'] === 'object') meta.hasCoachVerifier = true;
+        for (const roleName of ['coach-manager', 'coach-explorer', 'coach-worker', 'coach-verifier']) {
+          if (tbl[roleName] && typeof tbl[roleName] === 'object') {
+            if (roleName === 'coach-manager') meta.hasCoachManager = true;
+            if (roleName === 'coach-explorer') meta.hasCoachExplorer = true;
+            if (roleName === 'coach-worker') meta.hasCoachWorker = true;
+            if (roleName === 'coach-verifier') meta.hasCoachVerifier = true;
+            if (tbl[roleName].config_file && isPrefixedAgentConfigPath(tbl[roleName].config_file)) {
+              meta.hasPrefixedConfigFile = true;
+            }
+          }
+        }
       }
       continue;
     }
 
     const fullSegments = section ? [...section.split('.'), ...kv.segments] : kv.segments;
-    if (fullSegments.length === 2 && fullSegments[0] === 'features' && fullSegments[1] === 'multi_agent') {
-      meta.multiAgent = kv.val === 'true';
+    if (fullSegments.length === 2 && fullSegments[0] === 'features' && fullSegments[1] === 'multi_agent_v2') {
+      meta.multiAgentV2 = kv.val === 'true';
+    } else if (fullSegments.length === 2 && fullSegments[0] === 'features' && fullSegments[1] === 'multi_agent') {
+      meta.hasLegacyMultiAgent = true;
     } else if (
       fullSegments.length === 2 &&
       fullSegments[0] === 'agents' &&
@@ -520,8 +556,12 @@ function parseCodexTomlMeta(content) {
       if (fullSegments[1] === 'coach-explorer') meta.hasCoachExplorer = true;
       if (fullSegments[1] === 'coach-worker') meta.hasCoachWorker = true;
       if (fullSegments[1] === 'coach-verifier') meta.hasCoachVerifier = true;
+      if (fullSegments[2] === 'config_file' && isPrefixedAgentConfigPath(kv.val)) {
+        meta.hasPrefixedConfigFile = true;
+      }
     }
   }
+  meta.multiAgent = meta.multiAgentV2 || meta.hasLegacyMultiAgent;
   meta.hasAllCoachAgents =
     meta.hasCoachManager && meta.hasCoachExplorer && meta.hasCoachWorker && meta.hasCoachVerifier;
   return meta;
@@ -533,7 +573,7 @@ function buildDefaultCodexToml(eol) {
     'sandbox_mode = "workspace-write"',
     '',
     '[features]',
-    'multi_agent = true',
+    'multi_agent_v2 = true',
     '',
     '[agents]',
     'max_concurrent_threads_per_session = 6',
@@ -821,7 +861,7 @@ function patchCodexConfigToml() {
     changes.push('移除 .codex/config.toml 开头 UTF-8 BOM');
   }
 
-  // 1. Ensure [features] multi_agent = true (without corrupting root scope or duplicating inline/dotted features)
+  // 1. Ensure [features] multi_agent_v2 = true (and upgrade deprecated multi_agent without corrupting root scope)
   if (!findSectionRange(lines, 'features')) {
     const inlineFeatures = findTopLevelInlineTable(lines, 'features');
     if (inlineFeatures) {
@@ -835,16 +875,30 @@ function patchCodexConfigToml() {
   }
   const featRange = findSectionRange(lines, 'features');
   if (!featRange) {
-    appendTomlBlock(lines, ['[features]', 'multi_agent = true']);
-    changes.push('新增 [features] multi_agent = true');
+    appendTomlBlock(lines, ['[features]', 'multi_agent_v2 = true']);
+    changes.push('新增 [features] multi_agent_v2 = true');
   } else {
-    const ma = findKeyInRange(lines, featRange, 'multi_agent');
-    if (!ma) {
-      insertLinesAtSectionEnd(lines, 'features', ['multi_agent = true']);
-      changes.push('在 [features] 中补齐 multi_agent = true');
-    } else if (ma.value !== 'true') {
-      replaceKeySpan(lines, ma, 'multi_agent', 'true');
-      changes.push('将 [features] multi_agent 更新为 true');
+    const maLegacy = findKeyInRange(lines, featRange, 'multi_agent');
+    const ma2 = findKeyInRange(lines, featRange, 'multi_agent_v2');
+    if (maLegacy && !ma2) {
+      replaceKeySpan(lines, maLegacy, 'multi_agent_v2', 'true');
+      changes.push('将已弃用 [features] multi_agent 升级为 multi_agent_v2 = true');
+    } else {
+      if (!ma2) {
+        insertLinesAtSectionEnd(lines, 'features', ['multi_agent_v2 = true']);
+        changes.push('在 [features] 中补齐 multi_agent_v2 = true');
+      } else if (ma2.value !== 'true') {
+        replaceKeySpan(lines, ma2, 'multi_agent_v2', 'true');
+        changes.push('将 [features] multi_agent_v2 更新为 true');
+      }
+      if (maLegacy) {
+        const latestFeatRange = findSectionRange(lines, 'features');
+        const legacyNow = findKeyInRange(lines, latestFeatRange, 'multi_agent');
+        if (legacyNow) {
+          removeLineRange(lines, legacyNow.startIndex, legacyNow.endIndex);
+          changes.push('移除已弃用 [features] multi_agent');
+        }
+      }
     }
   }
 
@@ -891,15 +945,41 @@ function patchCodexConfigToml() {
     }
   }
 
-  // 3. Ensure [agents.coach-*] blocks exist without overwriting existing sections, inline tables, or dotted declarations
+  // 3. Ensure [agents.coach-*] blocks exist and fix erroneous ".codex/agents/" relative paths
   const finalAgentsRange = findSectionRange(lines, 'agents');
   for (const agent of DEFAULT_CODEX_AGENTS) {
     const secName = `agents.${agent.name}`;
-    const hasSection = Boolean(findSectionRange(lines, secName));
-    const hasInAgents = finalAgentsRange
-      ? Boolean(findAgentDeclarationInRange(lines, finalAgentsRange, agent.name))
-      : false;
+    const secRange = findSectionRange(lines, secName);
+    const hasSection = Boolean(secRange);
+    const inAgentsDecl = finalAgentsRange
+      ? findAgentDeclarationInRange(lines, finalAgentsRange, agent.name)
+      : null;
+    const hasInAgents = Boolean(inAgentsDecl);
     const hasDottedRoot = hasTopLevelDottedAgent(lines, agent.name);
+
+    if (secRange) {
+      const cfgMatch = findKeyInRange(lines, secRange, 'config_file');
+      if (cfgMatch && isPrefixedAgentConfigPath(cfgMatch.value)) {
+        replaceKeySpan(lines, cfgMatch, 'config_file', stripCodexPrefixFromAgentPath(cfgMatch.value));
+        changes.push(`修正 [${secName}] config_file 相对路径为 agents/${agent.name}.toml`);
+      }
+    }
+    if (finalAgentsRange) {
+      for (const stmt of collectTomlStatements(lines)) {
+        if (stmt.startIndex <= finalAgentsRange.start) continue;
+        if (stmt.startIndex >= finalAgentsRange.end) break;
+        const kv = splitTomlKeyValue(stmt.text);
+        if (kv && kv.segments && kv.segments[0] === agent.name) {
+          for (let idx = stmt.startIndex; idx <= stmt.endIndex; idx += 1) {
+            const replaced = lines[idx].replace(/(['"])\.codex[\\/]+agents[\\/]/gi, '$1agents/');
+            if (replaced !== lines[idx]) {
+              lines[idx] = replaced;
+              changes.push(`修正 [agents].${agent.name} config_file 相对路径为 agents/${agent.name}.toml`);
+            }
+          }
+        }
+      }
+    }
     if (!hasSection && !hasInAgents && !hasDottedRoot) {
       appendTomlBlock(lines, [
         `[${secName}]`,
@@ -1043,6 +1123,9 @@ function assertValidCursorSubagent(relPath, role) {
 
 function assertValidCodexSubagent(relPath) {
   const content = assertNonEmptyFile(relPath);
+  if (!/^name\s*=\s*["'][^"']+["']/m.test(content)) {
+    throw new Error(`${relPath} 缺少非空 name 字段`);
+  }
   if (!content.includes('developer_instructions')) {
     throw new Error(`${relPath} 缺少 developer_instructions`);
   }
@@ -1279,7 +1362,9 @@ function main() {
         const rawToml = assertNonEmptyFile(path.join('.codex', 'config.toml'));
         const meta = parseCodexTomlMeta(rawToml);
         const ready = Boolean(
-          meta.multiAgent &&
+          meta.multiAgentV2 &&
+          !meta.hasLegacyMultiAgent &&
+          !meta.hasPrefixedConfigFile &&
           meta.maxDepth !== null && meta.maxDepth >= 2 &&
           meta.maxConcurrentThreads !== null && meta.maxConcurrentThreads >= 6 &&
           meta.hasCoachManager
@@ -1287,6 +1372,9 @@ function main() {
         codexNesting = {
           exists: true,
           multiAgent: meta.multiAgent,
+          multiAgentV2: meta.multiAgentV2,
+          hasLegacyMultiAgent: meta.hasLegacyMultiAgent,
+          hasPrefixedConfigFile: meta.hasPrefixedConfigFile,
           maxDepth: meta.maxDepth,
           maxConcurrentThreads: meta.maxConcurrentThreads,
           hasCoachManager: meta.hasCoachManager,
@@ -1294,10 +1382,12 @@ function main() {
           fallbackMode: ready ? 'manager-nested' : 'flat-fallback',
         };
         if (ready) {
-          return `multi_agent=true, max_depth=${meta.maxDepth}, max_concurrent_threads_per_session=${meta.maxConcurrentThreads}, [agents.coach-manager] 已就绪`;
+          return `multi_agent_v2=true, max_depth=${meta.maxDepth}, max_concurrent_threads_per_session=${meta.maxConcurrentThreads}, [agents.coach-manager] 已就绪`;
         }
         const missing = [];
-        if (!meta.multiAgent) missing.push('multi_agent=true');
+        if (!meta.multiAgentV2) missing.push('multi_agent_v2=true');
+        if (meta.hasLegacyMultiAgent) missing.push('已弃用 multi_agent 需升级为 multi_agent_v2=true');
+        if (meta.hasPrefixedConfigFile) missing.push('config_file 需移除多余 .codex/ 前缀');
         if (meta.maxDepth === null || meta.maxDepth < 2) missing.push('max_depth>=2');
         if (meta.maxConcurrentThreads === null || meta.maxConcurrentThreads < 6) {
           missing.push('max_concurrent_threads_per_session>=6');
@@ -1305,7 +1395,7 @@ function main() {
         if (!meta.hasCoachManager) missing.push('[agents.coach-manager]');
         return {
           status: 'warn',
-          detail: `当前缺少 ${missing.join('、')}（将自动降级为扁平编排；可运行 node .dev-coach/scripts/doctor.mjs --fix-codex 无损补齐）`,
+          detail: `当前缺少/需修正 ${missing.join('、')}（将自动降级为扁平编排；可运行 node .dev-coach/scripts/doctor.mjs --fix-codex 无损补齐）`,
         };
       });
     }

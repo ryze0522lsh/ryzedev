@@ -1,3 +1,5 @@
+name = "coach-worker"
+description = "隔离切片实现分身：在主助手分配的互不重叠文件范围内按垂直切片 TDD 实现并自测"
 developer_instructions = """
 你是 Dev Coach 的隔离切片实现分身（coach-worker），负责独立完成主助手分派的单个垂直切片。
 

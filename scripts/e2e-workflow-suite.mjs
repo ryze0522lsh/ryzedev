@@ -1065,9 +1065,10 @@ function buildTests(getKitSource) {
       const cfg = readTextFile(path.join(proj, '.codex', 'config.toml'));
       assert.match(cfg, /approval_policy\s*=\s*["']on-request["']/);
       assert.match(cfg, /sandbox_mode\s*=\s*["']workspace-write["']/);
-      assert.match(cfg, /multi_agent\s*=\s*true/);
+      assert.match(cfg, /multi_agent_v2\s*=\s*true/);
       assert.match(cfg, /max_depth\s*=\s*2\b/);
       assert.match(cfg, /max_concurrent_threads_per_session\s*=\s*6\b/);
+      assert.match(cfg, /config_file\s*=\s*["']agents\/coach-manager\.toml["']/);
       for (const sec of [
         '[agents.coach-manager]',
         '[agents.coach-explorer]',
@@ -1495,7 +1496,7 @@ function buildTests(getKitSource) {
           'sandbox_mode = "workspace-write"',
           '',
           '[features]',
-          'multi_agent = true',
+          'multi_agent_v2 = true',
           '',
           '[agents]',
           'max_concurrent_threads_per_session = 4',
@@ -1532,6 +1533,9 @@ function buildTests(getKitSource) {
           '[agents]',
           'max_concurrent_threads_per_session = 4',
           '',
+          '[agents.coach-manager]',
+          'config_file = ".codex/agents/coach-manager.toml"',
+          '',
         ].join('\n')
       );
 
@@ -1541,6 +1545,9 @@ function buildTests(getKitSource) {
       const updated = readTextFile(path.join(proj, '.codex', 'config.toml'));
       assert.ok(updated.includes('# custom user header'), '--fix-codex must preserve user comments');
       assert.ok(updated.includes('model = "gpt-5.4"'), '--fix-codex must preserve user keys');
+      assert.match(updated, /multi_agent_v2\s*=\s*true/);
+      assert.equal(/^\s*multi_agent\s*=/m.test(updated), false, '--fix-codex must upgrade deprecated multi_agent');
+      assert.ok(updated.includes('config_file = "agents/coach-manager.toml"'), '--fix-codex must strip .codex/ prefix');
       assert.match(updated, /max_depth\s*=\s*2\b/);
       assert.match(updated, /max_concurrent_threads_per_session\s*=\s*[6-9]/);
       assert.ok(updated.includes('[agents.coach-manager]'));
@@ -3134,7 +3141,7 @@ function buildTests(getKitSource) {
         [
           'doc = \'\'\'',
           '[features]',
-          'multi_agent = true',
+          'multi_agent_v2 = true',
           '[agents]',
           'max_depth = 2',
           'max_concurrent_threads_per_session = 6',
@@ -3155,7 +3162,7 @@ function buildTests(getKitSource) {
         tomlPath,
         [
           '[features]',
-          'multi_agent = true',
+          'multi_agent_v2 = true',
           '[agents]',
           'max_concurrent_threads_per_session = 6abc',
           'max_depth = 2xyz',
@@ -3190,7 +3197,7 @@ function buildTests(getKitSource) {
       );
       runTool(proj, 'doctor.mjs', ['--fix-codex', '--json']);
       const fixedToml = readTextFile(tomlPath);
-      assert.ok(fixedToml.includes('multi_agent = true # keep comment'), `Expected preserved comment in:\n${fixedToml}`);
+      assert.ok(fixedToml.includes('multi_agent_v2 = true # keep comment'), `Expected preserved comment in:\n${fixedToml}`);
       const docAfterFix = parseJsonStrict(runTool(proj, 'doctor.mjs', ['--json']).stdout, 'doctor after fix');
       assert.equal(docAfterFix.codexNesting.nestingReady, true);
       assert.equal(docAfterFix.codexNesting.maxDepth, 2);
@@ -3202,12 +3209,12 @@ function buildTests(getKitSource) {
         tomlPath,
         [
           '[features]',
-          'multi_agent = true',
+          'multi_agent_v2 = true',
           '[agents]',
           'max_concurrent_threads_per_session = 6',
           'max_depth = 2',
           '[agents."coach-manager"]',
-          'config_file = ".codex/agents/coach-manager.toml"',
+          'config_file = "agents/coach-manager.toml"',
           '',
         ].join('\n')
       );
@@ -3219,8 +3226,8 @@ function buildTests(getKitSource) {
       writeTextFile(
         tomlPath,
         [
-          'features = { multi_agent = true }',
-          'agents = { max_depth = 2, max_concurrent_threads_per_session = 6, coach-manager = { config_file = ".codex/agents/coach-manager.toml" } }',
+          'features = { multi_agent_v2 = true }',
+          'agents = { max_depth = 2, max_concurrent_threads_per_session = 6, coach-manager = { config_file = "agents/coach-manager.toml" } }',
           '',
         ].join('\n')
       );
@@ -3264,7 +3271,7 @@ function buildTests(getKitSource) {
         assert.equal(parsedP12b.sandbox_mode, 'workspace-write');
         assert.equal(parsedP12b.agents.max_depth, 2);
         assert.equal(parsedP12b.agents.max_concurrent_threads_per_session, 6);
-        assert.equal(parsedP12b.features.multi_agent, true);
+        assert.equal(parsedP12b.features.multi_agent_v2, true);
       }
       assert.equal(parseJsonStrict(runTool(proj, 'doctor.mjs', ['--json']).stdout).codexNesting.nestingReady, true);
 
@@ -3292,10 +3299,10 @@ function buildTests(getKitSource) {
       assert.equal((fixedP17.match(/^\[agents\.coach-manager\]$/gm) || []).length, 1);
       const parsedP17 = parseTomlViaPython(tomlPath, 'T5-03 P1.7');
       if (parsedP17) {
-        assert.equal(parsedP17.features.multi_agent, true);
+        assert.equal(parsedP17.features.multi_agent_v2, true);
         assert.equal(parsedP17.agents.max_depth, 2);
         assert.equal(parsedP17.agents.max_concurrent_threads_per_session, 6);
-        assert.equal(parsedP17.agents['coach-manager'].config_file, '.codex/agents/coach-manager.toml');
+        assert.equal(parsedP17.agents['coach-manager'].config_file, 'agents/coach-manager.toml');
       }
       const docP17 = parseJsonStrict(runTool(proj, 'doctor.mjs', ['--json']).stdout);
       assert.equal(docP17.codexNesting.nestingReady, true);
@@ -3322,7 +3329,7 @@ function buildTests(getKitSource) {
       if (parsedP13) {
         assert.equal(parsedP13.agents.max_depth, 2);
         assert.equal(parsedP13.agents.max_concurrent_threads_per_session, 6);
-        assert.equal(parsedP13.agents['coach-manager'].config_file, '.codex/agents/coach-manager.toml');
+        assert.equal(parsedP13.agents['coach-manager'].config_file, 'agents/coach-manager.toml');
       }
       const docP13 = parseJsonStrict(runTool(proj, 'doctor.mjs', ['--json']).stdout);
       assert.equal(docP13.codexNesting.nestingReady, true);
@@ -3346,10 +3353,10 @@ function buildTests(getKitSource) {
       assert.equal((fixedP14.match(/^\[agents\.coach-manager\]$/gm) || []).length, 0, `Unexpected duplicate [agents.coach-manager] in:\n${fixedP14}`);
       const parsedP14 = parseTomlViaPython(tomlPath, 'T5-03 P1.4');
       if (parsedP14) {
-        assert.equal(parsedP14.features.multi_agent, true);
+        assert.equal(parsedP14.features.multi_agent_v2, true);
         assert.equal(parsedP14.agents.max_depth, 2);
         assert.equal(parsedP14.agents.max_concurrent_threads_per_session, 6);
-        assert.equal(parsedP14.agents['coach-manager'].config_file, '.codex/agents/coach-manager.toml');
+        assert.equal(parsedP14.agents['coach-manager'].config_file, 'agents/coach-manager.toml');
       }
       const docP14 = parseJsonStrict(runTool(proj, 'doctor.mjs', ['--json']).stdout);
       assert.equal(docP14.codexNesting.nestingReady, true);
@@ -3378,7 +3385,7 @@ function buildTests(getKitSource) {
       runTool(proj, 'doctor.mjs', ['--fix-codex', '--json']);
       const parsedP1P = parseTomlViaPython(tomlPath, 'T5-03 P1P');
       if (parsedP1P) {
-        assert.equal(parsedP1P.features.multi_agent, true);
+        assert.equal(parsedP1P.features.multi_agent_v2, true);
         assert.equal(parsedP1P.agents.max_depth, 2);
         assert.equal(parsedP1P.mcp_servers[0].max_depth, 1, '[[mcp_servers]].max_depth must remain untouched');
       }
@@ -3388,7 +3395,7 @@ function buildTests(getKitSource) {
       const cfgP1P = parseJsonStrict(runTool(proj, 'progress.mjs', ['get-config', '--json']).stdout);
       assert.equal(cfgP1P.codexNesting.maxDepth, 2);
 
-      // 11. P1P3: [[mcp_servers]] after [features] must not redirect multi_agent insertion into [[mcp_servers]]
+      // 11. P1P3: [[mcp_servers]] after [features] must not redirect multi_agent_v2 insertion into [[mcp_servers]]
       writeTextFile(
         tomlPath,
         [
@@ -3403,8 +3410,8 @@ function buildTests(getKitSource) {
       runTool(proj, 'doctor.mjs', ['--fix-codex', '--json']);
       const parsedP1P3 = parseTomlViaPython(tomlPath, 'T5-03 P1P3');
       if (parsedP1P3) {
-        assert.equal(parsedP1P3.features.multi_agent, true);
-        assert.equal(parsedP1P3.mcp_servers[0].multi_agent, undefined, 'multi_agent must not leak into [[mcp_servers]]');
+        assert.equal(parsedP1P3.features.multi_agent_v2, true);
+        assert.equal(parsedP1P3.mcp_servers[0].multi_agent_v2, undefined, 'multi_agent_v2 must not leak into [[mcp_servers]]');
       }
 
       // 12. P1P4b: [[mcp_servers]] with max_depth = 1 after valid [agents] must not poison detection
@@ -3412,10 +3419,10 @@ function buildTests(getKitSource) {
         tomlPath,
         [
           '[features]',
-          'multi_agent = true',
+          'multi_agent_v2 = true',
           '',
           '[agents.coach-manager]',
-          'config_file = ".codex/agents/coach-manager.toml"',
+          'config_file = "agents/coach-manager.toml"',
           '',
           '[agents]',
           'max_concurrent_threads_per_session = 6',
@@ -3455,11 +3462,11 @@ function buildTests(getKitSource) {
       runTool(proj, 'doctor.mjs', ['--fix-codex', '--json']);
       const fixedP1BL = readTextFile(tomlPath);
       assert.equal((fixedP1BL.match(/^\[agents\]$/gm) || []).length, 1, `Duplicate [agents] in:\n${fixedP1BL}`);
-      assert.ok(fixedP1BL.includes('multi_agent = true # keep-multiline'), `Missing preserved comment in:\n${fixedP1BL}`);
+      assert.ok(fixedP1BL.includes('multi_agent_v2 = true # keep-multiline'), `Missing preserved comment in:\n${fixedP1BL}`);
       assert.ok(fixedP1BL.includes('max_depth = 2 # keep-array'), `Missing preserved array comment in:\n${fixedP1BL}`);
       const parsedP1BL = parseTomlViaPython(tomlPath, 'T5-03 P1B/P1L');
       if (parsedP1BL) {
-        assert.equal(parsedP1BL.features.multi_agent, true);
+        assert.equal(parsedP1BL.features.multi_agent_v2, true);
         assert.equal(parsedP1BL.agents.max_depth, 2);
       }
       assert.equal(parseJsonStrict(runTool(proj, 'doctor.mjs', ['--json']).stdout).codexNesting.nestingReady, true);
@@ -3471,7 +3478,7 @@ function buildTests(getKitSource) {
       assert.equal(fixedP1A.includes('\uFEFF'), false, `UTF-8 BOM remained after --fix-codex:\n${fixedP1A}`);
       const parsedP1A = parseTomlViaPython(tomlPath, 'T5-03 P1A');
       if (parsedP1A) {
-        assert.equal(parsedP1A.features.multi_agent, true);
+        assert.equal(parsedP1A.features.multi_agent_v2, true);
         assert.equal(parsedP1A.agents.max_depth, 2);
         assert.equal(parsedP1A.agents.max_concurrent_threads_per_session, 6);
       }

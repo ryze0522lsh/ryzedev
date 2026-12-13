@@ -2,7 +2,7 @@ approval_policy = "on-request"
 sandbox_mode = "workspace-write"
 
 [features]
-multi_agent = true
+multi_agent_v2 = true
 
 [agents]
 max_concurrent_threads_per_session = 6
@@ -10,16 +10,16 @@ max_depth = 2
 
 [agents.coach-manager]
 description = "里程碑编排管理分身：围绕已确认的里程碑统筹调度侦察/实现/验证分身按波次推进开发、把控 TDD 与 3 轮熔断并同步进度"
-config_file = ".codex/agents/coach-manager.toml"
+config_file = "agents/coach-manager.toml"
 
 [agents.coach-explorer]
 description = "只读代码侦察分身：并行排查目录结构、入口、依赖与影响范围，不修改任何文件"
-config_file = ".codex/agents/coach-explorer.toml"
+config_file = "agents/coach-explorer.toml"
 
 [agents.coach-worker]
 description = "隔离切片实现分身：在主助手分配的互不重叠文件范围内按垂直切片 TDD 实现并自测"
-config_file = ".codex/agents/coach-worker.toml"
+config_file = "agents/coach-worker.toml"
 
 [agents.coach-verifier]
 description = "只读验证审查分身：独立执行构建测试验证与爆炸半径、反垃圾代码审查，不修改业务源码"
-config_file = ".codex/agents/coach-verifier.toml"
+config_file = "agents/coach-verifier.toml"

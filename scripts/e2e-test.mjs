@@ -462,7 +462,11 @@ async function runExistingSteps(tmpRoot, cloneSource) {
 
     verifyCommonFiles(newProj, ['cursor', 'codex']);
     const codexCfg = fs.readFileSync(path.join(newProj, '.codex/config.toml'), 'utf8');
-    assert.ok(codexCfg.includes('multi_agent = true'), '全新部署的 .codex/config.toml 应启用 multi_agent = true');
+    assert.ok(codexCfg.includes('multi_agent_v2 = true'), '全新部署的 .codex/config.toml 应启用 multi_agent_v2 = true');
+    assert.ok(
+      codexCfg.includes('config_file = "agents/coach-manager.toml"'),
+      '全新部署的 .codex/config.toml 应使用相对 .codex/ 的 config_file 路径'
+    );
     assert.ok(codexCfg.includes('max_depth = 2'), '全新部署的 .codex/config.toml 应配置 max_depth = 2');
     assert.ok(
       codexCfg.includes('max_concurrent_threads_per_session = 6'),

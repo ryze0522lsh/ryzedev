@@ -101,7 +101,7 @@ specs/
   - `.cursor/skills/<skill-name>/SKILL.md`（13 个开发/初始化/接续/更新/子分身派发技能 + `ceshijiaofu` 交付测试技能，共 14 个技能）
 - **Codex**：
   - `.codex/skills/<skill-name>/SKILL.md`（13 个开发/初始化/接续/更新/子分身派发技能 + `ceshijiaofu` 交付测试技能，共 14 个技能，支持 `$first`、`$jiexufenxi`、`$jiexukaifa`、`$gengxin`、`$ceshijiaofu` 与 `AGENTS.md` 声明的 `/` 命令触发）
-  - `.codex/agents/{coach-manager,coach-explorer,coach-worker,coach-verifier}.toml`（与 `.codex/config.toml` 中的 `[features] multi_agent = true`、`[agents] max_depth = 2`、`max_concurrent_threads_per_session = 6` 及 `[agents.*]` 注册配套）
+  - `.codex/agents/{coach-manager,coach-explorer,coach-worker,coach-verifier}.toml`（与 `.codex/config.toml` 中的 `[features] multi_agent_v2 = true`、`[agents] max_depth = 2`、`max_concurrent_threads_per_session = 6` 及 `[agents.*]` 注册配套）
   - `.codex/config.toml`（仅当目标项目尚无该文件时自动写入；已有配置如需开启两层嵌套，需在 `/first` 中征得用户同意后通过 `doctor.mjs --fix-codex` 安全升级）
 
 ### 双端宿主嵌套能力与静默降级机制

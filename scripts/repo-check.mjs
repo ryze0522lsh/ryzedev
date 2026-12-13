@@ -237,17 +237,21 @@ check('Cursor/Codex 适配模板、QA 命令与规格模板完整性', () => {
     throw new Error('kit/adapters/codex-config.toml 缺少关键安全配置项');
   }
   for (const token of [
-    'multi_agent = true',
+    'multi_agent_v2 = true',
     'max_concurrent_threads_per_session = 6',
     'max_depth = 2',
     '[agents.coach-manager]',
     '[agents.coach-explorer]',
     '[agents.coach-worker]',
     '[agents.coach-verifier]',
+    'config_file = "agents/coach-manager.toml"',
   ]) {
     if (!codexToml.includes(token)) {
       throw new Error(`kit/adapters/codex-config.toml 缺少多 Agent 子分身配置: ${token}`);
     }
+  }
+  if (/config_file\s*=\s*["']\.codex[\\/]/i.test(codexToml)) {
+    throw new Error('kit/adapters/codex-config.toml 的 config_file 必须相对 .codex/ 目录（使用 agents/... 而非 .codex/agents/...）');
   }
   for (const role of SUBAGENT_ROLES) {
     const cursorAgentPath = path.join(REPO_ROOT, `kit/agents/cursor/${role.name}.md`);
@@ -272,6 +276,9 @@ check('Cursor/Codex 适配模板、QA 命令与规格模板完整性', () => {
       throw new Error(`kit/agents/cursor/${role.name}.md 正文为空`);
     }
     const codexAgentRaw = fs.readFileSync(path.join(REPO_ROOT, `kit/agents/codex/${role.name}.toml`), 'utf8');
+    if (!new RegExp(`^name\\s*=\\s*["']${role.name}["']`, 'm').test(codexAgentRaw)) {
+      throw new Error(`kit/agents/codex/${role.name}.toml 缺少匹配的 name = "${role.name}"`);
+    }
     if (!codexAgentRaw.includes('developer_instructions')) {
       throw new Error(`kit/agents/codex/${role.name}.toml 缺少 developer_instructions`);
     }
