@@ -17,7 +17,7 @@ const QA_START_MARKER = '<!-- qa-coach:start -->';
 const QA_END_MARKER = '<!-- qa-coach:end -->';
 
 const SUPPORTED_AGENTS = new Set(['cursor', 'codex']);
-const SUPPORTED_MODULES = new Set(['dev', 'qa']);
+const PAIRED_MODULES = ['dev', 'qa'];
 const IGNORED_ENTRIES = new Set([
   '.git',
   '.gitignore',
@@ -102,7 +102,6 @@ function parseArgs(argv) {
   const opts = {
     target: process.cwd(),
     agents: ['cursor', 'codex'],
-    modules: ['dev', 'qa'],
     projectName: '',
   };
   for (let i = 0; i < argv.length; i += 1) {
@@ -118,14 +117,6 @@ function parseArgs(argv) {
         'cursor, codex'
       );
       i += 1;
-    } else if (arg === '--modules') {
-      opts.modules = parseListFlag(
-        readFlagValue(argv, i, '--modules'),
-        '--modules',
-        SUPPORTED_MODULES,
-        'dev, qa'
-      );
-      i += 1;
     } else if (arg === '--project-name') {
       const raw = readFlagValue(argv, i, '--project-name').trim();
       if (!raw) {
@@ -135,7 +126,7 @@ function parseArgs(argv) {
       i += 1;
     } else if (arg === '--help' || arg === '-h') {
       console.log(
-        '用法: node scripts/bootstrap.mjs [--target <目录>] [--agents cursor,codex] [--modules dev,qa] [--project-name <名称>] [--help]'
+        '用法: node scripts/bootstrap.mjs [--target <目录>] [--agents cursor,codex] [--project-name <名称>] [--help]'
       );
       process.exit(0);
     } else {
@@ -267,118 +258,100 @@ function main() {
   }
   fs.mkdirSync(targetRoot, { recursive: true });
 
-  const hasDev = opts.modules.includes('dev');
-  const hasQa = opts.modules.includes('qa');
   const projectName = opts.projectName || path.basename(targetRoot) || 'my-project';
   const projectType = detectProjectType(targetRoot);
   const manifest = {};
 
-  console.log(`🚀 开始自动部署 Dev/QA Coach 到项目空间：${targetRoot}`);
-  console.log(`📦 启用模块：${opts.modules.join(', ')} | 适配端：${opts.agents.join(', ')}`);
+  console.log(`🚀 开始自动部署 Dev/QA Coach 配套套件到项目空间：${targetRoot}`);
+  console.log(`📦 配套模块：${PAIRED_MODULES.join(', ')} | 适配端：${opts.agents.join(', ')}`);
   console.log(`📌 识别项目类型：${projectType === 'existing' ? '存量已有项目（接管保护模式）' : '全新空白项目'}`);
 
   // 1. 部署开发助手模块 (dev)
-  if (hasDev) {
-    const devEntry = fs.readFileSync(path.join(KIT_DIR, 'rules', 'agents-entry.md'), 'utf8');
-    injectAgentsBlock(
+  const devEntry = fs.readFileSync(path.join(KIT_DIR, 'rules', 'agents-entry.md'), 'utf8');
+  injectAgentsBlock(
+    targetRoot,
+    DEV_START_MARKER,
+    DEV_END_MARKER,
+    devEntry,
+    'AGENTS.md#dev-coach',
+    manifest
+  );
+
+  if (opts.agents.includes('cursor')) {
+    copyManagedFile(
+      path.join(KIT_DIR, 'rules', 'cursor-rule.mdc'),
       targetRoot,
-      DEV_START_MARKER,
-      DEV_END_MARKER,
-      devEntry,
-      'AGENTS.md#dev-coach',
+      path.join('.cursor', 'rules', 'dev-coach.mdc'),
       manifest
     );
-
-    if (opts.agents.includes('cursor')) {
-      copyManagedFile(
-        path.join(KIT_DIR, 'rules', 'cursor-rule.mdc'),
-        targetRoot,
-        path.join('.cursor', 'rules', 'dev-coach.mdc'),
-        manifest
-      );
-      deploySkills(path.join(KIT_DIR, 'skills'), targetRoot, path.join('.cursor', 'skills'), manifest);
-    }
-
-    if (opts.agents.includes('codex')) {
-      deploySkills(path.join(KIT_DIR, 'skills'), targetRoot, path.join('.codex', 'skills'), manifest);
-      copyIfMissing(
-        path.join(KIT_DIR, 'adapters', 'codex-config.toml'),
-        path.join(targetRoot, '.codex', 'config.toml')
-      );
-    }
-
-    fs.mkdirSync(path.join(targetRoot, 'specs', 'current'), { recursive: true });
-    fs.mkdirSync(path.join(targetRoot, 'specs', 'active'), { recursive: true });
-    fs.mkdirSync(path.join(targetRoot, 'specs', 'archive'), { recursive: true });
-
-    copyIfMissing(
-      path.join(KIT_DIR, 'specs-init', 'project.md'),
-      path.join(targetRoot, 'specs', 'project.md'),
-      (raw) => raw.replace(/\{\{PROJECT_NAME\}\}/g, projectName)
-    );
-    copyIfMissing(
-      path.join(KIT_DIR, 'specs-init', 'current-readme.md'),
-      path.join(targetRoot, 'specs', 'current', 'README.md')
-    );
-    copyIfMissing(
-      path.join(KIT_DIR, 'specs-init', 'active-readme.md'),
-      path.join(targetRoot, 'specs', 'active', 'README.md')
-    );
-    copyIfMissing(
-      path.join(KIT_DIR, 'specs-init', 'archive-readme.md'),
-      path.join(targetRoot, 'specs', 'archive', 'README.md')
-    );
-
-    deployTools(path.join(KIT_DIR, 'tools'), targetRoot, manifest);
+    deploySkills(path.join(KIT_DIR, 'skills'), targetRoot, path.join('.cursor', 'skills'), manifest);
   }
 
-  // 2. 部署交付测试助手模块 (qa)
-  if (hasQa) {
-    const qaEntry = fs.readFileSync(path.join(QA_KIT_DIR, 'rules', 'qa-agents-entry.md'), 'utf8');
-    injectAgentsBlock(
+  if (opts.agents.includes('codex')) {
+    deploySkills(path.join(KIT_DIR, 'skills'), targetRoot, path.join('.codex', 'skills'), manifest);
+    copyIfMissing(
+      path.join(KIT_DIR, 'adapters', 'codex-config.toml'),
+      path.join(targetRoot, '.codex', 'config.toml')
+    );
+  }
+
+  fs.mkdirSync(path.join(targetRoot, 'specs', 'current'), { recursive: true });
+  fs.mkdirSync(path.join(targetRoot, 'specs', 'active'), { recursive: true });
+  fs.mkdirSync(path.join(targetRoot, 'specs', 'archive'), { recursive: true });
+
+  copyIfMissing(
+    path.join(KIT_DIR, 'specs-init', 'project.md'),
+    path.join(targetRoot, 'specs', 'project.md'),
+    (raw) => raw.replace(/\{\{PROJECT_NAME\}\}/g, projectName)
+  );
+  copyIfMissing(
+    path.join(KIT_DIR, 'specs-init', 'current-readme.md'),
+    path.join(targetRoot, 'specs', 'current', 'README.md')
+  );
+  copyIfMissing(
+    path.join(KIT_DIR, 'specs-init', 'active-readme.md'),
+    path.join(targetRoot, 'specs', 'active', 'README.md')
+  );
+  copyIfMissing(
+    path.join(KIT_DIR, 'specs-init', 'archive-readme.md'),
+    path.join(targetRoot, 'specs', 'archive', 'README.md')
+  );
+
+  deployTools(path.join(KIT_DIR, 'tools'), targetRoot, manifest);
+
+  // 2. 部署配套交付测试助手模块 (qa)
+  const qaEntry = fs.readFileSync(path.join(QA_KIT_DIR, 'rules', 'qa-agents-entry.md'), 'utf8');
+  injectAgentsBlock(
+    targetRoot,
+    QA_START_MARKER,
+    QA_END_MARKER,
+    qaEntry,
+    'AGENTS.md#qa-coach',
+    manifest
+  );
+
+  if (opts.agents.includes('cursor')) {
+    copyManagedFile(
+      path.join(QA_KIT_DIR, 'rules', 'qa-cursor-rule.mdc'),
       targetRoot,
-      QA_START_MARKER,
-      QA_END_MARKER,
-      qaEntry,
-      'AGENTS.md#qa-coach',
+      path.join('.cursor', 'rules', 'qa-coach.mdc'),
       manifest
     );
-
-    if (opts.agents.includes('cursor')) {
-      copyManagedFile(
-        path.join(QA_KIT_DIR, 'rules', 'qa-cursor-rule.mdc'),
-        targetRoot,
-        path.join('.cursor', 'rules', 'qa-coach.mdc'),
-        manifest
-      );
-      deployCommands(path.join(QA_KIT_DIR, 'commands'), targetRoot, path.join('.cursor', 'commands'), manifest);
-      deploySkills(path.join(QA_KIT_DIR, 'skills'), targetRoot, path.join('.cursor', 'skills'), manifest);
-    }
-
-    if (opts.agents.includes('codex')) {
-      deploySkills(path.join(QA_KIT_DIR, 'skills'), targetRoot, path.join('.codex', 'skills'), manifest);
-      copyIfMissing(
-        path.join(QA_KIT_DIR, 'adapters', 'codex-config.toml'),
-        path.join(targetRoot, '.codex', 'config.toml')
-      );
-    }
-
-    fs.mkdirSync(path.join(targetRoot, 'qa', 'reports'), { recursive: true });
-    copyIfMissing(
-      path.join(QA_KIT_DIR, 'qa-init', 'reports-readme.md'),
-      path.join(targetRoot, 'qa', 'reports', 'README.md')
-    );
-
-    deployTools(path.join(QA_KIT_DIR, 'tools'), targetRoot, manifest);
-    if (!hasDev) {
-      copyManagedFile(
-        path.join(KIT_DIR, 'tools', 'doctor.mjs'),
-        targetRoot,
-        path.join('.dev-coach', 'scripts', 'doctor.mjs'),
-        manifest
-      );
-    }
+    deployCommands(path.join(QA_KIT_DIR, 'commands'), targetRoot, path.join('.cursor', 'commands'), manifest);
+    deploySkills(path.join(QA_KIT_DIR, 'skills'), targetRoot, path.join('.cursor', 'skills'), manifest);
   }
+
+  if (opts.agents.includes('codex')) {
+    deploySkills(path.join(QA_KIT_DIR, 'skills'), targetRoot, path.join('.codex', 'skills'), manifest);
+  }
+
+  fs.mkdirSync(path.join(targetRoot, 'qa', 'reports'), { recursive: true });
+  copyIfMissing(
+    path.join(QA_KIT_DIR, 'qa-init', 'reports-readme.md'),
+    path.join(targetRoot, 'qa', 'reports', 'README.md')
+  );
+
+  deployTools(path.join(QA_KIT_DIR, 'tools'), targetRoot, manifest);
 
   // 3. 写入状态与文件清单
   const devCoachDir = path.join(targetRoot, '.dev-coach');
@@ -389,7 +362,7 @@ function main() {
     projectName,
     projectType,
     adapters: opts.agents,
-    modules: opts.modules,
+    modules: [...PAIRED_MODULES],
     deployedAt: new Date().toISOString(),
   };
   writeManagedFile(
@@ -412,18 +385,12 @@ function main() {
   });
 
   console.log('\n👉 下一步引导建议：');
-  if (!hasDev && hasQa) {
-    console.log('   交付测试助手已就绪！需要做整体测试时，直接输入 /ceshijiaofu（Codex 也可用 $ceshijiaofu）即可开启交付测试。');
-  } else if (projectType === 'existing') {
+  if (projectType === 'existing') {
     console.log('   这是一个已有代码的项目，请先按 05-understand-first 只读摸底并更新 specs/project.md，再用白话向用户汇报现状。');
-    if (hasQa) {
-      console.log('   后续开发完成准备交付时，可直接输入 /ceshijiaofu 开启交付整体测试。');
-    }
+    console.log('   后续开发完成准备交付时，可直接输入 /ceshijiaofu（Codex 也可用 $ceshijiaofu）开启交付整体测试。');
   } else {
     console.log('   这是一个全新项目，请立即按 01-grill-beginner 用最多 3 道带推荐项的白话选择题开始需求澄清。');
-    if (hasQa) {
-      console.log('   后续开发完成准备交付时，可直接输入 /ceshijiaofu 开启交付整体测试。');
-    }
+    console.log('   后续开发完成准备交付时，可直接输入 /ceshijiaofu（Codex 也可用 $ceshijiaofu）开启交付整体测试。');
   }
 }
 

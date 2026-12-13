@@ -22,7 +22,7 @@ const QA_REQUIRED_SKILLS = ['ceshijiaofu'];
 
 function printHelp() {
   console.log('用法: node .dev-coach/scripts/doctor.mjs [--help]');
-  console.log('检查当前项目空间的 Node.js、Git、AGENTS.md、已配置模块（dev/qa）与适配工具完整性。');
+  console.log('检查当前项目空间的 Node.js、Git、AGENTS.md、配套模块（dev + qa）与适配工具完整性。');
 }
 
 const args = process.argv.slice(2);
@@ -104,7 +104,7 @@ check('Git 可用性', () => {
 });
 
 let configuredAdapters = ['cursor', 'codex'];
-let configuredModules = ['dev'];
+let configuredModules = ['dev', 'qa'];
 const stateRelPath = path.join('.dev-coach', 'state.json');
 const stateFullPath = path.join(PROJECT_ROOT, stateRelPath);
 if (fs.existsSync(stateFullPath)) {
@@ -138,7 +138,11 @@ if (fs.existsSync(stateFullPath)) {
           throw new Error(`state.json 包含不支持的模块: ${mod}`);
         }
       }
-      configuredModules = [...new Set(parsed.modules)];
+      const normalizedModules = [...new Set(parsed.modules)];
+      if (!normalizedModules.includes('dev') || !normalizedModules.includes('qa')) {
+        throw new Error('当前阶段交付测试助手仅支持与开发助手配套使用，modules 必须同时包含 dev 与 qa');
+      }
+      configuredModules = normalizedModules;
     }
     return `有效 (模块: ${configuredModules.join(', ')} | 适配端: ${configuredAdapters.join(', ')})`;
   });

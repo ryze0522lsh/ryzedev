@@ -8,6 +8,7 @@ const REPORTS_DIR = path.join(PROJECT_ROOT, 'qa', 'reports');
 const CONCLUSION_RE =
   /^\s*(?:[-*]\s*)?(?:结论|交付结论)\s*[:：]\s*(?:[✅⚠️❌]\s*)?(建议交付|带条件交付|暂不建议交付)\s*$/m;
 const RELEASE_REPORT_NAME_RE = /^(\d{4}-\d{2}-\d{2})-release-test(?:-(\d+))?\.md$/i;
+const DEFECT_SHEET_NAME_RE = /-defects(?:-\d+)?\.md$/i;
 const OPEN_DEFECT_RE = /^\s*-\s*\[\s\]\s*\[(P0|P1|P2)\]\s+(.+)$/i;
 const CLOSED_DEFECT_RE = /^\s*-\s*\[[xX]\]\s*\[(P0|P1|P2)\]\s+(.+)$/i;
 
@@ -53,7 +54,13 @@ function findLatestReport() {
   }
   const entries = fs
     .readdirSync(REPORTS_DIR, { withFileTypes: true })
-    .filter((d) => d.isFile() && d.name.toLowerCase().endsWith('.md') && d.name.toLowerCase() !== 'readme.md');
+    .filter(
+      (d) =>
+        d.isFile() &&
+        d.name.toLowerCase().endsWith('.md') &&
+        d.name.toLowerCase() !== 'readme.md' &&
+        !DEFECT_SHEET_NAME_RE.test(d.name)
+    );
 
   if (entries.length === 0) {
     return null;
@@ -142,16 +149,18 @@ function inspectReport(reportPath) {
     if (!hasHeading(headings, ['验证证据'])) {
       errors.push('缺少“自动验证证据”章节');
     }
-    if (!hasHeading(headings, ['缺陷清单'])) {
-      errors.push('缺少“缺陷清单”章节');
+    if (!hasHeading(headings, ['缺陷清单', '缺陷单'])) {
+      errors.push('缺少“缺陷清单（缺陷单）”章节');
     }
     if (!hasHeading(headings, ['人工终检', '人工验收'])) {
       errors.push('缺少“人工终检清单”章节');
     }
   }
 
-  if (conclusion === '建议交付' && openDefects.P0 > 0) {
-    errors.push(`结论冲突：存在 ${openDefects.P0} 个未关闭 P0 阻断缺陷，不得标记为“建议交付”`);
+  if (openDefects.P0 > 0 && conclusion && conclusion !== '暂不建议交付') {
+    errors.push(
+      `结论冲突：存在 ${openDefects.P0} 个未关闭 P0 阻断缺陷，结论必须为“暂不建议交付”（当前为“${conclusion}”）`
+    );
   }
   if (conclusion === '建议交付' && openDefects.P1 > 0) {
     errors.push(`结论冲突：存在 ${openDefects.P1} 个未关闭 P1 严重缺陷，不得标记为“建议交付”`);

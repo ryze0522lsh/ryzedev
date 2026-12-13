@@ -44,7 +44,6 @@ const REQUIRED_FILES = [
   'kit/tools/checkpoint.mjs',
   'kit/tools/board.mjs',
   ...REQUIRED_SKILLS.map((s) => `kit/skills/${s}/SKILL.md`),
-  'qa-kit/adapters/codex-config.toml',
   'qa-kit/rules/qa-agents-entry.md',
   'qa-kit/rules/qa-cursor-rule.mdc',
   'qa-kit/commands/ceshijiaofu.md',
@@ -211,19 +210,80 @@ check('Cursor/Codex 适配模板、QA 命令与规格模板完整性', () => {
   if (!/^---\r?\n[\s\S]*alwaysApply:\s*true[\s\S]*\r?\n---/m.test(qaCursorRule)) {
     throw new Error('qa-kit/rules/qa-cursor-rule.mdc 缺少 alwaysApply: true frontmatter');
   }
-  const qaCodexToml = fs.readFileSync(path.join(REPO_ROOT, 'qa-kit/adapters/codex-config.toml'), 'utf8');
-  if (!qaCodexToml.includes('approval_policy') || !qaCodexToml.includes('sandbox_mode')) {
-    throw new Error('qa-kit/adapters/codex-config.toml 缺少关键安全配置项');
-  }
   const qaCmd = fs.readFileSync(path.join(REPO_ROOT, 'qa-kit/commands/ceshijiaofu.md'), 'utf8');
-  if (!qaCmd.trim() || !qaCmd.includes('ceshijiaofu')) {
-    throw new Error('qa-kit/commands/ceshijiaofu.md 内容缺失或未引用 ceshijiaofu');
+  if (!qaCmd.trim() || !qaCmd.includes('.cursor/skills/ceshijiaofu/SKILL.md')) {
+    throw new Error('qa-kit/commands/ceshijiaofu.md 内容缺失或未引用 .cursor/skills/ceshijiaofu/SKILL.md');
   }
   const qaAgentsEntry = fs.readFileSync(path.join(REPO_ROOT, 'qa-kit/rules/qa-agents-entry.md'), 'utf8');
-  if (!qaAgentsEntry.includes('/ceshijiaofu') || !qaAgentsEntry.includes('qa-check.mjs')) {
-    throw new Error('qa-kit/rules/qa-agents-entry.md 缺少 /ceshijiaofu 或 qa-check.mjs 引用');
+  if (
+    !qaAgentsEntry.includes('/ceshijiaofu') ||
+    !qaAgentsEntry.includes('.cursor/skills/ceshijiaofu/SKILL.md') ||
+    !qaAgentsEntry.includes('.codex/skills/ceshijiaofu/SKILL.md')
+  ) {
+    throw new Error('qa-kit/rules/qa-agents-entry.md 缺少 Cursor/Codex ceshijiaofu 触发引用');
   }
-  return 'Cursor/Codex 双模块规则、命令、配置与模板校验通过';
+  const qaReportsReadme = fs.readFileSync(path.join(REPO_ROOT, 'qa-kit/qa-init/reports-readme.md'), 'utf8');
+  for (const token of ['YYYY-MM-DD-release-test.md', 'YYYY-MM-DD-defects.md', 'P0', 'P1', 'P2', 'qa-check.mjs']) {
+    if (!qaReportsReadme.includes(token)) {
+      throw new Error(`qa-kit/qa-init/reports-readme.md 缺少关键说明: ${token}`);
+    }
+  }
+  return 'Cursor/Codex 配套规则、命令、配置与模板校验通过';
+});
+
+check('/ceshijiaofu 核心约束与范围边界校验 (AC1 / AC2)', () => {
+  const ac1Targets = [
+    'qa-kit/commands/ceshijiaofu.md',
+    'qa-kit/skills/ceshijiaofu/SKILL.md',
+    'qa-kit/rules/qa-cursor-rule.mdc',
+    'qa-kit/rules/qa-agents-entry.md',
+    'kit/skills/00-auto-router/SKILL.md',
+  ];
+  const confirmRe = /确认后再.*修|确认前.*严禁/;
+  for (const rel of ac1Targets) {
+    const content = fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+    for (const kw of ['只测不改', 'qa/reports/', '缺陷单']) {
+      if (!content.includes(kw)) {
+        throw new Error(`${rel} 缺少 AC1 约束关键字: ${kw}`);
+      }
+    }
+    if (!confirmRe.test(content)) {
+      throw new Error(`${rel} 缺少“用户确认后再切去修复”的明确约束`);
+    }
+  }
+  for (const rel of ac1Targets.slice(0, 4)) {
+    const content = fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+    for (const kw of ['qa-check.mjs', '06-bug-fix']) {
+      if (!content.includes(kw)) {
+        throw new Error(`${rel} 缺少关键引用: ${kw}`);
+      }
+    }
+  }
+
+  if (fs.existsSync(path.join(REPO_ROOT, 'qa-kit/adapters/codex-config.toml'))) {
+    throw new Error('不应保留冗余的 qa-kit/adapters/codex-config.toml');
+  }
+  const bootstrapSrc = fs.readFileSync(path.join(REPO_ROOT, 'scripts/bootstrap.mjs'), 'utf8');
+  for (const banned of ['SUPPORTED_MODULES', '--modules']) {
+    if (bootstrapSrc.includes(banned)) {
+      throw new Error(`scripts/bootstrap.mjs 不应保留独立模块部署参数: ${banned}`);
+    }
+  }
+  for (const rel of ['README.md', 'BOOTSTRAP.md', 'docs/architecture.md']) {
+    const content = fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+    for (const banned of ['--modules qa', '--modules dev', '独立部署模式']) {
+      if (content.includes(banned)) {
+        throw new Error(`${rel} 不应包含独立部署流程说明: ${banned}`);
+      }
+    }
+  }
+  for (const rel of ['qa-kit/skills/ceshijiaofu/SKILL.md', 'qa-kit/rules/qa-agents-entry.md']) {
+    const content = fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+    if (content.includes('外部独立项目')) {
+      throw new Error(`${rel} 不应包含“外部独立项目”定位`);
+    }
+  }
+  return 'AC1（只测不改/报告与缺陷单/确认后再修）与 AC2（无独立部署流程）校验通过';
 });
 
 check('禁用词与定位约束全仓审计 (纯新手 / 仅 Cursor+Codex)', () => {

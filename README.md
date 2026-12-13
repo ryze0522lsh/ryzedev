@@ -34,12 +34,12 @@
 ```
 （Codex 也支持使用 `$ceshijiaofu` 触发）
 
-测试助手会自动切换为**独立交付测试裁判**模式，严格遵守“**只测不改业务代码**”红线：
-1. **自动适配测试基准**：有 `specs/project.md` 与 `specs/current/` 时直接对齐权威文档；无 `specs/` 的外部项目会自动只读扫描源码推导核心功能清单。
+测试助手会自动切换为**独立交付测试裁判**模式，严格遵守“**只测不改**”红线（严禁修改业务源码、测试源码、构建/生产配置或数据库/数据文件）：
+1. **自动适配测试基准**：优先对齐 `specs/project.md` 与 `specs/current/` 权威文档；若当前配套项目尚未完成 `specs/current/` 建档，会自动只读扫描源码推导核心功能清单。
 2. **全量体检 + 跨模块边界排查**：真实运行构建、Lint、全部测试，并排查主链路串联、空值边界、持久化刷新、跨模块回归与错误兜底。
-3. **落盘标准化报告 + 门禁校验**：在 `qa/reports/YYYY-MM-DD-release-test.md` 生成报告，运行 `node .dev-coach/scripts/qa-check.mjs` 校验完整性，最后用大白话给出 `建议交付` / `带条件交付` / `暂不建议交付` 结论与人工终检清单；若有 `P0`/`P1` 缺陷会先列出清单等你确认，再转交修复。
+3. **报告与缺陷单落盘 + 门禁校验**：在 `qa/reports/` 生成完整测试报告（`YYYY-MM-DD-release-test.md`）与缺陷单（存在缺陷时生成 `YYYY-MM-DD-defects.md`），运行 `node .dev-coach/scripts/qa-check.mjs` 校验完整性，最后用大白话给出 `建议交付` / `带条件交付` / `暂不建议交付` 结论与人工终检清单；发现任何问题均需**经用户明确确认后再切换至 `06-bug-fix` 修复**。
 
-> **独立部署模式**：若以后想把交付测试助手单独装到**未用过开发助手的已有项目**中，只需在部署命令中加上 `--modules qa`（同样支持 `--modules dev` 仅装开发助手，默认 `--modules dev,qa` 全装）。
+> **配套使用说明**：当前阶段 `/ceshijiaofu` 交付测试助手作为 Dev Coach 的配套组件一并部署（暂不做单独部署到未使用过开发助手的外部项目，后续版本再支持独立部署）。
 
 ---
 
@@ -52,7 +52,7 @@
 | `.cursor/commands/ceshijiaofu.md` | Cursor 原生 `/ceshijiaofu` 交付整体测试命令 |
 | `.codex/skills/` & `.codex/config.toml` | Codex 原生技能与推荐安全配置 |
 | `specs/` | 轻量文档驱动中心（`project.md`、`current/`、`active/`、`archive/`） |
-| `qa/reports/` | 交付整体测试报告存档目录（`YYYY-MM-DD-release-test.md`） |
+| `qa/reports/` | 交付整体测试报告（`YYYY-MM-DD-release-test.md`）与缺陷单（`YYYY-MM-DD-defects.md`）存档目录 |
 | `.dev-coach/scripts/` | 零依赖本地工具箱（体检、规格门禁、交付测试门禁、时光机检查点、可视化面板） |
 
 ---
@@ -60,7 +60,7 @@
 ## 五、常用本地工具命令（全部零外部依赖）
 
 ```bash
-# 1. 一键环境与配置体检（自动适配已启用的 dev / qa 模块）
+# 1. 一键环境与配置体检（校验配套的 dev + qa 模块）
 node .dev-coach/scripts/doctor.mjs
 
 # 2. 检查当前功能文档是否完整及是否已通过确认门禁

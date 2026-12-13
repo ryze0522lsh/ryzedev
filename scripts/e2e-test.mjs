@@ -237,80 +237,67 @@ function prepareCloneSource(tmpRoot) {
   return stageRepo;
 }
 
-function verifyCommonFiles(projDir, expectedAdapters, expectedModules = ['dev', 'qa']) {
-  const hasDev = expectedModules.includes('dev');
-  const hasQa = expectedModules.includes('qa');
-
+function verifyCommonFiles(projDir, expectedAdapters) {
   assert.ok(fs.existsSync(path.join(projDir, 'AGENTS.md')), '缺少 AGENTS.md');
   const agentsContent = fs.readFileSync(path.join(projDir, 'AGENTS.md'), 'utf8');
-  assert.equal(agentsContent.includes('<!-- dev-coach:start -->'), hasDev, 'AGENTS.md dev-coach 起始标记不符合预期');
-  assert.equal(agentsContent.includes('<!-- dev-coach:end -->'), hasDev, 'AGENTS.md dev-coach 结束标记不符合预期');
-  assert.equal(agentsContent.includes('<!-- qa-coach:start -->'), hasQa, 'AGENTS.md qa-coach 起始标记不符合预期');
-  assert.equal(agentsContent.includes('<!-- qa-coach:end -->'), hasQa, 'AGENTS.md qa-coach 结束标记不符合预期');
+  assert.ok(agentsContent.includes('<!-- dev-coach:start -->'), 'AGENTS.md 缺少 dev-coach 起始标记');
+  assert.ok(agentsContent.includes('<!-- dev-coach:end -->'), 'AGENTS.md 缺少 dev-coach 结束标记');
+  assert.ok(agentsContent.includes('<!-- qa-coach:start -->'), 'AGENTS.md 缺少 qa-coach 起始标记');
+  assert.ok(agentsContent.includes('<!-- qa-coach:end -->'), 'AGENTS.md 缺少 qa-coach 结束标记');
+  assert.ok(agentsContent.includes('/ceshijiaofu'), 'AGENTS.md 缺少 /ceshijiaofu 说明');
 
-  for (const rel of ['.dev-coach/state.json', '.dev-coach/manifest.json', '.dev-coach/scripts/doctor.mjs']) {
-    assert.ok(fs.existsSync(path.join(projDir, rel)), `缺少部署文件: ${rel}`);
-  }
-
-  const devFiles = [
+  for (const rel of [
+    '.dev-coach/state.json',
+    '.dev-coach/manifest.json',
+    '.dev-coach/scripts/doctor.mjs',
+    '.dev-coach/scripts/spec-check.mjs',
+    '.dev-coach/scripts/checkpoint.mjs',
+    '.dev-coach/scripts/board.mjs',
+    '.dev-coach/scripts/qa-check.mjs',
     'specs/project.md',
     'specs/current/README.md',
     'specs/active/README.md',
     'specs/archive/README.md',
-    '.dev-coach/scripts/spec-check.mjs',
-    '.dev-coach/scripts/checkpoint.mjs',
-    '.dev-coach/scripts/board.mjs',
-  ];
-  for (const rel of devFiles) {
-    assert.equal(fs.existsSync(path.join(projDir, rel)), hasDev, `${rel} 存在性不符合预期`);
+    'qa/reports/README.md',
+  ]) {
+    assert.ok(fs.existsSync(path.join(projDir, rel)), `缺少部署文件: ${rel}`);
   }
 
-  const qaFiles = ['qa/reports/README.md', '.dev-coach/scripts/qa-check.mjs'];
-  for (const rel of qaFiles) {
-    assert.equal(fs.existsSync(path.join(projDir, rel)), hasQa, `${rel} 存在性不符合预期`);
-  }
-  if (!hasQa) {
-    assert.ok(!fs.existsSync(path.join(projDir, 'qa')), '未启用 qa 时不应生成 qa 目录');
-  }
-  if (!hasDev) {
-    assert.ok(!fs.existsSync(path.join(projDir, 'specs')), '未启用 dev 时不应生成 specs 目录');
-  }
+  const manifest = JSON.parse(fs.readFileSync(path.join(projDir, '.dev-coach/manifest.json'), 'utf8'));
+  const manifestFiles = manifest.files || {};
+  assert.ok(manifestFiles['AGENTS.md#dev-coach'], 'manifest 缺少 AGENTS.md#dev-coach');
+  assert.ok(manifestFiles['AGENTS.md#qa-coach'], 'manifest 缺少 AGENTS.md#qa-coach');
+  assert.ok(manifestFiles['.dev-coach/scripts/qa-check.mjs'], 'manifest 缺少 .dev-coach/scripts/qa-check.mjs');
 
   const hasCursor = expectedAdapters.includes('cursor');
   const hasCodex = expectedAdapters.includes('codex');
-  const expectedSkillCount = (hasDev ? 8 : 0) + (hasQa ? 1 : 0);
+  const expectedSkillCount = 9;
 
   assert.equal(fs.existsSync(path.join(projDir, '.cursor')), hasCursor, '.cursor 存在性不符合预期');
   assert.equal(fs.existsSync(path.join(projDir, '.codex')), hasCodex, '.codex 存在性不符合预期');
   if (hasCursor) {
-    assert.equal(
-      fs.existsSync(path.join(projDir, '.cursor/rules/dev-coach.mdc')),
-      hasDev,
-      'Cursor dev-coach.mdc 存在性不符合预期'
-    );
-    assert.equal(
-      fs.existsSync(path.join(projDir, '.cursor/rules/qa-coach.mdc')),
-      hasQa,
-      'Cursor qa-coach.mdc 存在性不符合预期'
-    );
-    assert.equal(
-      fs.existsSync(path.join(projDir, '.cursor/commands/ceshijiaofu.md')),
-      hasQa,
-      'Cursor /ceshijiaofu 命令存在性不符合预期'
-    );
+    assert.ok(fs.existsSync(path.join(projDir, '.cursor/rules/dev-coach.mdc')), '缺少 Cursor dev-coach.mdc');
+    assert.ok(fs.existsSync(path.join(projDir, '.cursor/rules/qa-coach.mdc')), '缺少 Cursor qa-coach.mdc');
+    assert.ok(fs.existsSync(path.join(projDir, '.cursor/commands/ceshijiaofu.md')), '缺少 Cursor /ceshijiaofu 命令');
+    assert.ok(fs.existsSync(path.join(projDir, '.cursor/skills/ceshijiaofu/SKILL.md')), '缺少 Cursor ceshijiaofu 技能');
     assert.equal(
       fs.readdirSync(path.join(projDir, '.cursor/skills')).length,
       expectedSkillCount,
       `Cursor 技能数量应为 ${expectedSkillCount}`
     );
+    assert.ok(manifestFiles['.cursor/rules/qa-coach.mdc'], 'manifest 缺少 .cursor/rules/qa-coach.mdc');
+    assert.ok(manifestFiles['.cursor/commands/ceshijiaofu.md'], 'manifest 缺少 .cursor/commands/ceshijiaofu.md');
+    assert.ok(manifestFiles['.cursor/skills/ceshijiaofu/SKILL.md'], 'manifest 缺少 .cursor/skills/ceshijiaofu/SKILL.md');
   }
   if (hasCodex) {
     assert.ok(fs.existsSync(path.join(projDir, '.codex/config.toml')), '缺少 Codex config.toml');
+    assert.ok(fs.existsSync(path.join(projDir, '.codex/skills/ceshijiaofu/SKILL.md')), '缺少 Codex ceshijiaofu 技能');
     assert.equal(
       fs.readdirSync(path.join(projDir, '.codex/skills')).length,
       expectedSkillCount,
       `Codex 技能数量应为 ${expectedSkillCount}`
     );
+    assert.ok(manifestFiles['.codex/skills/ceshijiaofu/SKILL.md'], 'manifest 缺少 .codex/skills/ceshijiaofu/SKILL.md');
   }
 }
 
@@ -346,7 +333,9 @@ async function main() {
     run(process.execPath, [path.join(REPO_ROOT, 'scripts/bootstrap.mjs'), '--unknown-flag'], tmpRoot, true);
     run(process.execPath, [path.join(REPO_ROOT, 'scripts/bootstrap.mjs'), '--target'], tmpRoot, true);
     run(process.execPath, [path.join(REPO_ROOT, 'scripts/bootstrap.mjs'), '--agents', 'unknown'], tmpRoot, true);
-    run(process.execPath, [path.join(REPO_ROOT, 'scripts/bootstrap.mjs'), '--modules', 'unknown'], tmpRoot, true);
+    const modQaErr = run(process.execPath, [path.join(REPO_ROOT, 'scripts/bootstrap.mjs'), '--modules', 'qa'], tmpRoot, true);
+    assert.ok(modQaErr.includes('未知参数'), `预期拒绝 --modules qa，实际:\n${modQaErr}`);
+    run(process.execPath, [path.join(REPO_ROOT, 'scripts/bootstrap.mjs'), '--modules', 'dev'], tmpRoot, true);
     console.log('✅ 0. 自部署保护（含克隆自部署拦截）与 CLI 参数校验通过');
 
     // 1. 全新空白项目：严格按 BOOTSTRAP.md 从本地仓库 git clone 部署
@@ -359,7 +348,7 @@ async function main() {
     fs.rmSync(path.join(newProj, '.dev-coach-tmp'), { recursive: true, force: true });
     assert.ok(!fs.existsSync(path.join(newProj, '.dev-coach-tmp')), '.dev-coach-tmp 清理失败');
 
-    verifyCommonFiles(newProj, ['cursor', 'codex'], ['dev', 'qa']);
+    verifyCommonFiles(newProj, ['cursor', 'codex']);
     const newState = JSON.parse(fs.readFileSync(path.join(newProj, '.dev-coach/state.json'), 'utf8'));
     assert.equal(newState.projectType, 'new');
     assert.deepEqual(newState.adapters, ['cursor', 'codex']);
@@ -589,40 +578,47 @@ async function main() {
     const cursorOnly = path.join(tmpRoot, 'cursor-only');
     fs.mkdirSync(cursorOnly, { recursive: true });
     run(process.execPath, [path.join(REPO_ROOT, 'scripts/bootstrap.mjs'), '--target', cursorOnly, '--agents', 'cursor'], tmpRoot);
-    verifyCommonFiles(cursorOnly, ['cursor'], ['dev', 'qa']);
+    verifyCommonFiles(cursorOnly, ['cursor']);
     run(process.execPath, ['.dev-coach/scripts/doctor.mjs'], cursorOnly);
 
     const codexOnly = path.join(tmpRoot, 'codex-only');
     fs.mkdirSync(codexOnly, { recursive: true });
     run(process.execPath, [path.join(REPO_ROOT, 'scripts/bootstrap.mjs'), '--target', codexOnly, '--agents', 'codex'], tmpRoot);
-    verifyCommonFiles(codexOnly, ['codex'], ['dev', 'qa']);
+    verifyCommonFiles(codexOnly, ['codex']);
     run(process.execPath, ['.dev-coach/scripts/doctor.mjs'], codexOnly);
     console.log('✅ 6. 单端适配器 (--agents cursor / --agents codex) 部署与体检通过');
 
-    // 7. 双模块独立部署 (--modules qa / --modules dev) 与 qa-check.mjs 全分支门禁验证
-    const qaOnly = path.join(tmpRoot, 'qa-only');
-    fs.mkdirSync(qaOnly, { recursive: true });
-    run(process.execPath, [path.join(REPO_ROOT, 'scripts/bootstrap.mjs'), '--target', qaOnly, '--modules', 'qa'], tmpRoot);
-    run(process.execPath, [path.join(REPO_ROOT, 'scripts/bootstrap.mjs'), '--target', qaOnly, '--modules', 'qa'], tmpRoot);
-    verifyCommonFiles(qaOnly, ['cursor', 'codex'], ['qa']);
-    const qaOnlyState = JSON.parse(fs.readFileSync(path.join(qaOnly, '.dev-coach/state.json'), 'utf8'));
-    assert.equal(qaOnlyState.projectType, 'new');
-    assert.deepEqual(qaOnlyState.modules, ['qa']);
-    run(process.execPath, ['.dev-coach/scripts/doctor.mjs'], qaOnly);
+    // 7. 配套 /ceshijiaofu 部署、doctor 负向校验与 qa-check.mjs 全分支门禁验证
+    const qaProj = path.join(tmpRoot, 'paired-qa-proj');
+    fs.mkdirSync(qaProj, { recursive: true });
+    run(process.execPath, [path.join(REPO_ROOT, 'scripts/bootstrap.mjs'), '--target', qaProj], tmpRoot);
+    verifyCommonFiles(qaProj, ['cursor', 'codex']);
+    const qaProjState = JSON.parse(fs.readFileSync(path.join(qaProj, '.dev-coach/state.json'), 'utf8'));
+    assert.deepEqual(qaProjState.modules, ['dev', 'qa']);
+    run(process.execPath, ['.dev-coach/scripts/doctor.mjs'], qaProj);
 
-    const devOnly = path.join(tmpRoot, 'dev-only');
-    fs.mkdirSync(devOnly, { recursive: true });
-    run(process.execPath, [path.join(REPO_ROOT, 'scripts/bootstrap.mjs'), '--target', devOnly, '--modules', 'dev'], tmpRoot);
-    verifyCommonFiles(devOnly, ['cursor', 'codex'], ['dev']);
-    const devOnlyState = JSON.parse(fs.readFileSync(path.join(devOnly, '.dev-coach/state.json'), 'utf8'));
-    assert.deepEqual(devOnlyState.modules, ['dev']);
-    run(process.execPath, ['.dev-coach/scripts/doctor.mjs'], devOnly);
+    // 7a. qa-check.mjs 全分支（含缺陷单忽略、带条件交付+P0阻断、--json、指定报告路径、非法参数）
+    run(process.execPath, ['.dev-coach/scripts/qa-check.mjs'], qaProj);
+    run(process.execPath, ['.dev-coach/scripts/qa-check.mjs', '--require-pass'], qaProj, true);
 
-    // qa-check.mjs 4 个分支测试
-    run(process.execPath, ['.dev-coach/scripts/qa-check.mjs'], qaOnly);
-    run(process.execPath, ['.dev-coach/scripts/qa-check.mjs', '--require-pass'], qaOnly, true);
+    const defectSheetPath = path.join(qaProj, 'qa/reports/2026-12-13-defects.md');
+    fs.writeFileSync(
+      defectSheetPath,
+      [
+        '# 缺陷单（2026-12-13）',
+        '',
+        '- [ ] [P0] DEF-001 点击登录按钮直接白屏',
+        '  - **状态**：待用户确认',
+        '',
+      ].join('\n'),
+      'utf8'
+    );
+    const noReportJson = JSON.parse(run(process.execPath, ['.dev-coach/scripts/qa-check.mjs', '--json'], qaProj));
+    assert.equal(noReportJson.hasReport, false, 'findLatestReport 不得将 YYYY-MM-DD-defects.md 误认为交付测试报告');
+    assert.equal(noReportJson.ok, true);
+    run(process.execPath, ['.dev-coach/scripts/qa-check.mjs', '--require-pass'], qaProj, true);
 
-    const passReportPath = path.join(qaOnly, 'qa/reports/2026-12-13-release-test.md');
+    const passReportPath = path.join(qaProj, 'qa/reports/2026-12-13-release-test.md');
     fs.writeFileSync(
       passReportPath,
       [
@@ -637,7 +633,7 @@ async function main() {
         '## 自动验证证据',
         '- npm test 通过',
         '',
-        '## 缺陷清单',
+        '## 缺陷清单（缺陷单）',
         '无',
         '',
         '## 人工终检清单',
@@ -646,11 +642,14 @@ async function main() {
       ].join('\n'),
       'utf8'
     );
-    run(process.execPath, ['.dev-coach/scripts/qa-check.mjs', '--require-pass'], qaOnly);
+    run(process.execPath, ['.dev-coach/scripts/qa-check.mjs', '--require-pass'], qaProj);
+    const passJson = JSON.parse(run(process.execPath, ['.dev-coach/scripts/qa-check.mjs', '--require-pass', '--json'], qaProj));
+    assert.equal(passJson.ok, true);
+    assert.equal(passJson.report.conclusion, '建议交付');
 
-    const conflictReportPath = path.join(qaOnly, 'qa/reports/2026-12-13-release-test-2.md');
+    const conflictPassP0Path = path.join(qaProj, 'qa/reports/2026-12-13-release-test-2.md');
     fs.writeFileSync(
-      conflictReportPath,
+      conflictPassP0Path,
       [
         '# 交付整体测试报告（demo）',
         '',
@@ -662,8 +661,8 @@ async function main() {
         '## 自动验证证据',
         '- 构建成功',
         '',
-        '## 缺陷清单',
-        '- [ ] [P0] 点击登录按钮直接白屏',
+        '## 缺陷清单（缺陷单）',
+        '- [ ] [P0] DEF-001 点击登录按钮直接白屏',
         '',
         '## 人工终检清单',
         '1. 点击登录按钮',
@@ -671,9 +670,60 @@ async function main() {
       ].join('\n'),
       'utf8'
     );
-    run(process.execPath, ['.dev-coach/scripts/qa-check.mjs'], qaOnly, true);
+    run(process.execPath, ['.dev-coach/scripts/qa-check.mjs'], qaProj, true);
 
-    const blockedReportPath = path.join(qaOnly, 'qa/reports/2026-12-13-release-test-3.md');
+    const conflictCondP0Path = path.join(qaProj, 'qa/reports/2026-12-13-release-test-3.md');
+    fs.writeFileSync(
+      conflictCondP0Path,
+      [
+        '# 交付整体测试报告（demo）',
+        '',
+        '- 结论: 带条件交付',
+        '',
+        '## 测试基准与范围',
+        '- 测试登录',
+        '',
+        '## 自动验证证据',
+        '- 构建成功',
+        '',
+        '## 缺陷清单（缺陷单）',
+        '- [ ] [P0] DEF-001 点击登录按钮直接白屏',
+        '',
+        '## 人工终检清单',
+        '1. 点击登录按钮',
+        '',
+      ].join('\n'),
+      'utf8'
+    );
+    run(process.execPath, ['.dev-coach/scripts/qa-check.mjs'], qaProj, true);
+
+    const condP1Path = path.join(qaProj, 'qa/reports/2026-12-13-release-test-4.md');
+    fs.writeFileSync(
+      condP1Path,
+      [
+        '# 交付整体测试报告（demo）',
+        '',
+        '- 结论: 带条件交付',
+        '',
+        '## 测试基准与范围',
+        '- 测试登录',
+        '',
+        '## 自动验证证据',
+        '- 构建成功',
+        '',
+        '## 缺陷清单（缺陷单）',
+        '- [ ] [P1] DEF-002 输入超长昵称页面错位',
+        '',
+        '## 人工终检清单',
+        '1. 输入超长昵称确认提示',
+        '',
+      ].join('\n'),
+      'utf8'
+    );
+    run(process.execPath, ['.dev-coach/scripts/qa-check.mjs'], qaProj);
+    run(process.execPath, ['.dev-coach/scripts/qa-check.mjs', '--require-pass'], qaProj, true);
+
+    const blockedReportPath = path.join(qaProj, 'qa/reports/2026-12-13-release-test-5.md');
     fs.writeFileSync(
       blockedReportPath,
       [
@@ -687,8 +737,8 @@ async function main() {
         '## 自动验证证据',
         '- 构建成功',
         '',
-        '## 缺陷清单',
-        '- [ ] [P0] 点击登录按钮直接白屏',
+        '## 缺陷清单（缺陷单）',
+        '- [ ] [P0] DEF-001 点击登录按钮直接白屏',
         '',
         '## 人工终检清单',
         '1. 点击登录按钮',
@@ -696,9 +746,33 @@ async function main() {
       ].join('\n'),
       'utf8'
     );
-    run(process.execPath, ['.dev-coach/scripts/qa-check.mjs'], qaOnly);
-    run(process.execPath, ['.dev-coach/scripts/qa-check.mjs', '--require-pass'], qaOnly, true);
-    console.log('✅ 7. 双模块独立部署 (--modules qa / dev) 与 qa-check.mjs 全分支门禁验证通过');
+    run(process.execPath, ['.dev-coach/scripts/qa-check.mjs'], qaProj);
+    run(process.execPath, ['.dev-coach/scripts/qa-check.mjs', '--require-pass'], qaProj, true);
+
+    // 指定报告路径 + --json + 非法参数/不存在路径校验
+    const explicitJson = JSON.parse(
+      run(
+        process.execPath,
+        ['.dev-coach/scripts/qa-check.mjs', 'qa/reports/2026-12-13-release-test.md', '--require-pass', '--json'],
+        qaProj
+      )
+    );
+    assert.equal(explicitJson.ok, true);
+    assert.equal(explicitJson.reportPath, 'qa/reports/2026-12-13-release-test.md');
+    run(process.execPath, ['.dev-coach/scripts/qa-check.mjs', '--bad-flag'], qaProj, true);
+    run(process.execPath, ['.dev-coach/scripts/qa-check.mjs', 'qa/reports/not-exist.md'], qaProj, true);
+
+    // 7b. doctor.mjs 负向校验（旧版仅 qa 模块 state.json 拦截 + 缺失 /ceshijiaofu 文件检测）
+    const origStateRaw = fs.readFileSync(path.join(qaProj, '.dev-coach/state.json'), 'utf8');
+    const legacyQaOnlyState = { ...JSON.parse(origStateRaw), modules: ['qa'] };
+    fs.writeFileSync(path.join(qaProj, '.dev-coach/state.json'), JSON.stringify(legacyQaOnlyState, null, 2), 'utf8');
+    run(process.execPath, ['.dev-coach/scripts/doctor.mjs'], qaProj, true);
+    fs.writeFileSync(path.join(qaProj, '.dev-coach/state.json'), origStateRaw, 'utf8');
+    run(process.execPath, ['.dev-coach/scripts/doctor.mjs'], qaProj);
+
+    fs.rmSync(path.join(qaProj, '.cursor/commands/ceshijiaofu.md'));
+    run(process.execPath, ['.dev-coach/scripts/doctor.mjs'], qaProj, true);
+    console.log('✅ 7. 配套 /ceshijiaofu 部署、doctor 负向校验与 qa-check.mjs 全分支门禁验证通过');
 
     console.log('\n🎉 全部 E2E 端到端测试场景通过！');
   } finally {
