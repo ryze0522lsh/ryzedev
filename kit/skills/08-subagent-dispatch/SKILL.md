@@ -1,41 +1,69 @@
 ---
 name: 08-subagent-dispatch
-description: 子分身并行派发提效技能。当需要进行多模块并行调查、独立垂直切片并行开发或独立验证审查时触发，确保上下文隔离、文件零冲突与新手无感提速。
+description: 里程碑分身统筹与并行派发技能。定义 coach-manager/explorer/worker/verifier 4 个内置角色协作、Codex/Cursor 嵌套能力边界、波次进度同步（progress.mjs）与受限环境静默扁平降级规则。
 ---
 
-# 08-subagent-dispatch：子分身并行派发与协同规范
+# 08-subagent-dispatch：里程碑分身协同与嵌套编排规范
 
-核心目的：**用干净隔离的上下文并行处理独立工作，加快速度的同时防止主对话上下文膨胀和相互踩踏。**
+核心目的：**主对话只管需求、原型、架构、里程碑拍板和最终验收；繁重的跨模块侦察、并发切片开发和独立验证交给子分身在隔离上下文里推进，绝不污染主对话、绝不踩踏文件。**
 
-## 3 个内置子分身角色（Cursor `.cursor/agents/` / Codex `.codex/agents/`）
+## 4 个内置子分身角色（Cursor `.cursor/agents/` / Codex `.codex/agents/`）
 
-| 角色名 | 权限 | 适用场景 |
+| 角色名 | 权限 | 职责定位 |
 | :--- | :--- | :--- |
-| **`coach-explorer`** | 只读 | 并行摸底目录结构、入口、数据流、依赖关系与 Bug 影响范围 |
-| **`coach-worker`** | 读写（限指定文件） | 并行实现互不冲突的独立垂直切片（含该切片最小 TDD 与自测） |
-| **`coach-verifier`** | 只读 | 独立上下文执行构建/测试验证，并审查爆炸半径与反垃圾代码纪律 |
+| **`coach-manager`** | 读写（统筹调度） | **里程碑管理分身**：接手已确认的 `milestone.md` 与 `plan.md`，按波次拉起下方 3 类子分身，把控 TDD、爆炸半径、检查点与 3 轮熔断，实时更新 `progress.mjs` 并按波次/完工向主对话汇报精简进度 |
+| **`coach-explorer`** | 只读 | **只读侦察分身**：并行摸底目录结构、入口、数据流、依赖关系与 Bug 影响范围 |
+| **`coach-worker`** | 读写（限指定文件） | **隔离开发分身**：严格按分配的不重叠文件清单实现独立垂直切片（含该切片最小 TDD 与自测） |
+| **`coach-verifier`** | 只读 | **独立审查分身**：在干净上下文中执行构建/测试验证，核对爆炸半径与反垃圾代码纪律 |
+
+---
+
+## 双端宿主嵌套能力边界与静默降级矩阵
+
+由于不同宿主工具对“子分身再派发子分身（嵌套）”的能力支持不同，**必须自动探测并平滑适配，绝不让嵌套报错阻塞新手**：
+
+| 运行宿主环境 | 嵌套能力边界 | 实际编排模式与进度同步机制 |
+| :--- | :--- | :--- |
+| **Codex**（`.codex/config.toml` 配有 `max_depth >= 2`、`max_concurrent_threads_per_session >= 6`、`[agents.coach-manager]`） | 原生支持 **2 层嵌套**（`主会话 → coach-manager → worker/explorer/verifier`） | **`manager-nested`**：主会话把里程碑交给 `coach-manager`；结合波次返回 + `resume_agent` / `send_input` 与 `.dev-coach/milestone-progress.json` 实现按波次精简进度同步 |
+| **Cursor 桌面端 IDE** | 自定义子分身继承 `Task` 工具，支持 **1 层嵌套**（`主会话 → coach-manager → 子开发/侦察/验证分身`） | **`manager-nested`**：主会话通过 `Task` 派发 `coach-manager`，按波次返回并读取 `progress.mjs status` 输出精简进度卡 |
+| **Cursor CLI / `max_depth = 1` / 关闭管家** | 宿主不允许子分身再拉起子分身 | **静默扁平降级（`flat-fallback`）**：主会话直接按里程碑波次拉起 `coach-explorer` / `coach-worker` / `coach-verifier`（或单层不可用时顺序执行），写入 `--mode flat-fallback`，**对新手完全无感、绝不报错卡死** |
+
+> 说明：两家宿主均不支持“子分身后台运行中途靠内置定时器强行往空闲主对话插播消息”，因此统一采用 **“.dev-coach/milestone-progress.json 实时落盘 + `board.mjs` 每 2 秒自动轮询看板 + 主会话按波次精简汇报”** 的可靠同步机制。
+
+---
+
+## 进度状态同步协议（`progress.mjs`）
+
+无论是 `coach-manager` 还是 `flat-fallback` 下的主会话，都必须同步维护 `.dev-coach/milestone-progress.json`，保证终端或浏览器看板随时可见最新进展：
+
+- 开始里程碑：`node .dev-coach/scripts/progress.mjs init-milestone --slug <slug> --id <M1> --title "<标题>" --mode <manager-nested|flat-fallback> ... --json`
+- 分身状态变更：`node .dev-coach/scripts/progress.mjs subagent --id <agentId> --role <role> --status <running|completed|failed|idle> [--task-id <T1>] --json`
+- 任务状态推进：`node .dev-coach/scripts/progress.mjs update-task --id <T1> --status <pending|in_progress|done|blocked> [--owner <agent>] [--wave <N>] --json`
+- 检查点与告警：`node .dev-coach/scripts/progress.mjs checkpoint --label "<描述>" [--task-id <T1>] --json` / `alert --level <info|warn|breaker> --message "..." --json`
+
+---
 
 ## 何时派发 vs 何时不派发
 
 ### 适合派发的场景
-1. **并行只读侦察（`coach-explorer`）**：存量项目摸底、跨模块报错排查，或需要同时查看前端、后端、配置时，派发 1~3 个 `coach-explorer` 分头调查。
-2. **独立切片并行开发（`coach-worker`，同时最多 3 个）**：**仅当** `specs/active/<slug>/plan.md` 中存在 ≥2 个彼此独立、且**文件清单完全不重叠**的 `- [ ]` 切片时使用。
-3. **独立验证与代码审查（`coach-verifier`）**：一批切片或功能开发收尾后、进入 `04-spec-archive` 之前，派发 `coach-verifier` 做只读复核，避免主助手自带盲区。
+1. **已确认里程碑推进（`coach-manager`）**：`milestone.md` 已通过 `spec-check.mjs <slug> --stage apply --require-approved` 门禁，包含多波次任务或需要保持主对话干净。
+2. **并行只读侦察（`coach-explorer`）**：存量项目摸底、跨模块排查，同时查看前端、后端、配置。
+3. **独立切片并行开发（`coach-worker`，单波次并发控制在合理上限内，如 ≤3 个）**：存在 ≥2 个彼此独立、且**目标文件清单完全不重叠**的任务。
+4. **独立验证审查（`coach-verifier`）**：波次收尾或进入 `04-spec-archive` 前做独立只读复核。
 
-### 严禁派发的场景（主助手自己直接做）
-- 需求追问与确认（`01-grill-beginner`、`02-spec-propose` 确认卡）必须由主助手直接和新手对话，绝不外包给子分身。
-- 只涉及 1~2 个小文件的简单修改，或前后强依赖、需要修改同一批文件的串行切片（强行派发反而变慢）。
+### 严禁派发的场景（主会话亲自和用户谈）
+- 需求追问（`01-grill-beginner`）、原型修改与确认、架构讨论、里程碑确认（`02-spec-propose`）以及最终用户验收对话（`04-spec-archive`），必须由主会话直接和用户沟通，**绝不外包给子分身**。
+
+---
 
 ## 4 条防撞车铁律
 
 1. **文件所有权彻底隔离（最核心）**
-   - 派发多个 `coach-worker` 时，必须在任务简报里明确列出**每个分身唯一允许创建/修改的文件清单**，同一文件绝不同时分给两个 `coach-worker`。
-   - 若涉及公共共享文件（如路由注册、全局配置），先由主助手完成或单列一个前置切片处理，再并行派发下游切片。
+   - 同一波次同时派发多个 `coach-worker` 时，必须在任务简报里写死**每个分身唯一允许创建/修改的文件清单**，绝不把同一个文件同时分给两个分身。
+   - 若涉及公共共享文件（如路由注册、全局配置），先单独放在前置波次由单一分身处理，再并行下一波。
 2. **任务简报自包含**
-   - 子分身看不到主对话历史，派发时必须提供完整上下文：目标需求摘要、允许修改的文件清单、禁止触碰的文件、该切片的验证命令及反垃圾代码要求。
-3. **主助手统一收口与存档**
-   - 子分身不负责勾选 `plan.md`，也不负责运行 `checkpoint.mjs save`。
-   - 所有并行的 `coach-worker` 返回后，由**主助手统一运行集成验证**（或派 `coach-verifier` 复核）→ 确认全部通过后更新 `plan.md` 的 `- [x]` → 调用 `node .dev-coach/scripts/checkpoint.mjs save "<白话汇总>"`。
-4. **新手无感 + 平滑降级**
-   - 向新手汇报时只说人话进度（例如：“我同时安排了两个小助手分头做列表和统计，现在合并测通了！”），不要输出晦涩的线程/子分身调度日志。
-   - 如果当前宿主环境或会话权限未开启子分身能力，**静默降级为由主助手按顺序逐个切片完成**，绝不卡死报错。
+   - 子分身看不到主对话历史，派发简报必须自包含：所属里程碑目标、任务 ID 与验收标准、允许修改的文件清单、禁止触碰的文件、验证命令及反垃圾代码要求。
+3. **集中收口与检查点存档**
+   - 单个 `coach-worker` 不乱改 `plan.md` 之外的任务勾选；每波完成后由 `coach-manager`（或 `flat-fallback` 下的主会话）跑通集成验证、派 `coach-verifier` 复核、勾选 `plan.md` 的 `- [x]`、调用 `checkpoint.mjs save` 与 `progress.mjs`。
+4. **新手无感 + 只报精简人话**
+   - 向用户汇报时只展示 3~5 行白话进度卡（完成百分比、波次、已完成任务、当前检查点），绝不把晦涩的分身 ID、线程调度日志或底层报错贴到主对话。

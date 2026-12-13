@@ -7,6 +7,12 @@ const PROJECT_ROOT = process.cwd();
 const DEV_COACH_DIR = path.join(PROJECT_ROOT, '.dev-coach');
 const STORE_PATH = path.join(DEV_COACH_DIR, 'checkpoints.json');
 const TAG_PREFIX = 'devcoach-cp-';
+const RUNTIME_EXCLUDE_FILES = [
+  '.dev-coach/checkpoints.json',
+  '.dev-coach/config.json',
+  '.dev-coach/milestone-progress.json',
+  '.dev-coach/.state.lock',
+];
 
 function runGit(args, options = {}) {
   try {
@@ -68,17 +74,28 @@ function ensureStoreExcluded() {
       ? excludeRelRes.out
       : path.join(PROJECT_ROOT, excludeRelRes.out);
     fs.mkdirSync(path.dirname(excludePath), { recursive: true });
-    const existing = fs.existsSync(excludePath) ? fs.readFileSync(excludePath, 'utf8') : '';
+    let existing = fs.existsSync(excludePath) ? fs.readFileSync(excludePath, 'utf8') : '';
     const lines = existing.split(/\r?\n/).map((line) => line.trim());
-    const storeRule = '.dev-coach/checkpoints.json';
-    if (!lines.includes(storeRule) && !lines.includes('.dev-coach/')) {
-      const prefix = existing && !existing.endsWith('\n') ? '\n' : '';
-      fs.writeFileSync(excludePath, `${existing}${prefix}${storeRule}\n`, 'utf8');
+    if (!lines.includes('.dev-coach/')) {
+      const toAdd = [];
+      for (const rel of RUNTIME_EXCLUDE_FILES) {
+        if (!lines.includes(rel)) {
+          toAdd.push(rel);
+          lines.push(rel);
+        }
+      }
+      if (toAdd.length > 0) {
+        const prefix = existing && !existing.endsWith('\n') ? '\n' : '';
+        existing = `${existing}${prefix}${toAdd.join('\n')}\n`;
+        fs.writeFileSync(excludePath, existing, 'utf8');
+      }
     }
   }
-  const tracked = tryGit(['ls-files', '--error-unmatch', '.dev-coach/checkpoints.json']);
-  if (tracked.ok) {
-    tryGit(['rm', '--cached', '--quiet', '--', '.dev-coach/checkpoints.json']);
+  for (const rel of RUNTIME_EXCLUDE_FILES) {
+    const tracked = tryGit(['ls-files', '--error-unmatch', '--', rel]);
+    if (tracked.ok) {
+      tryGit(['rm', '--cached', '--quiet', '--', rel]);
+    }
   }
 }
 
@@ -162,7 +179,25 @@ function cmdSave(labelRaw, options = {}) {
   const now = new Date().toISOString();
   const idArgs = getCommitIdentityArgs();
 
-  runGit(['add', '-A']);
+  const unignoredExcludes = RUNTIME_EXCLUDE_FILES.filter(
+    (rel) => fs.existsSync(path.join(PROJECT_ROOT, rel)) && !tryGit(['check-ignore', '-q', '--', rel]).ok
+  );
+  if (unignoredExcludes.length > 0) {
+    runGit([
+      'add',
+      '-A',
+      '--',
+      '.',
+      ...unignoredExcludes.map((rel) => `:(exclude)${rel}`),
+    ]);
+  } else {
+    runGit(['add', '-A']);
+  }
+  for (const rel of RUNTIME_EXCLUDE_FILES) {
+    if (tryGit(['ls-files', '--error-unmatch', '--', rel]).ok) {
+      tryGit(['rm', '--cached', '--quiet', '--ignore-unmatch', '--', rel]);
+    }
+  }
   const status = runGit(['status', '--porcelain']);
   const headExists = hasHeadCommit();
 
@@ -302,8 +337,20 @@ function main() {
   const args = process.argv.slice(2);
   const cmd = args[0];
   const rest = args.slice(1);
-  const asJson = rest.includes('--json');
-  const positional = rest.filter((a) => a !== '--json');
+  let asJson = false;
+  let afterDoubleDash = false;
+  const positional = [];
+  for (const arg of rest) {
+    if (!afterDoubleDash && arg === '--') {
+      afterDoubleDash = true;
+      continue;
+    }
+    if (!afterDoubleDash && arg === '--json') {
+      asJson = true;
+      continue;
+    }
+    positional.push(arg);
+  }
 
   try {
     if (cmd === '--help' || cmd === '-h' || !cmd) {

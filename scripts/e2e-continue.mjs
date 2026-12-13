@@ -304,13 +304,25 @@ export async function runTier1FeatureCoverage(ctx) {
       fs.mkdirSync(p, { recursive: true });
       run(process.execPath, [kitPaths.bootstrapScript, '--target', p], t1Root);
 
+      assert.ok(fs.existsSync(path.join(p, '.cursor/commands/first.md')), 'T1-F2-01: 缺少 /first');
       assert.ok(fs.existsSync(path.join(p, '.cursor/commands/jiexufenxi.md')), 'T1-F2-01: 缺少 /jiexufenxi');
       assert.ok(fs.existsSync(path.join(p, '.cursor/commands/jiexukaifa.md')), 'T1-F2-01: 缺少 /jiexukaifa');
+      assert.ok(fs.existsSync(path.join(p, '.cursor/agents/coach-manager.md')), 'T1-F2-01: 缺少 Cursor coach-manager');
+      assert.ok(fs.existsSync(path.join(p, '.codex/agents/coach-manager.toml')), 'T1-F2-01: 缺少 Codex coach-manager');
+      assert.ok(fs.existsSync(path.join(p, '.dev-coach/scripts/progress.mjs')), 'T1-F2-01: 缺少 progress.mjs');
       assert.ok(fs.existsSync(path.join(p, '.dev-coach/scripts/continue.mjs')), 'T1-F2-01: 缺少 continue.mjs');
       const manifest = JSON.parse(fs.readFileSync(path.join(p, '.dev-coach/manifest.json'), 'utf8'));
+      assert.ok(manifest.files['.dev-coach/scripts/progress.mjs'], 'T1-F2-01: manifest 未记录 progress.mjs');
       assert.ok(manifest.files['.dev-coach/scripts/continue.mjs'], 'T1-F2-01: manifest 未记录 continue.mjs');
+      assert.ok(manifest.files['.cursor/commands/first.md'], 'T1-F2-01: manifest 未记录 first.md');
       assert.ok(manifest.files['.cursor/commands/jiexufenxi.md'], 'T1-F2-01: manifest 未记录 jiexufenxi.md');
       assert.ok(manifest.files['.cursor/commands/jiexukaifa.md'], 'T1-F2-01: manifest 未记录 jiexukaifa.md');
+      assert.ok(manifest.files['.cursor/agents/coach-manager.md'], 'T1-F2-01: manifest 未记录 cursor coach-manager.md');
+      assert.ok(manifest.files['.codex/agents/coach-manager.toml'], 'T1-F2-01: manifest 未记录 codex coach-manager.toml');
+      const cFirst = parseSkillFrontmatter(path.join(p, '.cursor/skills/first/SKILL.md'));
+      const xFirst = parseSkillFrontmatter(path.join(p, '.codex/skills/first/SKILL.md'));
+      assert.equal(cFirst.raw, xFirst.raw, 'T1-F2-01: Cursor/Codex first SKILL.md 必须完全一致');
+      assert.equal(cFirst.name, 'first', 'T1-F2-01: name 必须为 first');
       const expectedSkillCount =
         fs.readdirSync(path.join(cloneSource, 'kit/skills'), { withFileTypes: true }).filter((d) => d.isDirectory()).length +
         fs.readdirSync(path.join(cloneSource, 'qa-kit/skills'), { withFileTypes: true }).filter((d) => d.isDirectory()).length;
@@ -385,6 +397,17 @@ export async function runTier1FeatureCoverage(ctx) {
       run(process.execPath, ['.dev-coach/scripts/doctor.mjs'], p, true);
       fs.writeFileSync(path.join(p, '.codex/skills/jiexukaifa/SKILL.md'), savedCodexSkill);
       run(process.execPath, ['.dev-coach/scripts/doctor.mjs'], p);
+
+      const savedFirstCmd = fs.readFileSync(path.join(p, '.cursor/commands/first.md'));
+      fs.rmSync(path.join(p, '.cursor/commands/first.md'));
+      run(process.execPath, ['.dev-coach/scripts/doctor.mjs'], p, true);
+      fs.writeFileSync(path.join(p, '.cursor/commands/first.md'), savedFirstCmd);
+
+      const savedCodexManager = fs.readFileSync(path.join(p, '.codex/agents/coach-manager.toml'));
+      fs.rmSync(path.join(p, '.codex/agents/coach-manager.toml'));
+      run(process.execPath, ['.dev-coach/scripts/doctor.mjs'], p, true);
+      fs.writeFileSync(path.join(p, '.codex/agents/coach-manager.toml'), savedCodexManager);
+      run(process.execPath, ['.dev-coach/scripts/doctor.mjs'], p);
     }
 
     // T1-F2-04: single-adapter --agents cursor / codex
@@ -394,14 +417,18 @@ export async function runTier1FeatureCoverage(ctx) {
       fs.mkdirSync(pCur, { recursive: true });
       fs.mkdirSync(pCod, { recursive: true });
       run(process.execPath, [kitPaths.bootstrapScript, '--target', pCur, '--agents', 'cursor'], t1Root);
+      assert.ok(fs.existsSync(path.join(pCur, '.cursor/commands/first.md')));
       assert.ok(fs.existsSync(path.join(pCur, '.cursor/commands/jiexufenxi.md')));
       assert.ok(fs.existsSync(path.join(pCur, '.cursor/commands/jiexukaifa.md')));
+      assert.ok(fs.existsSync(path.join(pCur, '.cursor/agents/coach-manager.md')));
       assert.ok(!fs.existsSync(path.join(pCur, '.codex')));
       run(process.execPath, ['.dev-coach/scripts/doctor.mjs'], pCur);
 
       run(process.execPath, [kitPaths.bootstrapScript, '--target', pCod, '--agents', 'codex'], t1Root);
+      assert.ok(fs.existsSync(path.join(pCod, '.codex/skills/first/SKILL.md')));
       assert.ok(fs.existsSync(path.join(pCod, '.codex/skills/jiexufenxi/SKILL.md')));
       assert.ok(fs.existsSync(path.join(pCod, '.codex/skills/jiexukaifa/SKILL.md')));
+      assert.ok(fs.existsSync(path.join(pCod, '.codex/agents/coach-manager.toml')));
       assert.ok(!fs.existsSync(path.join(pCod, '.cursor')));
       run(process.execPath, ['.dev-coach/scripts/doctor.mjs'], pCod);
     }
@@ -875,18 +902,38 @@ export async function runTier1FeatureCoverage(ctx) {
       // T1-F7-02: --require-approved blocks initially
       run(process.execPath, ['.dev-coach/scripts/spec-check.mjs', '--require-approved'], p7, true);
 
-      // T1-F7-03: approving brief.md unlocks --require-approved
+      // T1-F7-03: sequential approval (brief -> prototype -> architecture -> milestone) unlocks --require-approved
       const slug = specRes.features[0].slug;
-      const briefPath = path.join(p7, 'specs/active', slug, 'brief.md');
-      const briefRaw = fs.readFileSync(briefPath, 'utf8');
-      const briefApproved = briefRaw.replace(/(?:状态\s*[:：]\s*\S+|status\s*:\s*\S+)/im, '状态: 已确认');
-      fs.writeFileSync(briefPath, briefApproved, 'utf8');
+      const specDir = path.join(p7, 'specs/active', slug);
+      for (const reqSpec of ['brief.md', 'prototype.md', 'architecture.md', 'milestone.md', 'plan.md', 'changes.md']) {
+        assert.ok(fs.existsSync(path.join(specDir, reqSpec)), `T1-F7-01: takeover 缺少 ${reqSpec}`);
+      }
+      const approveSpecFile = (filename) => {
+        const fp = path.join(specDir, filename);
+        const raw = fs.readFileSync(fp, 'utf8');
+        fs.writeFileSync(fp, raw.replace(/(?:状态\s*[:：]\s*\S+|status\s*:\s*\S+)/im, '状态: 已确认'), 'utf8');
+        return raw;
+      };
+      const briefRaw = approveSpecFile('brief.md');
+      run(process.execPath, ['.dev-coach/scripts/spec-check.mjs', slug, '--stage', 'brief'], p7);
+      run(process.execPath, ['.dev-coach/scripts/spec-check.mjs', '--require-approved'], p7, true);
+
+      approveSpecFile('prototype.md');
+      run(process.execPath, ['.dev-coach/scripts/spec-check.mjs', slug, '--stage', 'prototype'], p7);
+      run(process.execPath, ['.dev-coach/scripts/spec-check.mjs', '--require-approved'], p7, true);
+
+      approveSpecFile('architecture.md');
+      run(process.execPath, ['.dev-coach/scripts/spec-check.mjs', slug, '--stage', 'architecture'], p7);
+      run(process.execPath, ['.dev-coach/scripts/spec-check.mjs', '--require-approved'], p7, true);
+
+      approveSpecFile('milestone.md');
       const approvedJson = parseJsonStrict(
         run(process.execPath, ['.dev-coach/scripts/spec-check.mjs', '--require-approved', '--json'], p7),
         'T1-F7-03'
       );
       assert.equal(approvedJson.ok, true);
       assert.equal(approvedJson.features[0].approved, true);
+      assert.equal(approvedJson.features[0].gates.apply, true);
       assert.ok(approvedJson.features[0].tasks.total >= 1);
 
       // T1-F7-04: direction & project info present
@@ -1108,18 +1155,51 @@ export async function runTier1FeatureCoverage(ctx) {
       assert.equal(cc3.clean, false);
       assert.ok(JSON.stringify(cc3.findings).includes('AGENTS.md'));
 
-      // T1-F11A-04: ONLY .git/info/exclude marker
+      // T1-F11A-04: ONLY .git/info/exclude marker / runtime exclude rules
       const rExcl = path.join(t1Root, 'T1-F11A-04');
       createGitRepoFixture(rExcl, {
         files: { 'a.js': '1\n' },
-        excludeLines: ['# dev-coach-stealth:start', '.dev-coach/', '# dev-coach-stealth:end'],
+        excludeLines: [
+          '# dev-coach-stealth:start',
+          '.dev-coach/',
+          '# dev-coach-stealth:end',
+          '.dev-coach/config.json',
+          '.dev-coach/milestone-progress.json',
+        ],
       });
       const cc4 = parseJsonStrict(
         runContinue(kitPaths.continueScript, ['clean-check', '--target', rExcl, '--json'], t1Root, { expectFailure: true }),
         'T1-F11A-04'
       );
       assert.equal(cc4.clean, false);
-      assert.ok(JSON.stringify(cc4.findings).includes('exclude'));
+      const cc4Str = JSON.stringify(cc4.findings);
+      assert.ok(cc4Str.includes('exclude'));
+      assert.ok(cc4Str.includes('config.json') && cc4Str.includes('milestone-progress.json'));
+
+      // T1-F11A-04b: ONLY leftover prototype/architecture/milestone spec files without .dev-coach
+      const rSpecsLeft = path.join(t1Root, 'T1-F11A-04b');
+      createGitRepoFixture(rSpecsLeft, { files: { 'a.js': '1\n' } });
+      writeTreeFiles(rSpecsLeft, {
+        'specs/active/feat-x/prototype.md': '# p\n',
+        'specs/active/feat-x/architecture.md': '# a\n',
+        'specs/active/feat-x/milestone.md': '# m\n',
+      });
+      const cc4b = parseJsonStrict(
+        runContinue(kitPaths.continueScript, ['clean-check', '--target', rSpecsLeft, '--json'], t1Root, { expectFailure: true }),
+        'T1-F11A-04b'
+      );
+      assert.equal(cc4b.clean, false);
+      const cc4bStr = JSON.stringify(cc4b.findings);
+      assert.ok(
+        cc4bStr.includes('prototype.md') && cc4bStr.includes('architecture.md') && cc4bStr.includes('milestone.md'),
+        `T1-F11A-04b: 应检出残留阶段规格文件，实际=${cc4bStr}`
+      );
+      const so4b = parseJsonStrict(
+        runContinue(kitPaths.continueScript, ['shell-off', '--target', rSpecsLeft, '--json'], t1Root),
+        'T1-F11A-04b-so'
+      );
+      assert.equal(so4b.ok, true);
+      assert.equal(so4b.clean, true);
 
       // T1-F11A-05: ONLY .dev-coach-tmp/
       const rTmp = path.join(t1Root, 'T1-F11A-05');
@@ -2145,12 +2225,20 @@ export async function runTier3CrossFeatureCombinations(ctx) {
       assert.equal(sc1.ok, true);
       run(process.execPath, ['.dev-coach/scripts/spec-check.mjs', '--require-approved'], r, true);
       const slug = sc1.features[0].slug;
-      const briefPath = path.join(r, 'specs/active', slug, 'brief.md');
-      fs.writeFileSync(
-        briefPath,
-        fs.readFileSync(briefPath, 'utf8').replace(/(?:状态\s*[:：]\s*\S+|status\s*:\s*\S+)/im, '状态: 已确认'),
-        'utf8'
-      );
+      for (const [stageName, filename] of [
+        ['brief', 'brief.md'],
+        ['prototype', 'prototype.md'],
+        ['architecture', 'architecture.md'],
+        ['milestone', 'milestone.md'],
+      ]) {
+        const fp = path.join(r, 'specs/active', slug, filename);
+        fs.writeFileSync(
+          fp,
+          fs.readFileSync(fp, 'utf8').replace(/(?:状态\s*[:：]\s*\S+|status\s*:\s*\S+)/im, '状态: 已确认'),
+          'utf8'
+        );
+        run(process.execPath, ['.dev-coach/scripts/spec-check.mjs', slug, '--stage', stageName], r);
+      }
       run(process.execPath, ['.dev-coach/scripts/spec-check.mjs', '--require-approved'], r);
     }
     console.log('✅ Tier 3 (跨特性组合测试 T3-01..07) 通过');
@@ -2228,11 +2316,19 @@ export async function runTier4RealWorldScenarios(ctx) {
       const report = fs.readFileSync(path.join(repoDir, '.dev-coach/reports/takeover-report.md'), 'utf8');
       assert.ok(report.includes('.env') && report.includes('原项目') && report.includes('后续'));
 
-      // 3. spec-check + confirm
+      // 3. spec-check + sequential confirm
       const sc = parseJsonStrict(run(process.execPath, ['.dev-coach/scripts/spec-check.mjs', '--json'], repoDir), 'T4-S1-spec');
       assert.equal(sc.ok, true);
-      const briefPath = path.join(repoDir, 'specs/active', sc.features[0].slug, 'brief.md');
-      fs.writeFileSync(briefPath, fs.readFileSync(briefPath, 'utf8').replace(/(?:状态\s*[:：]\s*\S+|status\s*:\s*\S+)/im, '状态: 已确认'), 'utf8');
+      for (const [stageName, filename] of [
+        ['brief', 'brief.md'],
+        ['prototype', 'prototype.md'],
+        ['architecture', 'architecture.md'],
+        ['milestone', 'milestone.md'],
+      ]) {
+        const fp = path.join(repoDir, 'specs/active', sc.features[0].slug, filename);
+        fs.writeFileSync(fp, fs.readFileSync(fp, 'utf8').replace(/(?:状态\s*[:：]\s*\S+|status\s*:\s*\S+)/im, '状态: 已确认'), 'utf8');
+        run(process.execPath, ['.dev-coach/scripts/spec-check.mjs', sc.features[0].slug, '--stage', stageName], repoDir);
+      }
       run(process.execPath, ['.dev-coach/scripts/spec-check.mjs', '--require-approved'], repoDir);
 
       // 4. fix test + checkpoint save

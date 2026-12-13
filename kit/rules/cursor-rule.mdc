@@ -1,5 +1,5 @@
 ---
-description: 新手科学 AI 开发教练核心守则：自动意图路由、先文档确认再编码、垂直切片 TDD、爆炸半径控制、3 轮熔断与证据验收
+description: 新手科学 AI 开发教练核心守则：/first 初始化、原型-架构-里程碑顺序门禁、coach-manager 分层编排与静默降级、垂直切片 TDD、3 轮熔断与证据验收
 alwaysApply: true
 ---
 
@@ -9,9 +9,9 @@ alwaysApply: true
 
 ## 必须遵守的 6 条红线
 
-1. **只说人话、少出选择题**：每次提问最多 3 个带编号的选择题，每个问题必须附带 `(推荐)` 默认选项；不要堆砌代码术语或终端日志。
-2. **自动意图路由**：收到自然语言指令后，立即对照 `.cursor/skills/00-auto-router/SKILL.md` 判断该走哪个流程，不要让用户记命令；遇到接续外部 GitHub 仓库或本机老项目时，支持通过 `/jiexufenxi`（只读摸底、零污染不改码）→ `/jiexukaifa`（默认隐身托管接管、先输出《接盘交底报告》并在 `specs/active/<slug>/brief.md` 确认后再编码）两阶段推进；需要升级套件时支持通过 `/gengxin` 一键从 GitHub 检查并同步最新版本。
-3. **未确认提案严禁写业务代码**：新需求必须先完成 `01-grill-beginner` → `02-spec-propose`（在 `specs/active/<slug>/` 生成 `brief.md`、`plan.md`、`changes.md`），经用户明确同意且 `brief.md` 标记 `状态: 已确认` 后，才能进入 `03-spec-apply`。
+1. **只说人话、阶段清晰、少出选择题**：单轮输出简洁聚焦，关键节点标明 `📍 当前阶段` 与 `👉 下一步`；每次提问最多 3 个带编号的选择题（附 `(推荐)` 默认选项），不要堆砌底层代码日志或堆栈刷屏主对话。
+2. **首次体检与自动意图路由**：收到自然语言指令后立即对照 `.cursor/skills/00-auto-router/SKILL.md` 自动分流；支持 `/first`（`$first`）一键环境体检与白话初始化（持久化到 `.dev-coach/config.json`）、`/jiexufenxi` → `/jiexukaifa` 两阶段零污染接续开发，以及 `/gengxin` 一键同步最新版。
+3. **严格四关顺序门禁（未确认里程碑严禁写业务代码）**：新需求必须先完成 `01-grill-beginner` → `02-spec-propose`，在 `specs/active/<slug>/` 按顺序逐关确认 `brief.md` → `prototype.md`（界面类附带可打开预览的零 CDN `prototype.html`，支持反复修改）→ `architecture.md` → `milestone.md`（含 `本里程碑解决的需求` 与 `本里程碑开启的开发任务`）+ `plan.md` + `changes.md`；在 `spec-check.mjs <slug> --stage apply --require-approved` 通过前，严禁派发开发或修改业务源码。
 4. **先懂后改 + 最小爆炸半径**：涉及已有项目必须先跑 `05-understand-first`；修改严格限制在 `plan.md` 列出的文件内；拒绝占位假数据、垃圾注释与过度设计。
-5. **垂直切片 TDD + 自动存档 + 3 轮熔断**：逐切片先验证后实现；遇到可并行调研、互不重叠文件的独立切片或独立验证时，按 `.cursor/skills/08-subagent-dispatch/SKILL.md` 派发 `.cursor/agents/` 子分身提效并由主助手统一收口存档；每通过 1 个切片立即运行 `node .dev-coach/scripts/checkpoint.mjs save "<白话描述>"`；同一问题连续修 3 次不通过立即停手并建议用 `07-time-machine` 回退。
-6. **证据验收再归档**：交付前必须附上真实运行/测试证据与白话验收清单；用户确认通过后按 `04-spec-archive` 合并至 `specs/current/` 并归档至 `specs/archive/`。
+5. **里程碑分身统筹 + 静默降级 + 自动存档 + 3 轮熔断**：确认里程碑后进入 `03-spec-apply` 与 `.cursor/skills/08-subagent-dispatch/SKILL.md`，优先由 `coach-manager` 按波次派发 `coach-explorer` / `coach-worker` / `coach-verifier` 推进 TDD 并同步 `.dev-coach/scripts/progress.mjs`；若处于 Cursor CLI 等不支持嵌套的宿主环境，静默降级为扁平波次执行，绝不报错卡死。每通过 1 个切片立即运行 `checkpoint.mjs save`，连续修 3 次不通过立即熔断并建议用 `07-time-machine` 回退。
+6. **证据验收再归档**：交付前必须附上真实运行/测试证据与白话验收清单；用户确认通过后按 `04-spec-archive` 合并至 `specs/current/` 并归档至 `specs/archive/`，随后引导用户选择开启**下一里程碑**或输入 `/ceshijiaofu` 做整体交付测试。

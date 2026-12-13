@@ -25,6 +25,12 @@ const STEALTH_EXCLUDE_RULES = [
   'qa/',
   '.dev-coach-tmp/',
 ];
+const RUNTIME_EXCLUDE_FILES = new Set([
+  '.dev-coach/checkpoints.json',
+  '.dev-coach/config.json',
+  '.dev-coach/milestone-progress.json',
+  '.dev-coach/.state.lock',
+]);
 
 const SNAPSHOT_TAG = 'devcoach-orig-snapshot';
 const SUPPORTED_MODES = new Set(['stealth', 'managed']);
@@ -60,6 +66,7 @@ const KNOWN_KIT_FILES = [
   '.cursor/rules/dev-coach.mdc',
   '.cursor/rules/qa-coach.mdc',
   '.cursor/commands/ceshijiaofu.md',
+  '.cursor/commands/first.md',
   '.cursor/commands/gengxin.md',
   '.cursor/commands/jiexufenxi.md',
   '.cursor/commands/jiexukaifa.md',
@@ -73,9 +80,11 @@ const KNOWN_KIT_FILES = [
   '.cursor/skills/07-time-machine/SKILL.md',
   '.cursor/skills/08-subagent-dispatch/SKILL.md',
   '.cursor/skills/ceshijiaofu/SKILL.md',
+  '.cursor/skills/first/SKILL.md',
   '.cursor/skills/gengxin/SKILL.md',
   '.cursor/skills/jiexufenxi/SKILL.md',
   '.cursor/skills/jiexukaifa/SKILL.md',
+  '.cursor/agents/coach-manager.md',
   '.cursor/agents/coach-explorer.md',
   '.cursor/agents/coach-worker.md',
   '.cursor/agents/coach-verifier.md',
@@ -89,9 +98,11 @@ const KNOWN_KIT_FILES = [
   '.codex/skills/07-time-machine/SKILL.md',
   '.codex/skills/08-subagent-dispatch/SKILL.md',
   '.codex/skills/ceshijiaofu/SKILL.md',
+  '.codex/skills/first/SKILL.md',
   '.codex/skills/gengxin/SKILL.md',
   '.codex/skills/jiexufenxi/SKILL.md',
   '.codex/skills/jiexukaifa/SKILL.md',
+  '.codex/agents/coach-manager.toml',
   '.codex/agents/coach-explorer.toml',
   '.codex/agents/coach-worker.toml',
   '.codex/agents/coach-verifier.toml',
@@ -341,7 +352,7 @@ function removeStealthExcludeFromText(content) {
   }
   const filteredLines = out
     .split(/\r?\n/)
-    .filter((line) => line.trim() !== '.dev-coach/checkpoints.json');
+    .filter((line) => !RUNTIME_EXCLUDE_FILES.has(line.trim()));
   const joined = filteredLines.join('\n').trim();
   return joined ? `${joined}\n` : '';
 }
@@ -1404,7 +1415,7 @@ function buildTakeoverReportContent({
     '## 下一步操作',
     '',
     `1. 检查本报告与 \`specs/current/baseline.md\`，确认原版现状与环境缺口是否符合预期。`,
-    `2. 打开 \`specs/active/${specsSlug}/brief.md\` 确认接续开发范围并将状态标记为 \`状态: 已确认\` 后再开始编码。`,
+    `2. 打开 \`specs/active/${specsSlug}/\`，严格按 \`brief.md\` → \`prototype.md\` → \`architecture.md\` → \`milestone.md\` 顺序逐关确认（每份标为 \`状态: 已确认\`）后再开始编码。`,
     `3. 如需切换完整纳管或交付前零污染脱壳清理，可使用 \`.dev-coach/scripts/continue.mjs mode|clean-check|shell-off\`。`,
     '',
   ].join('\n');
@@ -1719,7 +1730,7 @@ async function runTakeover(opts) {
       '',
       '## 全局约定',
       '',
-      '- 所有功能需求与变更均通过 `specs/active/<feature-slug>/` 提案确认后再编码。',
+      '- 所有功能需求与变更均通过 `specs/active/<feature-slug>/` 按“需求（brief.md）→ 原型（prototype.md）→ 架构（architecture.md）→ 里程碑（milestone.md）”顺序确认后再编码。',
       '- 已上线并验收通过的能力真相统一沉淀在 `specs/current/`。',
       '- 每完成一个可验证小切片，自动通过 `.dev-coach/scripts/checkpoint.mjs` 记录人类可读检查点。',
       '',
@@ -1775,6 +1786,54 @@ async function runTakeover(opts) {
     '',
   ].join('\n');
 
+  const prototypeContent = [
+    `# 原型设计（${analysis.repoName}）`,
+    '',
+    '- 项目类型: 非界面类',
+    '- 状态: 待确认',
+    `- 目标分支: \`${workingBranch}\``,
+    '',
+    '## 流程与交互原型',
+    `- 基于原版基线（${analysis.techStack.join(' + ')}）围绕“${direction || '补齐基础环境与核心测试保护，稳步推进增量需求'}”输出输入/输出与流程说明。`,
+    '- 若后续确认属于界面类改造，请更新项目类型为“界面类”并补充可预览的 `prototype.html`。',
+    '',
+  ].join('\n');
+
+  const architectureContent = [
+    `# 架构方案（${specsSlug}）`,
+    '',
+    '- 状态: 待确认',
+    `- 锁定技术栈: ${analysis.techStack.join(' + ')}`,
+    '',
+    '## 系统模块分工',
+    '- 沿用原项目已有模块划分，将接续改动与原版遗留问题明确隔离。',
+    '',
+    '## 数据流转与边界保护',
+    `- 所有改动限定在独立分支 \`${workingBranch}\` 与本里程碑确认范围内，避免越界改动无关核心模块。`,
+    '',
+  ].join('\n');
+
+  const milestoneContent = [
+    `# 里程碑方案 M1（${specsSlug}）`,
+    '',
+    '- 状态: 待确认',
+    '- 里程碑编号: M1',
+    `- 所属功能: ${specsSlug}`,
+    '',
+    '## 本里程碑解决的需求',
+    `- 覆盖需求范围：${direction || '补齐基础环境与核心测试保护，在原版稳定基线上推进接续目标'}`,
+    '- 里程碑级验收标准：',
+    '  1. 原版已有功能保持不受破坏，新增改动与原项目已有问题清晰区分；',
+    '  2. 按顺序完成切片任务与真实测试验证，并保存可回退检查点。',
+    '',
+    '## 本里程碑开启的开发任务',
+    '| 任务ID | 任务内容 | 涉及文件 | 依赖前置 | 并行波次 |',
+    '| :--- | :--- | :--- | :--- | :--- |',
+    `| T1 | 补齐本地运行环境与原版基线验证${analysis.envGaps.length > 0 ? `（解决：${analysis.envGaps[0]}）` : ''} | 按接续范围待定 | 无 | Wave 1 |`,
+    `| T2 | ${direction ? direction : '实现既定接续目标并补充回归测试'} | 按接续范围待定 | T1 | Wave 2 |`,
+    '',
+  ].join('\n');
+
   const planContent = [
     `# 接续实施计划（${specsSlug}）`,
     '',
@@ -1808,6 +1867,27 @@ async function runTakeover(opts) {
     targetDir,
     `specs/active/${specsSlug}/brief.md`,
     briefContent,
+    protectedKitDirFiles,
+    createdFilesSet
+  );
+  writeSpecFileIfAllowed(
+    targetDir,
+    `specs/active/${specsSlug}/prototype.md`,
+    prototypeContent,
+    protectedKitDirFiles,
+    createdFilesSet
+  );
+  writeSpecFileIfAllowed(
+    targetDir,
+    `specs/active/${specsSlug}/architecture.md`,
+    architectureContent,
+    protectedKitDirFiles,
+    createdFilesSet
+  );
+  writeSpecFileIfAllowed(
+    targetDir,
+    `specs/active/${specsSlug}/milestone.md`,
+    milestoneContent,
     protectedKitDirFiles,
     createdFilesSet
   );
@@ -2407,7 +2487,8 @@ function collectFilesInSubdir(targetDir, subDirName) {
 function isKitSignatureFile(targetDir, relPath) {
   const norm = normalizePathSlashes(relPath);
   if (KNOWN_KIT_FILES.includes(norm)) return true;
-  if (/^specs\/active\/[^/]+\/(?:brief|plan|changes)\.md$/.test(norm)) return true;
+  if (/^specs\/active\/[^/]+\/(?:brief|prototype|architecture|milestone|plan|changes)\.md$/.test(norm)) return true;
+  if (/^specs\/active\/[^/]+\/prototype\.html$/.test(norm)) return true;
   if (/^qa\/reports\/\d{4}-\d{2}-\d{2}-(?:release-test|defects)(?:-\d+)?\.md$/.test(norm)) return true;
   if (norm === 'specs/project.md') {
     const raw = fs.readFileSync(path.join(targetDir, norm), 'utf8');
@@ -2528,8 +2609,19 @@ function runCleanCheck(targetDirInput, internalOpts = {}) {
       if (exContent.includes(STEALTH_START_MARKER) || exContent.includes(STEALTH_END_MARKER)) {
         addFinding('exclude_marker', '.git/info/exclude', '.git/info/exclude 仍包含 # dev-coach-stealth 区块');
       }
-      if (exContent.split(/\r?\n/).some((line) => line.trim() === '.dev-coach/checkpoints.json')) {
-        addFinding('exclude_rule', '.git/info/exclude', '.git/info/exclude 仍包含 .dev-coach/checkpoints.json 规则');
+      const matchedExcludeRules = [];
+      for (const rawLine of exContent.split(/\r?\n/)) {
+        const trimmed = rawLine.trim();
+        if (RUNTIME_EXCLUDE_FILES.has(trimmed) && !matchedExcludeRules.includes(trimmed)) {
+          matchedExcludeRules.push(trimmed);
+        }
+      }
+      if (matchedExcludeRules.length > 0) {
+        addFinding(
+          'exclude_rule',
+          '.git/info/exclude',
+          `.git/info/exclude 仍包含 ${matchedExcludeRules.join(', ')} 规则`
+        );
       }
     }
 

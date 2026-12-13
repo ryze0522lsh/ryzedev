@@ -1,11 +1,11 @@
 # Dev Coach — 新手科学 AI 开发助手
 
 一套**零外部依赖、单仓库自举**的科学 AI 开发辅助套件，专为 **Cursor** 与 **Codex** 设计。  
-让零基础或刚接触 AI 编程的开发者，用最自然的大白话就能走完“理清需求 → 确认方案 → 小步可验证实现 → 证据验收 → 安全回滚”的完整工程闭环，彻底告别“AI 越改越乱、改完白屏不会回退”。
+让零基础或刚接触 AI 编程的开发者，用最自然的大白话就能走完“一键体检配置 → 需求讨论 → 自适应原型反复调整与确认 → 架构讨论与确认 → 里程碑方案确认 → 里程碑分身管家推进 & 实时进度同步 → 验收归档 & 下一里程碑 / 交付测试”的完整工程闭环，彻底告别“AI 越改越乱、改完白屏不会回退”。
 
 ---
 
-## 一、一句话自动部署（在任意项目中直接对 AI 说）
+## 一、一句话自动部署 & `/first` 首次配置（在任意项目中直接对 AI 说）
 
 在 **Cursor** 或 **Codex** 中打开你的新项目或已有项目，把下面这句话发给它（将 `<你的GitHub仓库地址>` 替换为你的实际仓库链接）：
 
@@ -13,15 +13,28 @@
 请从 <你的GitHub仓库地址> 拉取开发助手，严格按照仓库里的 BOOTSTRAP.md 在当前项目空间自动部署并完成体检，部署完成后直接带我开始下一步。
 ```
 
+部署完成后，在对话中输入 `/first`（Codex 也支持 `$first`），AI 会自动完成：
+1. **一键环境与多端嵌套体检**（检查 Node/Git、仓库形态、套件完整性及 Cursor/Codex 协作嵌套配置）；
+2. **几道带 `(推荐)` 选项的白话选择题**（托管模式 `managed`/`stealth`、项目形态 `ui` 界面类 / `non-ui` 非界面类、是否开启里程碑管家 `coach-manager` 与进度同步偏好），持久化写入 `.dev-coach/config.json` 与 `specs/project.md`（若 Codex 需开启两层嵌套，征得同意后再安全运行 `doctor.mjs --fix-codex`）；
+3. **自然衔接开工**：全新项目直接进入需求讨论，已有项目先只读摸底结构。
+
 ---
 
-## 二、5 步科学开发闭环（外简内严）
+## 二、6 步科学开发闭环（强顺序门禁 + 主对话清爽）
 
-1. **意图自动路由**：你不需要记住任何命令，只管用大白话提需求、说问题或要求回退版本，AI 会自动匹配对应的科学工作流。
-2. **决策树白话追问**：写代码前，AI 每次最多问 3 个带`(推荐)`默认选项的生活化选择题，帮你提前排掉模糊需求与边界坑。
-3. **轻量文档确认门禁**：在 `specs/active/<功能名>/` 生成 `brief.md`（做什么/不做什么/怎么验收）、`plan.md`（锁死技术栈 + 明确修改范围 + 切片任务清单）、`changes.md`（行为变化）。**你确认前，AI 绝对不准动手写业务代码。**
-4. **垂直切片 TDD + 子分身并行提效 + 护栏控制**：每次只做一个端到端可见的小切片（先写失败验证 → 最少干净代码跑通 → 精简整理），严格控制修改文件范围，拒绝垃圾占位代码；遇到多模块摸底或文件不重叠的独立切片时，自动派发内置子分身（`coach-explorer` 只读侦察 / `coach-worker` 隔离并行开发 / `coach-verifier` 独立只读审查）提速，并由主助手统一集成、校验并自动保存人类可读检查点；同一报错连续自修超 3 轮立即熔断并给出白话建议。
-5. **证据验收与文档归档**：AI 必须给出真实的运行/测试结果和 3~5 条白话验收步骤；你确认通过后，变更说明会合并进 `specs/current/` 作为项目长期真相，当前任务包归档至 `specs/archive/`。
+1. **意图自动路由 + 清晰阶段指引**：你不需要记住命令，只管用大白话提需求、改原型或看进度，AI 会自动匹配阶段并标明 `📍 当前阶段` 与 `👉 下一步`。
+2. **决策树白话追问**：写代码前，AI 每轮最多问 3 个带`(推荐)`默认选项的生活化选择题，帮你提前排掉模糊需求与边界坑。
+3. **原型 → 架构 → 里程碑三道硬门禁（先拍板再动手）**：
+   - **需求边界（`brief.md`）**：明确做什么、不做什么与 3~5 条白话验收标准。
+   - **自适应原型（`prototype.md` / `prototype.html`）**：界面类项目生成可直接打开点按体验的零 CDN 网页原型；非界面类项目生成文字流程图与命令/接口示例；支持无限轮修改直到你点头确认。
+   - **白话架构（`architecture.md`）**：原型确认后，用人话讨论模块分工与数据流向（新项目自动锁定成熟黄金技术栈，不考新手），确认后再往下走。
+   - **结构化里程碑方案（`milestone.md` + `plan.md` + `changes.md`）**：架构确认后输出**本里程碑解决哪些需求**及**本里程碑开启哪些开发任务**。**未确认原型不讨论架构，未确认架构不生成最终里程碑，未确认里程碑严禁写任何业务代码！**
+4. **里程碑分身管家（`coach-manager`）推进 + 静默降级 + 实时进度**：
+   - **主对话只留讨论，底层执行不刷屏**：确认里程碑后交由 `coach-manager` 统筹 `coach-explorer`（只读侦察）、`coach-worker`（隔离切片 TDD）与 `coach-verifier`（独立审查），严格控制爆炸半径、拒绝垃圾代码、每切片自动存档检查点并执行 3 轮错误熔断。
+   - **双端宿主自适应**：Codex 通过 `.codex/config.toml`（`max_depth = 2`、`max_concurrent_threads_per_session = 6`）原生支持两层嵌套与波次同步；Cursor 桌面端支持 1 层 `Task` 嵌套；若处于 Cursor CLI 或 `max_depth = 1` 等受限环境，自动**静默降级**为扁平波次推进，绝不报错卡死。
+   - **实时进度同步**：通过 `progress.mjs` 实时写入 `.dev-coach/milestone-progress.json`，配合 `board.mjs` 浏览器看板每 2 秒自动轮询刷新，同时在主对话按波次播报精简进度卡。
+5. **里程碑证据验收与归档**：AI 必须给出真实测试/构建证据与 3~5 条白话验收步骤；你确认通过后，变更说明合并进 `specs/current/`，当前提案归档至 `specs/archive/`。
+6. **平滑延续**：归档完成后，AI 会明确引导你直接**开启下一个里程碑**，或者输入 `/ceshijiaofu` 开展**交付整体测试**。
 
 ---
 
@@ -92,7 +105,7 @@
 
 更新机制会自动完成以下保护与同步：
 1. **自动记住更新源**：通过 `BOOTSTRAP.md` 或 `/jiexukaifa` 部署时会自动记录来源仓库与当前提交版本，后续直接 `/gengxin` 即可无参检查并更新（若为早先版本部署的老项目，首次执行时可通过 `--source <GitHub仓库地址>` 指定一次，之后会自动记住）。
-2. **零覆盖保护业务数据**：只更新套件自身的规则、技能、命令与 `.dev-coach/scripts/` 工具，**绝不覆盖**业务源码、`specs/`（`project.md`、`current/`、`active/`、`archive/`）、`qa/reports/` 与自定义 `.codex/config.toml`。
+2. **零覆盖保护业务数据**：只更新套件自身的规则、技能、命令与 `.dev-coach/scripts/` 工具，**绝不覆盖**业务源码、`specs/`（`project.md`、`current/`、`active/`、`archive/`）、`qa/reports/`、`.dev-coach/config.json`、`.dev-coach/milestone-progress.json` 与自定义 `.codex/config.toml`。
 3. **保留既有托管模式**：原项目处于 `stealth`（本机隐身托管）或 `managed`（完整纳管）模式均保持不变；若新版套件移除了旧辅助文件，仅自动清理未改动过的旧文件，用户本地改过的文件会保留。
 4. **命令行直接用法**：
    ```bash
@@ -100,7 +113,7 @@
    node .dev-coach/scripts/update.mjs                # 拉取并同步最新套件并自动体检
    node .dev-coach/scripts/update.mjs --force        # 强制重新同步修复受管文件
    ```
-   > 若是从早先尚未内置 `update.mjs` 的老版本首次升级，可临时克隆最新版仓库运行一次 `node .dev-coach-tmp/scripts/bootstrap.mjs --target . --source <GitHub仓库地址>` 后删除 `.dev-coach-tmp`，此后即可永久使用 `/gengxin` 更新。
+   > 若是从早先尚未内置 `update.mjs` 的老版本首次升级，可临时克隆最新版仓库运行一次 `node .dev-coach-tmp/scripts/bootstrap.mjs --target . --source <GitHub仓库地址>` 后删除 `.dev-coach-tmp`，此后即可永久使用 `/gengxin` 更新（升级后可输入 `/first` 一键完成新版能力体检与配置）。
 
 ---
 
@@ -109,13 +122,14 @@
 | 目录 / 文件 | 用途说明 |
 | :--- | :--- |
 | `AGENTS.md`（或隐身模式 `.dev-coach/AGENTS.dev-coach.md`） | 注入跨工具通用的开发守则（`dev-coach`）与交付测试守则（`qa-coach`），保留原有内容（隐身模式下绝不修改原仓库已跟踪 `AGENTS.md`） |
-| `.cursor/rules/dev-coach.mdc`、`qa-coach.mdc` & `.cursor/skills/` | Cursor 原生规则与 12 个开发/接续/更新/交付测试技能（含 `08-subagent-dispatch` 子分身派发） |
-| `.cursor/agents/{coach-explorer,coach-worker,coach-verifier}.md` | Cursor 原生只读侦察、隔离切片开发与独立审查子分身 |
-| `.cursor/commands/{jiexufenxi,jiexukaifa,gengxin,ceshijiaofu}.md` | Cursor 原生 `/jiexufenxi`、`/jiexukaifa`、`/gengxin`、`/ceshijiaofu` 命令入口 |
-| `.codex/skills/`、`.codex/agents/` & `.codex/config.toml` | Codex 原生 12 个技能、3 个子分身配置与多 Agent 安全配置 |
+| `.cursor/rules/dev-coach.mdc`、`qa-coach.mdc` & `.cursor/skills/` | Cursor 原生规则与 14 个技能（13 个开发/初始化/接续/更新/子分身技能含 `first` + 1 个 `ceshijiaofu` 交付测试技能） |
+| `.cursor/agents/{coach-manager,coach-explorer,coach-worker,coach-verifier}.md` | Cursor 原生里程碑管理分身、只读侦察、隔离切片开发与独立审查子分身 |
+| `.cursor/commands/{first,jiexufenxi,jiexukaifa,gengxin,ceshijiaofu}.md` | Cursor 原生 `/first`、`/jiexufenxi`、`/jiexukaifa`、`/gengxin`、`/ceshijiaofu` 命令入口 |
+| `.codex/skills/`、`.codex/agents/` & `.codex/config.toml` | Codex 原生 14 个技能（同步支持 `$first` 等命令）、4 个子分身配置与多 Agent 两层嵌套配置（`max_depth = 2`、`max_concurrent_threads_per_session = 6`） |
 | `specs/` | 轻量文档驱动中心（`project.md`、`current/`、`active/`、`archive/`） |
 | `qa/reports/` | 交付整体测试报告（`YYYY-MM-DD-release-test.md`）与缺陷单（`YYYY-MM-DD-defects.md`）存档目录 |
-| `.dev-coach/scripts/` | 零依赖本地工具箱（体检、规格门禁、交付测试门禁、接续引擎、GitHub 更新器、时光机检查点、可视化面板） |
+| `.dev-coach/scripts/` | 零依赖本地工具箱（体检、进度状态管理、顺序规格门禁、交付测试门禁、接续引擎、GitHub 更新器、时光机检查点、自动轮询看板） |
+| `.dev-coach/config.json` & `milestone-progress.json` | `/first` 持久化配置与里程碑/任务/子分身实时进度状态文件（不污染代码检查点） |
 | `.dev-coach/reports/takeover-report.md` | 接续接管后生成的白话《接盘交底报告》 |
 
 ---
@@ -123,25 +137,30 @@
 ## 七、常用本地工具命令（全部零外部依赖）
 
 ```bash
-# 1. 一键环境与配置体检（校验配套的 dev + qa 模块及接续命令）
-node .dev-coach/scripts/doctor.mjs
+# 1. 一键环境与多端嵌套就绪体检（支持 --json 与确认后安全升级 --fix-codex）
+node .dev-coach/scripts/doctor.mjs --json
 
-# 2. 检查当前功能文档是否完整及是否已通过确认门禁
+# 2. 初始化配置与实时里程碑进度管理
+node .dev-coach/scripts/progress.mjs get-config --json
+node .dev-coach/scripts/progress.mjs status --json
+
+# 3. 检查顺序规格门禁（按 brief -> prototype -> architecture -> milestone -> apply 逐关校验）
 node .dev-coach/scripts/spec-check.mjs
+node .dev-coach/scripts/spec-check.mjs <slug> --stage apply --require-approved
 
-# 3. 检查交付测试报告完整性与 P0/P1 阻断门禁
+# 4. 检查交付测试报告完整性与 P0/P1 阻断门禁
 node .dev-coach/scripts/qa-check.mjs
 node .dev-coach/scripts/qa-check.mjs --require-pass
 
-# 4. 人类可读“时光机”检查点（保存 / 查看 / 无损回退）
+# 5. 人类可读“时光机”检查点（保存 / 查看 / 无损回退）
 node .dev-coach/scripts/checkpoint.mjs save "完成首页布局"
 node .dev-coach/scripts/checkpoint.mjs list
 node .dev-coach/scripts/checkpoint.mjs restore devcoach-cp-001
 
-# 5. 启动本地浏览器可视化进度与时光机面板（127.0.0.1）
+# 6. 启动本地浏览器 6 阶段自动轮询看板（每 2 秒刷新里程碑与子分身进度，127.0.0.1）
 node .dev-coach/scripts/board.mjs
 
-# 6. 两阶段接续开发命令行工具（analyze / takeover 需从套件源目录运行，mode / clean-check / shell-off 在目标项目运行）
+# 7. 两阶段接续开发命令行工具（analyze / takeover 需从套件源目录运行，mode / clean-check / shell-off 在目标项目运行）
 node <套件目录>/kit/tools/continue.mjs analyze --source <仓库地址或本地目录> [--direction "<接续方向>"] [--json]
 node <套件目录>/kit/tools/continue.mjs takeover --source <仓库地址或本地目录> [--target <目录>] [--base-dir <目录>] [--direction "<方向>"] [--mode stealth|managed] [--agents cursor,codex] [--skip-probe] [--json]
 node .dev-coach/scripts/continue.mjs mode --target . --set managed
@@ -149,7 +168,7 @@ node .dev-coach/scripts/continue.mjs mode --target . --set stealth
 node .dev-coach/scripts/continue.mjs clean-check --target .
 node .dev-coach/scripts/continue.mjs shell-off --target . [--archive-dir <外部归档目录>]
 
-# 7. 一键检查与更新 GitHub 最新版套件
+# 8. 一键检查与更新 GitHub 最新版套件
 node .dev-coach/scripts/update.mjs --check
 node .dev-coach/scripts/update.mjs [--source <GitHub仓库地址>] [--branch <分支名>] [--force]
 ```

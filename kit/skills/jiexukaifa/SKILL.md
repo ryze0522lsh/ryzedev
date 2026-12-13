@@ -5,14 +5,14 @@ description: 接续开发第 2 阶段接管转化技能。当用户输入 /jiexu
 
 # jiexukaifa：接续开发第 2 阶段（接管转化与开始开发）
 
-> 定位：在用户通过 `/jiexufenxi`（`$jiexufenxi`）确定接续方向后，安全完成代码拉取/本地接管、原始底片快照、独立工作分支、本机隐身托管、安全基线试跑、开发助手可用 `specs/` 转化与白话《接盘交底报告》输出，并守住“先确认规格、再动手改码”与“交差零污染”底线。
+> 定位：在用户通过 `/jiexufenxi`（`$jiexufenxi`）确定接续方向后，安全完成代码拉取/本地接管、原始底片快照、独立工作分支、本机隐身托管、安全基线试跑、开发助手可用 `specs/` 转化与白话《接盘交底报告》输出，并守住“先确认门禁、再动手改码”与“交差零污染”底线。
 
 ## 5 条不可违背的红线
 
 1. **必须从套件源目录执行 `takeover`**：`continue.mjs takeover` 需要读取套件仓库内的 `scripts/bootstrap.mjs`，因此执行 `takeover` 时必须调用本地 `dev-coach-kit` 源仓库（或外部临时克隆目录）下的 `kit/tools/continue.mjs`；**严禁**把 `.dev-coach-tmp` 放进无 Git 的目标目录内，以免初始化底片快照时扫入临时文件。完成后立即删除临时套件目录。
 2. **默认本机隐身托管（`--mode stealth`）**：未明确要求纳管前，始终以 `stealth` 模式接管——通过 `.git/info/exclude` 隐藏助手产物，绝不修改原项目 `.gitignore`，绝不修改已跟踪的 `AGENTS.md`（守则写入 `.dev-coach/AGENTS.dev-coach.md`），保持 `git status` 干净。
 3. **原始底片快照 + 独立工作分支**：自动打好 `devcoach-orig-snapshot` 标签并切换到 `devcoach/continue-*` 独立分支；绝不直接在原默认主干写业务代码，也不粗暴覆盖用户未提交的脏文件。
-4. **先汇报《接盘交底报告》并确认 `specs/`，再改业务代码**：接管后必须先向用户展示白话《接盘交底报告》（区分原项目已有问题与后续接续改动）和 `specs/active/<slug>/brief.md` 确认卡；在 `brief.md` 标记为 `状态: 已确认` 前，严禁编写业务实现代码。
+4. **先汇报《接盘交底报告》并走完 `specs/` 确认门禁，再改业务代码**：接管后必须先向用户展示白话《接盘交底报告》（区分原项目已有问题与后续接续改动）和 `specs/active/<slug>/` 确认流程；在完成 `brief.md` → 原型（`prototype.md`）→ 架构（`architecture.md`）→ 里程碑（`milestone.md`）对应门禁确认前，严禁编写业务实现代码。
 5. **交差零污染可验证**：随时支持通过 `continue.mjs mode`、`clean-check`、`shell-off` 切换托管模式、检查零污染与一键脱壳清理。
 
 ---
@@ -40,11 +40,12 @@ description: 接续开发第 2 阶段接管转化技能。当用户输入 /jiexu
 
 进入接管后的目标目录 `targetDir`，依次运行本地零依赖校验（确认部署完整与规格合法）：
 ```bash
-node .dev-coach/scripts/doctor.mjs
+node .dev-coach/scripts/doctor.mjs --json
 node .dev-coach/scripts/spec-check.mjs
 ```
+*(若用户需要配置 `coach-manager`、进度同步方式或升级 `.codex/config.toml` 的 `max_depth = 2`，可随时提示运行 `/first` / `$first` 一键完成初始偏好设置。)*
 
-### 第 3 步：呈现白话《接盘交底报告》与规格确认门禁
+### 第 3 步：呈现白话《接盘交底报告》与顺序确认门禁
 
 1. 读取 `.dev-coach/reports/takeover-report.md`，结合 `takeover --json` 输出，用大白话向用户完整呈现**《接盘交底报告》**：
    - **项目用途与目录概览**：这个项目做什么、核心文件在哪里、已接入哪个目录。
@@ -52,13 +53,17 @@ node .dev-coach/scripts/spec-check.mjs
    - **环境缺口与原版基线试跑状态**：自动探测结果（已通过 / 失败 / 已安全跳过常驻命令及原因），以及缺少的本地工具或依赖。
    - **原项目已有问题 vs 后续接续改动**：清晰划清责任边界，绝不把原版历史问题混入本次改动。
    - **底片快照、独立分支与隐身状态**：告知已保存 `devcoach-orig-snapshot` 原始快照、当前所在 `devcoach/continue-*` 工作分支、原默认主干未被触碰，以及当前处于本机隐身托管模式（`git status` 干净、未改动 `.gitignore` 与已跟踪 `AGENTS.md`）。
-2. **呈现 `specs/` 确认卡（强门禁）**：
-   - 展示已生成的 `specs/project.md`、`specs/current/baseline.md` 与 `specs/active/<slug>/{brief.md, plan.md, changes.md}` 摘要。
-   - 用不超过 3 条白话确认点请用户拍板；用户明确确认后，将 `specs/active/<slug>/brief.md` 更新为 `状态: 已确认`，并运行：
-     ```bash
-     node .dev-coach/scripts/spec-check.mjs <slug> --require-approved
-     ```
-   - 校验通过后按 `03-spec-apply` 垂直切片 TDD 推进开发，验收通过后按 `04-spec-archive` 归档，上线前可通过 `/ceshijiaofu`（`$ceshijiaofu`）做整体交付测试。
+2. **呈现 `specs/` 确认门禁并平滑衔接后续流程**：
+   - 展示已生成的 `specs/project.md`、`specs/current/baseline.md` 与 `specs/active/<slug>/` 初始文档摘要。
+   - 用不超过 3 条白话确认点请用户确认 `brief.md` 边界；用户明确确认后，将 `specs/active/<slug>/brief.md` 更新为 `状态: 已确认`，并运行 `node .dev-coach/scripts/spec-check.mjs <slug> --stage brief --json`。
+   - 随后严格按 **`02-spec-propose`** 顺序补全并逐关确认：
+     1) **原型确认**：`prototype.md`（界面类附带可打开预览的 `prototype.html`，支持反复修改直到确认）→ `spec-check.mjs <slug> --stage prototype --json`
+     2) **架构确认**：`architecture.md`（白话架构方案与风险边界）→ `spec-check.mjs <slug> --stage architecture --json`
+     3) **里程碑方案确认**：`milestone.md`（本里程碑解决的需求 + 开启的开发任务）+ `plan.md` + `changes.md` → 确认后运行：
+        ```bash
+        node .dev-coach/scripts/spec-check.mjs <slug> --stage apply --require-approved --json
+        ```
+   - 只有门禁校验通过后，才转入 `03-spec-apply`（由 `coach-manager` 或扁平波次推进开发），验收通过后按 `04-spec-archive` 归档，上线前可通过 `/ceshijiaofu`（`$ceshijiaofu`）做整体交付测试。
 
 ---
 

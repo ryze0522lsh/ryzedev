@@ -336,6 +336,7 @@ function verifyCommonFiles(projDir, expectedAdapters) {
     '.dev-coach/scripts/spec-check.mjs',
     '.dev-coach/scripts/checkpoint.mjs',
     '.dev-coach/scripts/board.mjs',
+    '.dev-coach/scripts/progress.mjs',
     '.dev-coach/scripts/continue.mjs',
     '.dev-coach/scripts/update.mjs',
     '.dev-coach/scripts/qa-check.mjs',
@@ -352,6 +353,7 @@ function verifyCommonFiles(projDir, expectedAdapters) {
   const manifestFiles = manifest.files || {};
   assert.ok(manifestFiles['AGENTS.md#dev-coach'], 'manifest 缺少 AGENTS.md#dev-coach');
   assert.ok(manifestFiles['AGENTS.md#qa-coach'], 'manifest 缺少 AGENTS.md#qa-coach');
+  assert.ok(manifestFiles['.dev-coach/scripts/progress.mjs'], 'manifest 缺少 .dev-coach/scripts/progress.mjs');
   assert.ok(manifestFiles['.dev-coach/scripts/qa-check.mjs'], 'manifest 缺少 .dev-coach/scripts/qa-check.mjs');
   assert.ok(manifestFiles['.dev-coach/scripts/update.mjs'], 'manifest 缺少 .dev-coach/scripts/update.mjs');
 
@@ -364,12 +366,14 @@ function verifyCommonFiles(projDir, expectedAdapters) {
   if (hasCursor) {
     assert.ok(fs.existsSync(path.join(projDir, '.cursor/rules/dev-coach.mdc')), '缺少 Cursor dev-coach.mdc');
     assert.ok(fs.existsSync(path.join(projDir, '.cursor/rules/qa-coach.mdc')), '缺少 Cursor qa-coach.mdc');
+    assert.ok(fs.existsSync(path.join(projDir, '.cursor/commands/first.md')), '缺少 Cursor /first 命令');
     assert.ok(fs.existsSync(path.join(projDir, '.cursor/commands/ceshijiaofu.md')), '缺少 Cursor /ceshijiaofu 命令');
     assert.ok(fs.existsSync(path.join(projDir, '.cursor/commands/gengxin.md')), '缺少 Cursor /gengxin 命令');
+    assert.ok(fs.existsSync(path.join(projDir, '.cursor/skills/first/SKILL.md')), '缺少 Cursor first 技能');
     assert.ok(fs.existsSync(path.join(projDir, '.cursor/skills/08-subagent-dispatch/SKILL.md')), '缺少 Cursor 08-subagent-dispatch 技能');
     assert.ok(fs.existsSync(path.join(projDir, '.cursor/skills/ceshijiaofu/SKILL.md')), '缺少 Cursor ceshijiaofu 技能');
     assert.ok(fs.existsSync(path.join(projDir, '.cursor/skills/gengxin/SKILL.md')), '缺少 Cursor gengxin 技能');
-    for (const role of ['coach-explorer', 'coach-worker', 'coach-verifier']) {
+    for (const role of ['coach-manager', 'coach-explorer', 'coach-worker', 'coach-verifier']) {
       const relAgent = `.cursor/agents/${role}.md`;
       assert.ok(fs.existsSync(path.join(projDir, relAgent)), `缺少 Cursor 子分身 ${relAgent}`);
       assert.ok(manifestFiles[relAgent], `manifest 缺少 ${relAgent}`);
@@ -380,17 +384,20 @@ function verifyCommonFiles(projDir, expectedAdapters) {
       `Cursor 技能数量应为 ${expectedSkillCount}`
     );
     assert.ok(manifestFiles['.cursor/rules/qa-coach.mdc'], 'manifest 缺少 .cursor/rules/qa-coach.mdc');
+    assert.ok(manifestFiles['.cursor/commands/first.md'], 'manifest 缺少 .cursor/commands/first.md');
     assert.ok(manifestFiles['.cursor/commands/ceshijiaofu.md'], 'manifest 缺少 .cursor/commands/ceshijiaofu.md');
     assert.ok(manifestFiles['.cursor/commands/gengxin.md'], 'manifest 缺少 .cursor/commands/gengxin.md');
+    assert.ok(manifestFiles['.cursor/skills/first/SKILL.md'], 'manifest 缺少 .cursor/skills/first/SKILL.md');
     assert.ok(manifestFiles['.cursor/skills/ceshijiaofu/SKILL.md'], 'manifest 缺少 .cursor/skills/ceshijiaofu/SKILL.md');
     assert.ok(manifestFiles['.cursor/skills/gengxin/SKILL.md'], 'manifest 缺少 .cursor/skills/gengxin/SKILL.md');
   }
   if (hasCodex) {
     assert.ok(fs.existsSync(path.join(projDir, '.codex/config.toml')), '缺少 Codex config.toml');
+    assert.ok(fs.existsSync(path.join(projDir, '.codex/skills/first/SKILL.md')), '缺少 Codex first 技能');
     assert.ok(fs.existsSync(path.join(projDir, '.codex/skills/08-subagent-dispatch/SKILL.md')), '缺少 Codex 08-subagent-dispatch 技能');
     assert.ok(fs.existsSync(path.join(projDir, '.codex/skills/ceshijiaofu/SKILL.md')), '缺少 Codex ceshijiaofu 技能');
     assert.ok(fs.existsSync(path.join(projDir, '.codex/skills/gengxin/SKILL.md')), '缺少 Codex gengxin 技能');
-    for (const role of ['coach-explorer', 'coach-worker', 'coach-verifier']) {
+    for (const role of ['coach-manager', 'coach-explorer', 'coach-worker', 'coach-verifier']) {
       const relAgent = `.codex/agents/${role}.toml`;
       assert.ok(fs.existsSync(path.join(projDir, relAgent)), `缺少 Codex 子分身 ${relAgent}`);
       assert.ok(manifestFiles[relAgent], `manifest 缺少 ${relAgent}`);
@@ -400,8 +407,18 @@ function verifyCommonFiles(projDir, expectedAdapters) {
       expectedSkillCount,
       `Codex 技能数量应为 ${expectedSkillCount}`
     );
+    assert.ok(manifestFiles['.codex/skills/first/SKILL.md'], 'manifest 缺少 .codex/skills/first/SKILL.md');
     assert.ok(manifestFiles['.codex/skills/ceshijiaofu/SKILL.md'], 'manifest 缺少 .codex/skills/ceshijiaofu/SKILL.md');
     assert.ok(manifestFiles['.codex/skills/gengxin/SKILL.md'], 'manifest 缺少 .codex/skills/gengxin/SKILL.md');
+  }
+  if (hasCursor && hasCodex) {
+    for (const skillName of ['first', '02-spec-propose', '03-spec-apply']) {
+      assert.equal(
+        fs.readFileSync(path.join(projDir, `.cursor/skills/${skillName}/SKILL.md`), 'utf8'),
+        fs.readFileSync(path.join(projDir, `.codex/skills/${skillName}/SKILL.md`), 'utf8'),
+        `Cursor 与 Codex 的 ${skillName}/SKILL.md 必须完全一致`
+      );
+    }
   }
 }
 
@@ -446,47 +463,235 @@ async function runExistingSteps(tmpRoot, cloneSource) {
     verifyCommonFiles(newProj, ['cursor', 'codex']);
     const codexCfg = fs.readFileSync(path.join(newProj, '.codex/config.toml'), 'utf8');
     assert.ok(codexCfg.includes('multi_agent = true'), '全新部署的 .codex/config.toml 应启用 multi_agent = true');
+    assert.ok(codexCfg.includes('max_depth = 2'), '全新部署的 .codex/config.toml 应配置 max_depth = 2');
+    assert.ok(
+      codexCfg.includes('max_concurrent_threads_per_session = 6'),
+      '全新部署的 .codex/config.toml 应配置 max_concurrent_threads_per_session = 6'
+    );
+    assert.ok(codexCfg.includes('[agents.coach-manager]'), '全新部署的 .codex/config.toml 应包含 coach-manager');
     assert.ok(codexCfg.includes('[agents.coach-explorer]'), '全新部署的 .codex/config.toml 应包含 coach-explorer');
     const newState = JSON.parse(fs.readFileSync(path.join(newProj, '.dev-coach/state.json'), 'utf8'));
     assert.equal(newState.projectType, 'new');
     assert.deepEqual(newState.adapters, ['cursor', 'codex']);
     assert.deepEqual(newState.modules, ['dev', 'qa']);
 
+    const docBeforeFirst = JSON.parse(run(process.execPath, ['.dev-coach/scripts/doctor.mjs', '--json'], newProj));
+    assert.equal(docBeforeFirst.ok, true);
+    assert.equal(docBeforeFirst.codexNesting.nestingReady, true);
+    assert.equal(docBeforeFirst.config.exists, false);
+    assert.ok(docBeforeFirst.warnings >= 1, '未执行 /first 初始化前 doctor 应给出 config 提示告警');
+
+    const initCfgRes = JSON.parse(
+      run(
+        process.execPath,
+        [
+          '.dev-coach/scripts/progress.mjs',
+          'init-config',
+          '--mode',
+          'managed',
+          '--category',
+          'ui',
+          '--manager',
+          'true',
+          '--sync',
+          'wave',
+          '--project-name',
+          'DemoApp',
+          '--project-type',
+          'new',
+          '--json',
+        ],
+        newProj
+      )
+    );
+    assert.equal(initCfgRes.ok, true);
+    assert.equal(initCfgRes.initialized, true);
+    assert.equal(initCfgRes.projectCategory, 'ui');
+    assert.equal(initCfgRes.codexNesting.maxDepth, 2);
+
+    const getCfgRes = JSON.parse(run(process.execPath, ['.dev-coach/scripts/progress.mjs', 'get-config', '--json'], newProj));
+    assert.equal(getCfgRes.ok, true);
+    assert.equal(getCfgRes.exists, true);
+    assert.equal(getCfgRes.projectName, 'DemoApp');
+
+    const docAfterFirst = JSON.parse(run(process.execPath, ['.dev-coach/scripts/doctor.mjs', '--json'], newProj));
+    assert.equal(docAfterFirst.ok, true);
+    assert.equal(docAfterFirst.config.exists, true);
+    assert.equal(docAfterFirst.config.initialized, true);
+    assert.equal(docAfterFirst.warnings, 0);
+
+    // doctor 负向校验：缺失 first 命令或 coach-manager 必须报错，恢复后通过
+    const savedFirstCmd = fs.readFileSync(path.join(newProj, '.cursor/commands/first.md'));
+    fs.rmSync(path.join(newProj, '.cursor/commands/first.md'));
+    run(process.execPath, ['.dev-coach/scripts/doctor.mjs'], newProj, true);
+    fs.writeFileSync(path.join(newProj, '.cursor/commands/first.md'), savedFirstCmd);
+
+    const savedManagerMd = fs.readFileSync(path.join(newProj, '.cursor/agents/coach-manager.md'));
+    fs.rmSync(path.join(newProj, '.cursor/agents/coach-manager.md'));
+    run(process.execPath, ['.dev-coach/scripts/doctor.mjs'], newProj, true);
+    fs.writeFileSync(path.join(newProj, '.cursor/agents/coach-manager.md'), savedManagerMd);
+
     run(process.execPath, ['.dev-coach/scripts/doctor.mjs'], newProj);
     run(process.execPath, ['.dev-coach/scripts/spec-check.mjs'], newProj);
     run(process.execPath, ['.dev-coach/scripts/spec-check.mjs', '--require-approved'], newProj, true);
-    console.log('✅ 1. 全新项目 BOOTSTRAP.md 克隆部署与体检通过');
+    console.log('✅ 1. 全新项目 BOOTSTRAP.md 克隆部署、/first 配置与体检通过');
 
-    // 2. 轻量文档门禁测试（锚定正则、空任务拦截、确认放行）
+    // 2. 四关顺序门禁测试（需求 -> 原型[UI/非UI自适应] -> 架构 -> 里程碑 -> 开发，含越级/未确认阻断）
     const featDir = path.join(newProj, 'specs/active/hello-btn');
     fs.mkdirSync(featDir, { recursive: true });
-    fs.writeFileSync(
-      path.join(featDir, 'brief.md'),
-      '# 首页按钮\n\n- 状态: 待确认\n\n> 提示：不要误把正文里的 状态: 已确认 当作已确认。\n',
-      'utf8'
-    );
-    fs.writeFileSync(path.join(featDir, 'plan.md'), '# 计划\n\n- [ ] 切片 1: 添加按钮\n', 'utf8');
-    fs.writeFileSync(path.join(featDir, 'changes.md'), '# 变化\n\n## 新增\n- 首页按钮\n', 'utf8');
+    const writeStageFiles = (opts) => {
+      fs.writeFileSync(
+        path.join(featDir, 'brief.md'),
+        `# 首页按钮\n\n- 状态: ${opts.briefStatus || '待确认'}\n\n> 提示：不要误把正文里的 状态: 已确认 当作已确认。\n`,
+        'utf8'
+      );
+      fs.writeFileSync(
+        path.join(featDir, 'prototype.md'),
+        `# 首页按钮原型\n\n- 项目类型: ${opts.category || '非界面类'}\n- 状态: ${opts.protoStatus || '待确认'}\n\n## 交互说明\n- 按钮交互原型\n`,
+        'utf8'
+      );
+      if (opts.protoHtml !== undefined) {
+        fs.writeFileSync(path.join(featDir, 'prototype.html'), opts.protoHtml, 'utf8');
+      } else if (fs.existsSync(path.join(featDir, 'prototype.html'))) {
+        fs.rmSync(path.join(featDir, 'prototype.html'));
+      }
+      fs.writeFileSync(
+        path.join(featDir, 'architecture.md'),
+        `# 首页按钮架构\n\n- 状态: ${opts.archStatus || '待确认'}\n- 锁定技术栈: Vite + React + Tailwind CSS\n\n## 模块分工\n- UI 按钮组件\n`,
+        'utf8'
+      );
+      fs.writeFileSync(
+        path.join(featDir, 'milestone.md'),
+        [
+          '# 里程碑方案 M1：首页按钮',
+          '',
+          `- 状态: ${opts.milestoneStatus || '待确认'}`,
+          '- 里程碑编号: M1',
+          '',
+          opts.omitReqHeading ? '## 目标' : '## 本里程碑解决的需求',
+          '- 新增首页可点击按钮',
+          '',
+          opts.omitTaskHeading ? '## 事项' : '## 本里程碑开启的开发任务',
+          '| 任务ID | 任务内容 | 涉及文件 | 依赖 | 波次 |',
+          '| :--- | :--- | :--- | :--- | :--- |',
+          '| T1 | 添加按钮与测试 | `src/button.js` | 无 | Wave 1 |',
+          '',
+        ].join('\n'),
+        'utf8'
+      );
+      fs.writeFileSync(path.join(featDir, 'plan.md'), opts.planContent || '# 计划\n\n- [ ] 切片 1: 添加按钮\n', 'utf8');
+      fs.writeFileSync(path.join(featDir, 'changes.md'), '# 变化\n\n## 新增\n- 首页按钮\n', 'utf8');
+    };
 
+    // 2a. 全部待确认时，结构校验通过，但所有阶段门禁必须拦截
+    writeStageFiles({});
     run(process.execPath, ['.dev-coach/scripts/spec-check.mjs', 'hello-btn'], newProj);
+    for (const st of ['brief', 'prototype', 'architecture', 'milestone', 'apply']) {
+      run(process.execPath, ['.dev-coach/scripts/spec-check.mjs', 'hello-btn', '--stage', st], newProj, true);
+    }
     run(process.execPath, ['.dev-coach/scripts/spec-check.mjs', 'hello-btn', '--require-approved'], newProj, true);
 
-    // 缺少状态行或缺少任务清单时必须拦截
+    // 2b. 跳级逆序违规必须无条件拦截（即使未传 --stage）
+    writeStageFiles({ briefStatus: '待确认', protoStatus: '已确认' });
+    const orderErr1 = run(process.execPath, ['.dev-coach/scripts/spec-check.mjs', 'hello-btn'], newProj, true);
+    assert.ok(orderErr1.includes('阶段顺序违规'), `prototype 越级确认应报阶段顺序违规:\n${orderErr1}`);
+
+    writeStageFiles({ briefStatus: '已确认', protoStatus: '待确认', archStatus: '已确认' });
+    const orderErr2 = run(process.execPath, ['.dev-coach/scripts/spec-check.mjs', 'hello-btn'], newProj, true);
+    assert.ok(orderErr2.includes('阶段顺序违规'), `architecture 越级确认应报阶段顺序违规:\n${orderErr2}`);
+
+    writeStageFiles({ briefStatus: '已确认', protoStatus: '已确认', archStatus: '待确认', milestoneStatus: '已确认' });
+    const orderErr3 = run(process.execPath, ['.dev-coach/scripts/spec-check.mjs', 'hello-btn'], newProj, true);
+    assert.ok(orderErr3.includes('阶段顺序违规'), `milestone 越级确认应报阶段顺序违规:\n${orderErr3}`);
+
+    // 2c. 界面类项目缺少/空 prototype.html 阻断；补齐后放行；非界面类无需 prototype.html
+    writeStageFiles({ briefStatus: '已确认', protoStatus: '已确认', category: '界面类' });
+    run(process.execPath, ['.dev-coach/scripts/spec-check.mjs', 'hello-btn', '--stage', 'prototype'], newProj, true);
+    writeStageFiles({ briefStatus: '已确认', protoStatus: '已确认', category: '界面类', protoHtml: '   \n' });
+    run(process.execPath, ['.dev-coach/scripts/spec-check.mjs', 'hello-btn', '--stage', 'prototype'], newProj, true);
+    writeStageFiles({
+      briefStatus: '已确认',
+      protoStatus: '已确认',
+      category: '界面类',
+      protoHtml: '<!doctype html><html><body><button>Demo</button></body></html>\n',
+    });
+    run(process.execPath, ['.dev-coach/scripts/spec-check.mjs', 'hello-btn', '--stage', 'prototype'], newProj);
+    run(process.execPath, ['.dev-coach/scripts/spec-check.mjs', 'hello-btn', '--stage', 'architecture'], newProj, true);
+
+    writeStageFiles({ briefStatus: '已确认', protoStatus: '已确认', category: '非界面类' });
+    run(process.execPath, ['.dev-coach/scripts/spec-check.mjs', 'hello-btn', '--stage', 'prototype'], newProj);
+
+    // 2d. 缺少状态行、缺少任务清单、milestone 缺章节时必须拦截
     fs.writeFileSync(path.join(featDir, 'brief.md'), '# 首页按钮\n\n缺少状态行\n', 'utf8');
     run(process.execPath, ['.dev-coach/scripts/spec-check.mjs', 'hello-btn'], newProj, true);
 
-    fs.writeFileSync(path.join(featDir, 'brief.md'), '# 首页按钮\n\n- 状态: 已确认\n', 'utf8');
-    fs.writeFileSync(path.join(featDir, 'plan.md'), '# 计划\n\n没有任何勾选任务\n', 'utf8');
+    writeStageFiles({ briefStatus: '已确认', protoStatus: '已确认', archStatus: '已确认', planContent: '# 计划\n\n没有任何勾选任务\n' });
     run(process.execPath, ['.dev-coach/scripts/spec-check.mjs', 'hello-btn'], newProj, true);
 
-    fs.writeFileSync(path.join(featDir, 'plan.md'), '# 计划\n\n- [ ] 切片 1: 添加按钮\n', 'utf8');
-    run(process.execPath, ['.dev-coach/scripts/spec-check.mjs', 'hello-btn', '--require-approved'], newProj);
-    console.log('✅ 2. specs/active 锚定确认门禁与结构校验通过');
+    writeStageFiles({ briefStatus: '已确认', protoStatus: '已确认', archStatus: '已确认', omitReqHeading: true });
+    run(process.execPath, ['.dev-coach/scripts/spec-check.mjs', 'hello-btn'], newProj, true);
+    writeStageFiles({ briefStatus: '已确认', protoStatus: '已确认', archStatus: '已确认', omitTaskHeading: true });
+    run(process.execPath, ['.dev-coach/scripts/spec-check.mjs', 'hello-btn'], newProj, true);
 
-    // 3. checkpoint.mjs 时光机测试（单提交、hash 精确匹配、无损回退）
+    // 2e. 架构与里程碑逐步确认，未确认 milestone 前阻断 apply
+    writeStageFiles({ briefStatus: '已确认', protoStatus: '已确认', archStatus: '已确认', milestoneStatus: '待确认' });
+    run(process.execPath, ['.dev-coach/scripts/spec-check.mjs', 'hello-btn', '--stage', 'architecture'], newProj);
+    run(process.execPath, ['.dev-coach/scripts/spec-check.mjs', 'hello-btn', '--stage', 'milestone'], newProj, true);
+    run(process.execPath, ['.dev-coach/scripts/spec-check.mjs', 'hello-btn', '--stage', 'apply'], newProj, true);
+    run(process.execPath, ['.dev-coach/scripts/spec-check.mjs', 'hello-btn', '--require-approved'], newProj, true);
+
+    writeStageFiles({
+      briefStatus: '已确认',
+      protoStatus: '已确认',
+      archStatus: '已确认',
+      milestoneStatus: '已确认',
+      category: '界面类',
+      protoHtml: '<!doctype html><html><body><button>Hello</button></body></html>\n',
+    });
+    const finalGateJson = JSON.parse(
+      run(process.execPath, ['.dev-coach/scripts/spec-check.mjs', 'hello-btn', '--require-approved', '--json'], newProj)
+    );
+    assert.equal(finalGateJson.ok, true);
+    assert.equal(finalGateJson.features[0].projectCategory, 'ui');
+    assert.deepEqual(finalGateJson.features[0].gates, {
+      brief: true,
+      prototype: true,
+      architecture: true,
+      milestone: true,
+      apply: true,
+    });
+    console.log('✅ 2. 四关顺序门禁、UI/非UI原型与越级拦截校验通过');
+
+    // 3. checkpoint.mjs 时光机测试（单提交、hash 精确匹配、排除 .dev-coach 运行时 JSON、无损回退）
+    run(
+      process.execPath,
+      [
+        '.dev-coach/scripts/progress.mjs',
+        'init-milestone',
+        '--slug',
+        'hello-btn',
+        '--id',
+        'M1',
+        '--title',
+        '首页按钮里程碑',
+        '--mode',
+        'manager-nested',
+        '--waves',
+        '1',
+        '--tasks-json',
+        JSON.stringify([{ id: 'T1', title: '添加按钮', wave: 1, files: ['app.txt'] }]),
+        '--json',
+      ],
+      newProj
+    );
     fs.writeFileSync(path.join(newProj, 'app.txt'), 'version-1\n', 'utf8');
     run(process.execPath, ['.dev-coach/scripts/checkpoint.mjs', 'save', 'First v1'], newProj);
     assert.equal(run('git', ['rev-list', '--count', 'HEAD'], newProj).trim(), '1', '第 1 个检查点应仅产生 1 个提交');
+    assert.equal(
+      run('git', ['ls-files', '--', '.dev-coach/config.json', '.dev-coach/milestone-progress.json', '.dev-coach/checkpoints.json'], newProj).trim(),
+      '',
+      '.dev-coach/config.json 与 milestone-progress.json 不得被暂存提交'
+    );
 
     fs.writeFileSync(path.join(newProj, 'app.txt'), 'version-2\n', 'utf8');
     fs.writeFileSync(path.join(newProj, 'extra.txt'), 'unwanted\n', 'utf8');
@@ -511,6 +716,8 @@ async function runExistingSteps(tmpRoot, cloneSource) {
     );
     assert.ok(!fs.existsSync(path.join(newProj, 'extra.txt')), 'restore 应清理目标点之后新增的文件');
     assert.ok(!fs.existsSync(path.join(newProj, 'scratch.txt')), 'restore 应清理未跟踪临时文件');
+    assert.ok(fs.existsSync(path.join(newProj, '.dev-coach/config.json')), 'restore 后 .dev-coach/config.json 必须保留');
+    assert.ok(fs.existsSync(path.join(newProj, '.dev-coach/milestone-progress.json')), 'restore 后 .dev-coach/milestone-progress.json 必须保留');
     run('git', ['symbolic-ref', '--short', 'HEAD'], newProj);
 
     const cpAfterRestore = JSON.parse(
@@ -551,7 +758,12 @@ async function runExistingSteps(tmpRoot, cloneSource) {
     assert.deepEqual(listAfterAllDelete, [], '删除全部 tag 后 list --json 必须返回 []');
     console.log('✅ 3. checkpoint.mjs 单提交、标签同步与时光机无损回退通过');
 
-    // 4. board.mjs 端口顺延、HTTP 接口、错误码与前端转义测试
+    // 4. board.mjs 端口顺延、6 阶段看板、里程碑进度轮询、HTTP 接口、错误码与前端转义测试
+    run(process.execPath, ['.dev-coach/scripts/progress.mjs', 'update-task', '--id', 'T1', '--status', 'in_progress', '--owner', 'coach-worker-1', '--notes', '实现按钮', '--json'], newProj);
+    run(process.execPath, ['.dev-coach/scripts/progress.mjs', 'subagent', '--id', 'mgr-1', '--role', 'coach-manager', '--status', 'running', '--task-id', 'T1', '--json'], newProj);
+    run(process.execPath, ['.dev-coach/scripts/progress.mjs', 'checkpoint', '--label', '波次 1 开始', '--task-id', 'T1', '--json'], newProj);
+    run(process.execPath, ['.dev-coach/scripts/progress.mjs', 'alert', '--level', 'info', '--message', '进展顺利', '--json'], newProj);
+
     run(process.execPath, ['.dev-coach/scripts/board.mjs', '--help'], newProj);
     const seedPort = 43000 + Math.floor(Math.random() * 1000);
     const reserved = await reserveConsecutivePorts(seedPort, 3);
@@ -570,11 +782,27 @@ async function runExistingSteps(tmpRoot, cloneSource) {
       assert.equal(home.status, 200);
       assert.ok(home.body.includes('Dev Coach 科学开发面板'));
       assert.ok(home.body.includes('&#39;') && home.body.includes('&quot;'), 'escapeHtml 应转义单双引号');
+      assert.ok(home.body.includes('setInterval') && home.body.includes('togglePolling') && home.body.includes('/api/status'), '看板必须包含自动轮询脚本');
 
       const statusRes = await httpRequest(port, 'GET', '/api/status');
       assert.equal(statusRes.status, 200);
       const statusJson = JSON.parse(statusRes.body);
-      assert.equal(statusJson.stage, 3);
+      assert.equal(statusJson.stage, 5);
+      assert.equal(statusJson.stageLabel, '5: 推进开发');
+      assert.equal(statusJson.stages.length, 6);
+      assert.deepEqual(statusJson.gates, {
+        brief: true,
+        prototype: true,
+        architecture: true,
+        milestone: true,
+        apply: true,
+      });
+      assert.equal(statusJson.config.initialized, true);
+      assert.equal(statusJson.milestoneProgress.slug, 'hello-btn');
+      assert.equal(statusJson.milestoneProgress.executionMode, 'manager-nested');
+      assert.equal(statusJson.milestoneProgress.subagents.length, 1);
+      assert.equal(statusJson.milestoneProgress.checkpoints.length, 1);
+      assert.equal(statusJson.milestoneProgress.alerts.length, 1);
       assert.equal(statusJson.active.length, 1);
       assert.equal(statusJson.active[0].approved, true);
 
@@ -654,6 +882,22 @@ async function runExistingSteps(tmpRoot, cloneSource) {
     assert.equal(existingAgents.split('<!-- dev-coach:start -->').length - 1, 1, 'AGENTS.md dev-coach 注入必须幂等');
     assert.equal(existingAgents.split('<!-- qa-coach:start -->').length - 1, 1, 'AGENTS.md qa-coach 注入必须幂等');
     assert.equal(fs.readFileSync(path.join(existingProj, '.codex/config.toml'), 'utf8'), 'model = "o3"\n');
+
+    const legacyDoc = JSON.parse(run(process.execPath, ['.dev-coach/scripts/doctor.mjs', '--json'], existingProj));
+    assert.equal(legacyDoc.ok, true);
+    assert.equal(legacyDoc.codexNesting.nestingReady, false);
+    assert.equal(legacyDoc.codexNesting.fallbackMode, 'flat-fallback');
+
+    const fixCodexRes = JSON.parse(
+      run(process.execPath, ['.dev-coach/scripts/doctor.mjs', '--fix-codex', '--json'], existingProj)
+    );
+    assert.equal(fixCodexRes.ok, true);
+    assert.equal(fixCodexRes.fixCodex.changed, true);
+    assert.equal(fixCodexRes.codexNesting.nestingReady, true);
+    assert.equal(fixCodexRes.codexNesting.fallbackMode, 'manager-nested');
+    const upgradedToml = fs.readFileSync(path.join(existingProj, '.codex/config.toml'), 'utf8');
+    assert.ok(upgradedToml.includes('model = "o3"'), '--fix-codex 必须保留原有自定义配置');
+    assert.ok(upgradedToml.includes('max_depth = 2') && upgradedToml.includes('[agents.coach-manager]'));
 
     run(process.execPath, ['.dev-coach/scripts/checkpoint.mjs', 'save', 'Ignored dev-coach save 1'], existingProj);
     fs.writeFileSync(path.join(existingProj, 'src/index.js'), 'console.log("v2");\n', 'utf8');
@@ -902,6 +1146,38 @@ async function runExistingSteps(tmpRoot, cloneSource) {
     fs.mkdirSync(path.join(managedProj, 'specs/active/user-feat'), { recursive: true });
     fs.writeFileSync(path.join(managedProj, 'specs/active/user-feat/brief.md'), '# 用户提案\n\n- 状态: 已确认\n', 'utf8');
     fs.writeFileSync(path.join(managedProj, 'qa/reports/2026-12-14-release-test.md'), '# 历史测试报告\n- 结论: 建议交付\n', 'utf8');
+    run(
+      process.execPath,
+      [
+        '.dev-coach/scripts/progress.mjs',
+        'init-config',
+        '--mode',
+        'managed',
+        '--category',
+        'non-ui',
+        '--project-name',
+        'KeepManaged',
+        '--json',
+      ],
+      managedProj
+    );
+    run(
+      process.execPath,
+      [
+        '.dev-coach/scripts/progress.mjs',
+        'init-milestone',
+        '--slug',
+        'user-feat',
+        '--id',
+        'M1',
+        '--title',
+        '保留里程碑进度',
+        '--tasks-json',
+        JSON.stringify([{ id: 'T1', title: 'Keep task', wave: 1 }]),
+        '--json',
+      ],
+      managedProj
+    );
 
     const managedStateV1 = JSON.parse(fs.readFileSync(path.join(managedProj, '.dev-coach/state.json'), 'utf8'));
     assert.equal(managedStateV1.sourceRepo, bareKitUrl);
@@ -915,11 +1191,67 @@ async function runExistingSteps(tmpRoot, cloneSource) {
     assert.equal(checkNoUpdate.hasUpdate, false);
 
     const applyNoUpdate = JSON.parse(
-      run(process.execPath, ['.dev-coach/scripts/update.mjs', '--json'], managedProj)
+      run(process.execPath, ['.dev-coach/scripts/update.mjs', 'apply', '--json'], managedProj)
     );
     assert.equal(applyNoUpdate.ok, true);
     assert.equal(applyNoUpdate.alreadyUpToDate, true);
     assert.equal(applyNoUpdate.updated, false);
+    assert.equal(applyNoUpdate.doctorPassed, true);
+    assert.equal(applyNoUpdate.codexNesting?.exists, true);
+    assert.equal(applyNoUpdate.codexNesting?.nestingReady, false);
+    assert.ok(
+      Array.isArray(applyNoUpdate.notices) &&
+        applyNoUpdate.notices.some(
+          (n) => n.includes('.codex/config.toml') && n.includes('--fix-codex') && n.includes('/first')
+        ),
+      `alreadyUpToDate 时旧版 .codex/config.toml 仍应输出升级提示，实际=${JSON.stringify(applyNoUpdate.notices)}`
+    );
+    assert.equal(
+      fs.readFileSync(path.join(managedProj, '.codex/config.toml'), 'utf8').replace(/\r\n/g, '\n'),
+      'model = "custom-keep"\n'
+    );
+
+    const applyNoUpdateHuman = run(process.execPath, ['.dev-coach/scripts/update.mjs', 'apply'], managedProj);
+    assert.ok(
+      applyNoUpdateHuman.includes('当前已是最新版本') &&
+        applyNoUpdateHuman.includes('💡 升级提示') &&
+        applyNoUpdateHuman.includes('--fix-codex'),
+      `alreadyUpToDate 人类输出应包含升级提示，实际:\n${applyNoUpdateHuman}`
+    );
+    assert.equal(
+      fs.readFileSync(path.join(managedProj, '.codex/config.toml'), 'utf8').replace(/\r\n/g, '\n'),
+      'model = "custom-keep"\n'
+    );
+
+    // alreadyUpToDate 时若必需受管文件缺失，必须如实报告 doctorPassed: false / ok: false（恢复后保持健康）
+    const noUpdFirstCmdPath = path.join(managedProj, '.cursor/commands/first.md');
+    const savedNoUpdFirstCmd = fs.readFileSync(noUpdFirstCmdPath);
+    fs.rmSync(noUpdFirstCmdPath);
+    try {
+      const brokenNoUpdate = JSON.parse(
+        run(process.execPath, ['.dev-coach/scripts/update.mjs', 'apply', '--json'], managedProj, true)
+      );
+      assert.equal(brokenNoUpdate.ok, false);
+      assert.equal(brokenNoUpdate.alreadyUpToDate, true);
+      assert.equal(brokenNoUpdate.doctorPassed, false);
+      assert.ok(
+        Array.isArray(brokenNoUpdate.notices) &&
+          brokenNoUpdate.notices.some((n) => n.includes('--fix-codex')),
+        `alreadyUpToDate 体检失败时仍应保留升级提示，实际=${JSON.stringify(brokenNoUpdate.notices)}`
+      );
+      const brokenNoUpdateHuman = run(
+        process.execPath,
+        ['.dev-coach/scripts/update.mjs', 'apply'],
+        managedProj,
+        true
+      );
+      assert.ok(
+        brokenNoUpdateHuman.includes('💡 升级提示') && brokenNoUpdateHuman.includes('❌'),
+        `alreadyUpToDate 体检失败人类输出应含提示与错误，实际:\n${brokenNoUpdateHuman}`
+      );
+    } finally {
+      fs.writeFileSync(noUpdFirstCmdPath, savedNoUpdFirstCmd);
+    }
 
     // Cursor 单端项目
     const cursorUpdProj = path.join(updRoot, 'proj-cursor-only');
@@ -984,6 +1316,14 @@ async function runExistingSteps(tmpRoot, cloneSource) {
       '---\nname: 99-update-demo\ndescription: 更新测试示例技能\n---\n\n# 示例技能 v1.2.0\n',
       'utf8'
     );
+    const demoCursorAgent = path.join(workKitDir, 'kit/agents/cursor/coach-demo.md');
+    const demoCodexAgent = path.join(workKitDir, 'kit/agents/codex/coach-demo.toml');
+    fs.writeFileSync(
+      demoCursorAgent,
+      '---\nname: coach-demo\ndescription: 更新测试示例子分身\nreadonly: true\n---\n\n# Demo Agent\n',
+      'utf8'
+    );
+    fs.writeFileSync(demoCodexAgent, 'developer_instructions = "demo agent"\n', 'utf8');
     run('git', ['add', '-A'], workKitDir);
     run('git', ['-c', 'user.name=Maintainer', '-c', 'user.email=maintainer@local', 'commit', '-m', 'release v1.2.0'], workKitDir);
     run('git', ['push', 'origin', 'main'], workKitDir);
@@ -1009,8 +1349,15 @@ async function runExistingSteps(tmpRoot, cloneSource) {
     assert.equal(updManagedRes.latestCommitMessage, 'release v1.2.0');
     assert.ok(updManagedRes.added.includes('.cursor/skills/99-update-demo/SKILL.md'));
     assert.ok(updManagedRes.added.includes('.codex/skills/99-update-demo/SKILL.md'));
+    assert.ok(updManagedRes.added.includes('.cursor/agents/coach-demo.md'));
+    assert.ok(updManagedRes.added.includes('.codex/agents/coach-demo.toml'));
     assert.ok(updManagedRes.updatedFiles.includes('.dev-coach/scripts/update.mjs'));
     assert.ok(updManagedRes.doctorPassed);
+    assert.ok(Array.isArray(updManagedRes.notices) && updManagedRes.notices.length >= 1, '旧版 .codex/config.toml 应输出非破坏性升级提示');
+    assert.ok(
+      updManagedRes.notices.some((n) => n.includes('.codex/config.toml') && n.includes('--fix-codex')),
+      `升级提示应包含 --fix-codex 指引，实际=${JSON.stringify(updManagedRes.notices)}`
+    );
 
     const managedAgentsV2 = fs.readFileSync(path.join(managedProj, 'AGENTS.md'), 'utf8');
     assert.ok(managedAgentsV2.includes('# User Custom Header') && managedAgentsV2.includes('Keep my custom rules.'));
@@ -1019,6 +1366,14 @@ async function runExistingSteps(tmpRoot, cloneSource) {
     assert.equal(fs.readFileSync(path.join(managedProj, '.codex/config.toml'), 'utf8').replace(/\r\n/g, '\n'), 'model = "custom-keep"\n');
     assert.ok(fs.existsSync(path.join(managedProj, 'specs/active/user-feat/brief.md')));
     assert.ok(fs.existsSync(path.join(managedProj, 'qa/reports/2026-12-14-release-test.md')));
+    assert.equal(
+      JSON.parse(fs.readFileSync(path.join(managedProj, '.dev-coach/config.json'), 'utf8')).projectName,
+      'KeepManaged'
+    );
+    assert.equal(
+      JSON.parse(fs.readFileSync(path.join(managedProj, '.dev-coach/milestone-progress.json'), 'utf8')).milestoneTitle,
+      '保留里程碑进度'
+    );
     assert.ok(fs.readFileSync(path.join(managedProj, '.dev-coach/scripts/update.mjs'), 'utf8').includes('self-updated-v1.2.0'));
     run(process.execPath, ['.dev-coach/scripts/doctor.mjs'], managedProj);
 
@@ -1049,16 +1404,20 @@ async function runExistingSteps(tmpRoot, cloneSource) {
     assert.ok(stealthContState.createdFiles.includes('.cursor/skills/99-update-demo/SKILL.md'));
     run(process.execPath, ['.dev-coach/scripts/doctor.mjs'], stealthProj);
 
-    // 8c. 推送 v1.3.0（移除示例技能）：验证未改文件自动清理，用户本地改过的文件保留
+    // 8c. 推送 v1.3.0（移除示例技能与示例子分身）：验证未改文件自动清理，用户本地改过的文件保留
     pkgV2.version = '1.3.0';
     fs.writeFileSync(path.join(workKitDir, 'package.json'), JSON.stringify(pkgV2, null, 2) + '\n', 'utf8');
     fs.rmSync(demoSkillDir, { recursive: true, force: true });
+    fs.rmSync(demoCursorAgent, { force: true });
+    fs.rmSync(demoCodexAgent, { force: true });
     run('git', ['add', '-A'], workKitDir);
     run('git', ['-c', 'user.name=Maintainer', '-c', 'user.email=maintainer@local', 'commit', '-m', 'release v1.3.0 remove demo'], workKitDir);
     run('git', ['push', 'origin', 'main'], workKitDir);
 
     const customCodexSkill = path.join(managedProj, '.codex/skills/99-update-demo/SKILL.md');
     fs.writeFileSync(customCodexSkill, '# 用户本地魔改的旧技能\n', 'utf8');
+    const customCodexAgent = path.join(managedProj, '.codex/agents/coach-demo.toml');
+    fs.writeFileSync(customCodexAgent, 'developer_instructions = "user custom agent"\n', 'utf8');
 
     const updV3Res = JSON.parse(
       run(process.execPath, ['.dev-coach/scripts/update.mjs', '--json'], managedProj)
@@ -1066,9 +1425,13 @@ async function runExistingSteps(tmpRoot, cloneSource) {
     assert.equal(updV3Res.ok, true);
     assert.equal(updV3Res.newVersion, '1.3.0');
     assert.ok(updV3Res.removed.includes('.cursor/skills/99-update-demo/SKILL.md'));
+    assert.ok(updV3Res.removed.includes('.cursor/agents/coach-demo.md'));
     assert.ok(!fs.existsSync(path.join(managedProj, '.cursor/skills/99-update-demo')), '清理后应移除空技能目录');
+    assert.ok(!fs.existsSync(path.join(managedProj, '.cursor/agents/coach-demo.md')), '清理后应移除未修改的旧受管 Cursor 子分身');
     assert.ok(updV3Res.preservedCustomFiles.includes('.codex/skills/99-update-demo/SKILL.md'));
+    assert.ok(updV3Res.preservedCustomFiles.includes('.codex/agents/coach-demo.toml'));
     assert.ok(fs.existsSync(customCodexSkill), '用户本地修改过的旧受管文件必须保留');
+    assert.ok(fs.existsSync(customCodexAgent), '用户本地修改过的旧受管 Codex 子分身必须保留');
 
     // 8d. --force 恢复损坏文件、缺失 sourceRepo 兜底、非法源拒绝与源仓库自更新拦截
     fs.rmSync(path.join(managedProj, '.cursor/commands/gengxin.md'));

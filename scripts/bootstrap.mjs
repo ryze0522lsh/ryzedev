@@ -691,13 +691,13 @@ export function deployKit(rawOptions = {}) {
 
   if (!quiet) {
     console.log('\n👉 下一步引导建议：');
+    console.log('   1. 建议先输入 /first（Codex 可用 $first）执行一键环境体检并完成白话初始配置（托管模式、项目形态与里程碑分身协作）。');
     if (projectType === 'existing') {
-      console.log('   这是一个已有代码的项目，请先按 05-understand-first 只读摸底并更新 specs/project.md，再用白话向用户汇报现状。');
-      console.log('   后续开发完成准备交付时，可直接输入 /ceshijiaofu（Codex 也可用 $ceshijiaofu）开启交付整体测试。');
+      console.log('   2. 这是一个已有代码的项目，初始化后将先按 05-understand-first 只读摸底并更新 specs/project.md，再按“需求 → 原型 → 架构 → 里程碑”顺序推进。');
     } else {
-      console.log('   这是一个全新项目，请立即按 01-grill-beginner 用最多 3 道带推荐项的白话选择题开始需求澄清。');
-      console.log('   后续开发完成准备交付时，可直接输入 /ceshijiaofu（Codex 也可用 $ceshijiaofu）开启交付整体测试。');
+      console.log('   2. 这是一个全新项目，初始化后将按 01-grill-beginner 用最多 3 道带推荐项的白话选择题开始需求澄清，再按“需求 → 原型 → 架构 → 里程碑”顺序推进。');
     }
+    console.log('   3. 后续开发完成准备交付时，可直接输入 /ceshijiaofu（Codex 也可用 $ceshijiaofu）开启交付整体测试。');
   }
 
   return {

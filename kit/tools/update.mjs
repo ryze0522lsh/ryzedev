@@ -15,7 +15,9 @@ const MANAGED_CLEANUP_PREFIXES = [
   '.cursor/rules/',
   '.cursor/commands/',
   '.cursor/skills/',
+  '.cursor/agents/',
   '.codex/skills/',
+  '.codex/agents/',
   '.dev-coach/scripts/',
 ];
 
@@ -406,6 +408,81 @@ function syncContinueState(continueStatePath, continueState, addedFiles, removed
   fs.writeFileSync(continueStatePath, JSON.stringify(nextContinueState, null, 2) + '\n', 'utf8');
 }
 
+function runDoctorDiagnostics(targetDir, adapters) {
+  let doctorPassed = true;
+  let doctorError = '';
+  let doctorJson = null;
+  try {
+    const doctorOut = execFileSync(
+      process.execPath,
+      [path.join(targetDir, '.dev-coach', 'scripts', 'doctor.mjs'), '--json'],
+      {
+        cwd: targetDir,
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'pipe'],
+      }
+    );
+    try {
+      doctorJson = JSON.parse(doctorOut);
+    } catch {
+      doctorJson = null;
+    }
+    if (doctorJson && doctorJson.ok === false) {
+      doctorPassed = false;
+      if (Array.isArray(doctorJson.checks)) {
+        doctorError = doctorJson.checks
+          .filter((c) => !c.ok)
+          .map((c) => `${c.label}: ${c.detail}`)
+          .join('\n');
+      }
+    }
+  } catch (err) {
+    doctorPassed = false;
+    const stdoutText = err.stdout ? String(err.stdout).trim() : '';
+    try {
+      doctorJson = stdoutText ? JSON.parse(stdoutText) : null;
+    } catch {
+      doctorJson = null;
+    }
+    if (doctorJson && Array.isArray(doctorJson.checks)) {
+      const failedChecks = doctorJson.checks
+        .filter((c) => !c.ok)
+        .map((c) => `${c.label}: ${c.detail}`);
+      doctorError =
+        failedChecks.join('\n') ||
+        [err.stdout, err.stderr, err.message].filter(Boolean).join('\n').trim();
+    } else {
+      doctorError = [err.stdout, err.stderr, err.message].filter(Boolean).join('\n').trim();
+    }
+  }
+
+  const notices = [];
+  if (
+    adapters.includes('codex') &&
+    doctorJson &&
+    doctorJson.codexNesting &&
+    doctorJson.codexNesting.exists &&
+    !doctorJson.codexNesting.nestingReady
+  ) {
+    notices.push(
+      '检测到现有 .codex/config.toml 尚未配置 2 层分身嵌套（max_depth >= 2、max_concurrent_threads_per_session >= 6 与 [agents.coach-manager]）；已完整保留原文件未改动，可运行 node .dev-coach/scripts/doctor.mjs --fix-codex 或输入 /first（$first）安全无损升级。'
+    );
+  }
+  if (doctorJson && doctorJson.config && !doctorJson.config.exists) {
+    notices.push(
+      '当前项目尚未完成 .dev-coach/config.json 初始配置，建议输入 /first（Codex 可用 $first）完成一键体检与白话设置。'
+    );
+  }
+
+  return {
+    doctorPassed,
+    doctorError,
+    doctorJson,
+    codexNesting: (doctorJson && doctorJson.codexNesting) || null,
+    notices,
+  };
+}
+
 async function runUpdate(opts) {
   const targetDir = path.resolve(opts.target || process.cwd());
   if (!fs.existsSync(targetDir)) {
@@ -472,8 +549,9 @@ async function runUpdate(opts) {
   }
 
   if (!hasUpdate && !opts.force) {
+    const diag = runDoctorDiagnostics(targetDir, adapters);
     return {
-      ok: true,
+      ok: diag.doctorPassed,
       action: 'apply',
       targetDir,
       mode,
@@ -493,7 +571,10 @@ async function runUpdate(opts) {
       removed: [],
       preservedCustomFiles: [],
       unchangedCount: 0,
-      doctorPassed: true,
+      doctorPassed: diag.doctorPassed,
+      codexNesting: diag.codexNesting,
+      notices: diag.notices,
+      ...(diag.doctorPassed ? {} : { error: `体检未通过：\n${diag.doctorError}` }),
     };
   }
 
@@ -631,21 +712,10 @@ async function runUpdate(opts) {
       removed
     );
 
-    let doctorPassed = true;
-    let doctorError = '';
-    try {
-      execFileSync(process.execPath, [path.join(targetDir, '.dev-coach', 'scripts', 'doctor.mjs')], {
-        cwd: targetDir,
-        encoding: 'utf8',
-        stdio: ['ignore', 'pipe', 'pipe'],
-      });
-    } catch (err) {
-      doctorPassed = false;
-      doctorError = [err.stdout, err.stderr, err.message].filter(Boolean).join('\n').trim();
-    }
+    const diag = runDoctorDiagnostics(targetDir, adapters);
 
     return {
-      ok: doctorPassed,
+      ok: diag.doctorPassed,
       action: 'apply',
       targetDir,
       mode,
@@ -666,8 +736,10 @@ async function runUpdate(opts) {
       removed,
       preservedCustomFiles,
       unchangedCount,
-      doctorPassed,
-      ...(doctorPassed ? {} : { error: `更新后体检未通过：\n${doctorError}` }),
+      doctorPassed: diag.doctorPassed,
+      codexNesting: diag.codexNesting,
+      notices: diag.notices,
+      ...(diag.doctorPassed ? {} : { error: `更新后体检未通过：\n${diag.doctorError}` }),
     };
   } finally {
     rmDirRobust(tmpRoot);
@@ -697,6 +769,14 @@ function formatHumanResult(res) {
       `✅ 当前已是最新版本（v${res.newVersion}, ${shortCommit(res.newCommit)}），无需更新。`
     );
     console.log('   如需强制重新同步并修复受管文件，可附加 --force 参数。');
+    if (Array.isArray(res.notices) && res.notices.length > 0) {
+      for (const notice of res.notices) {
+        console.log(`💡 升级提示：${notice}`);
+      }
+    }
+    if (!res.doctorPassed) {
+      console.log(`❌ ${res.error || '当前环境体检未通过，请运行 node .dev-coach/scripts/doctor.mjs 查看详情。'}`);
+    }
     return;
   }
 
@@ -714,6 +794,11 @@ function formatHumanResult(res) {
   );
   if (res.preservedCustomFiles.length > 0) {
     console.log(`- 已保留用户本地修改的旧版文件：${res.preservedCustomFiles.join(', ')}`);
+  }
+  if (Array.isArray(res.notices) && res.notices.length > 0) {
+    for (const notice of res.notices) {
+      console.log(`💡 升级提示：${notice}`);
+    }
   }
   console.log(res.doctorPassed ? '✅ 更新后体检（doctor.mjs）全部通过！' : `❌ ${res.error}`);
 }
