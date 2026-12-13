@@ -1,0 +1,17 @@
+{
+  "name": "dev-coach-kit",
+  "version": "1.0.0",
+  "description": "面向零基础用户与新手的科学 AI 开发助手自举套件（适配 Cursor 与 Codex，零外部依赖）",
+  "type": "module",
+  "private": true,
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "scripts": {
+    "check": "node scripts/repo-check.mjs",
+    "audit": "node scripts/repo-check.mjs",
+    "doctor": "node scripts/repo-check.mjs",
+    "e2e": "node scripts/e2e-test.mjs",
+    "test": "node scripts/repo-check.mjs && node scripts/e2e-test.mjs"
+  }
+}
