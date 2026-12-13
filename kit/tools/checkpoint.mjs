@@ -175,15 +175,18 @@ function cmdSave(labelRaw, options = {}) {
 
 function getCheckpoints() {
   const entries = loadStore();
-  const tagSet = new Set();
   const tagsRes = tryGit(['tag', '-l', `${TAG_PREFIX}*`]);
-  if (tagsRes.ok && tagsRes.out) {
+  if (!tagsRes.ok) {
+    return [];
+  }
+  const tagSet = new Set();
+  if (tagsRes.out) {
     for (const line of tagsRes.out.split(/\r?\n/)) {
       if (line.trim()) tagSet.add(line.trim());
     }
   }
   return entries
-    .filter((item) => !tagSet.size || tagSet.has(item.tag))
+    .filter((item) => Boolean(item && item.tag) && tagSet.has(item.tag))
     .slice()
     .reverse();
 }

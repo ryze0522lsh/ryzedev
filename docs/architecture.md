@@ -68,30 +68,45 @@ specs/
 
 ---
 
-## 4. Cursor 与 Codex 适配布局
+## 4. Cursor 与 Codex 双端双模块适配布局
 
-为避免 Windows 下创建符号链接的权限问题，部署器 `scripts/bootstrap.mjs` 统一采用**纯文件复制 + 清单追踪**：
+本仓库采用 **同仓双模块（`kit/` 开发助手 + `qa-kit/` 交付测试助手）** 设计，`scripts/bootstrap.mjs` 支持通过 `--modules dev,qa`（默认全装）、`--modules dev` 或 `--modules qa` 按需部署。
 
-- **共享规则**：根目录 `AGENTS.md` 使用 `<!-- dev-coach:start -->` 与 `<!-- dev-coach:end -->` 包裹注入内容，重复部署完全幂等，原有内容零损保留。
+为避免 Windows 下创建符号链接的权限问题，统一采用**纯文件复制 + 清单追踪**：
+
+- **共享规则**：根目录 `AGENTS.md` 使用各自独立的标记区块（`<!-- dev-coach:start/end -->` 与 `<!-- qa-coach:start/end -->`）增量注入，重复部署完全幂等，互不覆盖。
 - **Cursor**：
-  - `.cursor/rules/dev-coach.mdc`（`alwaysApply: true` 常驻规则）
-  - `.cursor/skills/<skill-name>/SKILL.md`（8 个标准技能）
+  - `.cursor/rules/dev-coach.mdc` 与 `.cursor/rules/qa-coach.mdc`（`alwaysApply: true`；`qa-coach.mdc` 仅在触发 `/ceshijiaofu` 时激活测试流程，平时保持静默）
+  - `.cursor/commands/ceshijiaofu.md`（原生 `/` 弹窗命令入口）
+  - `.cursor/skills/<skill-name>/SKILL.md`（8 个开发技能 + `ceshijiaofu` 交付测试技能）
 - **Codex**：
-  - `.codex/skills/<skill-name>/SKILL.md`（8 个标准技能）
+  - `.codex/skills/<skill-name>/SKILL.md`（8 个开发技能 + `ceshijiaofu` 交付测试技能，支持 `$ceshijiaofu` 与 `AGENTS.md` 声明的 `/ceshijiaofu` 触发）
   - `.codex/config.toml`（仅当目标项目尚无该文件时写入默认安全配置）
 
 ---
 
-## 5. 本地零依赖工具链（`.dev-coach/scripts/`）
+## 5. 交付整体测试闭环（`/ceshijiaofu` / `qa-kit/`）
 
-1. **`checkpoint.mjs`**：封装 Git 提交与标签（`devcoach-cp-001` 起递增），使用参数数组调用 `execFileSync`，支持自动初始化仓库、无全局 Git 用户配置时兜底本地作者信息、回退前自动创建备份点，且通过 `read-tree` + 新建回退提交保证 **永不进入 detached HEAD 状态**。
-2. **`spec-check.mjs`**：校验 `specs/` 骨架与 `specs/active/<slug>/` 三件套完整性、确认状态及 `plan.md` 切片完成进度。
-3. **`doctor.mjs`**：一键检查 Node/Git 环境、`.dev-coach/state.json` 已配置的适配器（默认检查双端，也支持仅 `cursor` 或仅 `codex`）、`SKILL.md` 完整性、`specs/` 骨架及工具脚本完备性。
-4. **`board.mjs`**：仅监听 `127.0.0.1` 的纯离线单页本地看板服务，可直观查看开发阶段、活跃方案、文档预览及一键保存/恢复检查点。
+交付测试助手遵循**“协议松耦合、裁判独立、只测不改”**原则，既能无缝衔接 `specs/current/`，也能独立用于无 `specs/` 的外部项目：
+
+1. **基准自适应**：优先读取 `specs/project.md` 与 `specs/current/`；无 `specs/` 时只读扫描源码、配置与入口自动推导核心功能清单。
+2. **全量验证 + 跨模块边界排查**：真实执行构建、Lint、全部自动化测试，并覆盖主链路端到端、空值边界、刷新持久化、跨模块回归与错误兜底。
+3. **只测不改与缺陷分级**：测试期间严禁修改业务代码；所有问题按 `P0`（阻断）/ `P1`（严重）/ `P2`（建议）分级写入 `qa/reports/YYYY-MM-DD-release-test.md`（同日复测递增 `-2`、`-3`）。
+4. **门禁自检与修复回流**：通过 `qa-check.mjs` 校验报告完整性、结论一致性与阻断项；存在 `P0`/`P1` 时由用户确认后再转入 `06-bug-fix` 修复，修完建议新开干净会话重新输入 `/ceshijiaofu` 复测。
 
 ---
 
-## 6. 套件源仓库自检与 E2E 验证（`scripts/`）
+## 6. 本地零依赖工具链（`.dev-coach/scripts/`）
 
-- **`scripts/repo-check.mjs`**：校验仓库必需文件、`.mjs` 语法（`node --check`）、8 个技能 frontmatter、零外部依赖、零禁用词及工具 `--help` 可用性（对应 `npm run check` / `npm run audit` / `npm run doctor`）。
-- **`scripts/e2e-test.mjs`**：在隔离临时目录中从本地套件仓库执行 `git clone` 并严格按 `BOOTSTRAP.md` 部署，覆盖新项目、已有项目幂等接管、单端 `--agents`、`spec-check.mjs` 确认门禁、`checkpoint.mjs` 时光机（含 `.gitignore` 忽略 `.dev-coach/` 场景）及 `board.mjs` HTTP 接口冒烟测试（对应 `npm run e2e` / `npm test`）。
+1. **`checkpoint.mjs`**：封装 Git 提交与标签（`devcoach-cp-001` 起递增），使用参数数组调用 `execFileSync`，支持自动初始化仓库、无全局 Git 用户配置时兜底本地作者信息、回退前自动创建备份点，且通过 `read-tree` + 新建回退提交保证 **永不进入 detached HEAD 状态**。
+2. **`spec-check.mjs`**：校验 `specs/` 骨架与 `specs/active/<slug>/` 三件套完整性、确认状态及 `plan.md` 切片完成进度。
+3. **`qa-check.mjs`**：校验 `qa/reports/` 目录、交付测试报告必备章节与 `结论` 行一致性（防止有未关闭 `P0`/`P1` 却标记“建议交付”），支持 `--require-pass` 门禁检查。
+4. **`doctor.mjs`**：根据 `.dev-coach/state.json` 中启用的 `modules`（`dev` / `qa`）和 `adapters` 一键检查 Node/Git 环境、双端适配文件、目录骨架及工具脚本完备性。
+5. **`board.mjs`**：仅监听 `127.0.0.1` 的纯离线单页本地看板服务，可直观查看开发阶段、活跃方案、文档预览及一键保存/恢复检查点。
+
+---
+
+## 7. 套件源仓库自检与 E2E 验证（`scripts/`）
+
+- **`scripts/repo-check.mjs`**：校验 `kit/` 与 `qa-kit/` 全部必需文件、`.mjs` 语法（`node --check`）、8 个开发技能与 `ceshijiaofu` 测试技能 frontmatter、零外部依赖、零禁用词及所有工具 `--help` 可用性（对应 `npm run check` / `npm run audit` / `npm run doctor`）。
+- **`scripts/e2e-test.mjs`**：在隔离临时目录中执行本地克隆与 `BOOTSTRAP.md` 自动部署，覆盖新项目、已有项目幂等接管、单端 `--agents`、双模块独立部署（`--modules qa` / `--modules dev`）、`spec-check.mjs`、`qa-check.mjs` 门禁全分支、`checkpoint.mjs` 时光机及 `board.mjs` HTTP 接口冒烟测试（对应 `npm run e2e` / `npm test`）。

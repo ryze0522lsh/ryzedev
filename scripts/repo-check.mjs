@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import fs from 'node:fs';
 import path from 'node:path';
+import vm from 'node:vm';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
@@ -18,6 +19,8 @@ const REQUIRED_SKILLS = [
   '06-bug-fix',
   '07-time-machine',
 ];
+
+const QA_REQUIRED_SKILLS = ['ceshijiaofu'];
 
 const REQUIRED_FILES = [
   'README.md',
@@ -41,6 +44,13 @@ const REQUIRED_FILES = [
   'kit/tools/checkpoint.mjs',
   'kit/tools/board.mjs',
   ...REQUIRED_SKILLS.map((s) => `kit/skills/${s}/SKILL.md`),
+  'qa-kit/adapters/codex-config.toml',
+  'qa-kit/rules/qa-agents-entry.md',
+  'qa-kit/rules/qa-cursor-rule.mdc',
+  'qa-kit/commands/ceshijiaofu.md',
+  'qa-kit/qa-init/reports-readme.md',
+  'qa-kit/tools/qa-check.mjs',
+  ...QA_REQUIRED_SKILLS.map((s) => `qa-kit/skills/${s}/SKILL.md`),
 ];
 
 const checks = [];
@@ -67,6 +77,15 @@ function collectFiles(dir, skipDirs = new Set(['.git', 'node_modules', '.dev-coa
   }
   return out;
 }
+
+check('源仓库根目录整洁校验 (无自部署污染)', () => {
+  const forbiddenRootEntries = ['.dev-coach', '.cursor', '.codex', 'AGENTS.md', 'specs', '.dev-coach-tmp'];
+  const found = forbiddenRootEntries.filter((name) => fs.existsSync(path.join(REPO_ROOT, name)));
+  if (found.length > 0) {
+    throw new Error(`源仓库根目录存在自部署或临时残留: ${found.join(', ')}`);
+  }
+  return '根目录整洁，无自部署或临时残留';
+});
 
 check('必需文件与目录结构完整性', () => {
   const missing = REQUIRED_FILES.filter((rel) => !fs.existsSync(path.join(REPO_ROOT, rel)));
@@ -115,44 +134,60 @@ check('JS 模块内置导入与语法校验 (node --check)', () => {
       }
     }
   }
-  return `${mjsFiles.length} 个 .mjs 文件语法与内置导入校验通过`;
+  const boardRaw = fs.readFileSync(path.join(REPO_ROOT, 'kit', 'tools', 'board.mjs'), 'utf8');
+  const htmlMatch = /const DASHBOARD_HTML = (`[\s\S]*?`);\r?\n\r?\nconst server =/m.exec(boardRaw);
+  if (!htmlMatch) {
+    throw new Error('kit/tools/board.mjs 未找到 DASHBOARD_HTML 模板定义');
+  }
+  const boardHtml = vm.runInNewContext(htmlMatch[1]);
+  const scriptMatch = /<script>([\s\S]*?)<\/script>/i.exec(boardHtml);
+  if (!scriptMatch) {
+    throw new Error('kit/tools/board.mjs DASHBOARD_HTML 未找到内嵌 <script>');
+  }
+  new vm.Script(scriptMatch[1], { filename: 'board-dashboard-inline.js' });
+  return `${mjsFiles.length} 个 .mjs 文件语法、内置导入及看板前端脚本校验通过`;
 });
 
-check('8 套技能 SKILL.md frontmatter 与正文完整性', () => {
-  const skillsRoot = path.join(REPO_ROOT, 'kit', 'skills');
+function assertSkillsValid(skillsRootRel, expectedSkills) {
+  const skillsRoot = path.join(REPO_ROOT, skillsRootRel);
   const actualDirs = fs
     .readdirSync(skillsRoot, { withFileTypes: true })
     .filter((d) => d.isDirectory())
     .map((d) => d.name)
     .sort();
-  if (JSON.stringify(actualDirs) !== JSON.stringify(REQUIRED_SKILLS.slice().sort())) {
-    throw new Error(`技能目录列表不匹配: ${actualDirs.join(', ')}`);
+  if (JSON.stringify(actualDirs) !== JSON.stringify(expectedSkills.slice().sort())) {
+    throw new Error(`${skillsRootRel} 技能目录列表不匹配: ${actualDirs.join(', ')}`);
   }
-  for (const skill of REQUIRED_SKILLS) {
+  for (const skill of expectedSkills) {
     const file = path.join(skillsRoot, skill, 'SKILL.md');
     const raw = fs.readFileSync(file, 'utf8');
     const m = /^---\r?\n([\s\S]*?)\r?\n---\r?\n([\s\S]*)$/.exec(raw);
     if (!m) {
-      throw new Error(`kit/skills/${skill}/SKILL.md 缺少 YAML frontmatter`);
+      throw new Error(`${skillsRootRel}/${skill}/SKILL.md 缺少 YAML frontmatter`);
     }
     const fm = m[1];
     const body = m[2];
     const nameMatch = /^name:\s*(.+)$/m.exec(fm);
     const descMatch = /^description:\s*(.+)$/m.exec(fm);
     if (!nameMatch || nameMatch[1].trim() !== skill) {
-      throw new Error(`kit/skills/${skill}/SKILL.md name 与目录名不一致`);
+      throw new Error(`${skillsRootRel}/${skill}/SKILL.md name 与目录名不一致`);
     }
     if (!descMatch || !descMatch[1].trim()) {
-      throw new Error(`kit/skills/${skill}/SKILL.md 缺少 description`);
+      throw new Error(`${skillsRootRel}/${skill}/SKILL.md 缺少 description`);
     }
     if (!body.trim()) {
-      throw new Error(`kit/skills/${skill}/SKILL.md 正文为空`);
+      throw new Error(`${skillsRootRel}/${skill}/SKILL.md 正文为空`);
     }
   }
-  return `${REQUIRED_SKILLS.length} 个技能格式与内容完备`;
+}
+
+check('开发与测试技能 SKILL.md frontmatter 与正文完整性', () => {
+  assertSkillsValid('kit/skills', REQUIRED_SKILLS);
+  assertSkillsValid('qa-kit/skills', QA_REQUIRED_SKILLS);
+  return `${REQUIRED_SKILLS.length} 个开发技能 + ${QA_REQUIRED_SKILLS.length} 个交付测试技能格式与内容完备`;
 });
 
-check('Cursor/Codex 适配模板与规格模板完整性', () => {
+check('Cursor/Codex 适配模板、QA 命令与规格模板完整性', () => {
   const cursorRule = fs.readFileSync(path.join(REPO_ROOT, 'kit/rules/cursor-rule.mdc'), 'utf8');
   if (!/^---\r?\n[\s\S]*alwaysApply:\s*true[\s\S]*\r?\n---/m.test(cursorRule)) {
     throw new Error('kit/rules/cursor-rule.mdc 缺少 alwaysApply: true frontmatter');
@@ -171,7 +206,24 @@ check('Cursor/Codex 适配模板与规格模板完整性', () => {
   if (!projectInit.includes('{{PROJECT_NAME}}')) {
     throw new Error('kit/specs-init/project.md 缺少 {{PROJECT_NAME}} 占位符');
   }
-  return 'Cursor/Codex 规则、配置与 specs 模板校验通过';
+
+  const qaCursorRule = fs.readFileSync(path.join(REPO_ROOT, 'qa-kit/rules/qa-cursor-rule.mdc'), 'utf8');
+  if (!/^---\r?\n[\s\S]*alwaysApply:\s*true[\s\S]*\r?\n---/m.test(qaCursorRule)) {
+    throw new Error('qa-kit/rules/qa-cursor-rule.mdc 缺少 alwaysApply: true frontmatter');
+  }
+  const qaCodexToml = fs.readFileSync(path.join(REPO_ROOT, 'qa-kit/adapters/codex-config.toml'), 'utf8');
+  if (!qaCodexToml.includes('approval_policy') || !qaCodexToml.includes('sandbox_mode')) {
+    throw new Error('qa-kit/adapters/codex-config.toml 缺少关键安全配置项');
+  }
+  const qaCmd = fs.readFileSync(path.join(REPO_ROOT, 'qa-kit/commands/ceshijiaofu.md'), 'utf8');
+  if (!qaCmd.trim() || !qaCmd.includes('ceshijiaofu')) {
+    throw new Error('qa-kit/commands/ceshijiaofu.md 内容缺失或未引用 ceshijiaofu');
+  }
+  const qaAgentsEntry = fs.readFileSync(path.join(REPO_ROOT, 'qa-kit/rules/qa-agents-entry.md'), 'utf8');
+  if (!qaAgentsEntry.includes('/ceshijiaofu') || !qaAgentsEntry.includes('qa-check.mjs')) {
+    throw new Error('qa-kit/rules/qa-agents-entry.md 缺少 /ceshijiaofu 或 qa-check.mjs 引用');
+  }
+  return 'Cursor/Codex 双模块规则、命令、配置与模板校验通过';
 });
 
 check('禁用词与定位约束全仓审计 (纯新手 / 仅 Cursor+Codex)', () => {
@@ -221,6 +273,7 @@ check('工具脚本 --help CLI 冒烟检查', () => {
     'kit/tools/spec-check.mjs',
     'kit/tools/checkpoint.mjs',
     'kit/tools/board.mjs',
+    'qa-kit/tools/qa-check.mjs',
   ];
   for (const rel of cliTargets) {
     execFileSync(process.execPath, [path.join(REPO_ROOT, rel), '--help'], {

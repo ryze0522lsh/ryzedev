@@ -5,8 +5,9 @@ import { execFileSync } from 'node:child_process';
 
 const PROJECT_ROOT = process.cwd();
 const VALID_ADAPTERS = new Set(['cursor', 'codex']);
+const VALID_MODULES = new Set(['dev', 'qa']);
 
-const REQUIRED_SKILLS = [
+const DEV_REQUIRED_SKILLS = [
   '00-auto-router',
   '01-grill-beginner',
   '02-spec-propose',
@@ -17,9 +18,11 @@ const REQUIRED_SKILLS = [
   '07-time-machine',
 ];
 
+const QA_REQUIRED_SKILLS = ['ceshijiaofu'];
+
 function printHelp() {
   console.log('用法: node .dev-coach/scripts/doctor.mjs [--help]');
-  console.log('检查当前项目空间的 Node.js、Git、AGENTS.md、已配置适配器、specs/ 骨架与本地工具完整性。');
+  console.log('检查当前项目空间的 Node.js、Git、AGENTS.md、已配置模块（dev/qa）与适配工具完整性。');
 }
 
 const args = process.argv.slice(2);
@@ -101,6 +104,7 @@ check('Git 可用性', () => {
 });
 
 let configuredAdapters = ['cursor', 'codex'];
+let configuredModules = ['dev'];
 const stateRelPath = path.join('.dev-coach', 'state.json');
 const stateFullPath = path.join(PROJECT_ROOT, stateRelPath);
 if (fs.existsSync(stateFullPath)) {
@@ -125,58 +129,120 @@ if (fs.existsSync(stateFullPath)) {
       }
       configuredAdapters = [...new Set(parsed.adapters)];
     }
-    return `有效 (适配端: ${configuredAdapters.join(', ')})`;
-  });
-}
-
-check('AGENTS.md 守则注入', () => {
-  const content = assertNonEmptyFile('AGENTS.md');
-  if (
-    !content.includes('<!-- dev-coach:start -->') ||
-    !content.includes('<!-- dev-coach:end -->')
-  ) {
-    throw new Error('AGENTS.md 缺少 dev-coach 标记区块');
-  }
-  return '已注入并保留标记区块';
-});
-
-if (configuredAdapters.includes('cursor')) {
-  check('Cursor 适配 (.cursor/rules 与 8 个技能)', () => {
-    assertNonEmptyFile(path.join('.cursor', 'rules', 'dev-coach.mdc'));
-    for (const skill of REQUIRED_SKILLS) {
-      assertValidSkill(path.join('.cursor', 'skills', skill, 'SKILL.md'), skill);
+    if (parsed.modules !== undefined) {
+      if (!Array.isArray(parsed.modules) || parsed.modules.length === 0) {
+        throw new Error('state.json 中的 modules 必须为非空数组');
+      }
+      for (const mod of parsed.modules) {
+        if (typeof mod !== 'string' || !VALID_MODULES.has(mod)) {
+          throw new Error(`state.json 包含不支持的模块: ${mod}`);
+        }
+      }
+      configuredModules = [...new Set(parsed.modules)];
     }
-    return `规则 + ${REQUIRED_SKILLS.length} 个技能就绪`;
+    return `有效 (模块: ${configuredModules.join(', ')} | 适配端: ${configuredAdapters.join(', ')})`;
   });
 }
 
-if (configuredAdapters.includes('codex')) {
-  check('Codex 适配 (.codex/config.toml 与 8 个技能)', () => {
-    assertNonEmptyFile(path.join('.codex', 'config.toml'));
-    for (const skill of REQUIRED_SKILLS) {
-      assertValidSkill(path.join('.codex', 'skills', skill, 'SKILL.md'), skill);
+const hasDev = configuredModules.includes('dev');
+const hasQa = configuredModules.includes('qa');
+
+if (hasDev) {
+  check('AGENTS.md 开发守则注入', () => {
+    const content = assertNonEmptyFile('AGENTS.md');
+    if (
+      !content.includes('<!-- dev-coach:start -->') ||
+      !content.includes('<!-- dev-coach:end -->')
+    ) {
+      throw new Error('AGENTS.md 缺少 dev-coach 标记区块');
     }
-    return `config.toml + ${REQUIRED_SKILLS.length} 个技能就绪`;
+    return '已注入并保留 dev-coach 标记区块';
+  });
+
+  if (configuredAdapters.includes('cursor')) {
+    check('Cursor 开发适配 (.cursor/rules 与 8 个技能)', () => {
+      assertNonEmptyFile(path.join('.cursor', 'rules', 'dev-coach.mdc'));
+      for (const skill of DEV_REQUIRED_SKILLS) {
+        assertValidSkill(path.join('.cursor', 'skills', skill, 'SKILL.md'), skill);
+      }
+      return `dev-coach 规则 + ${DEV_REQUIRED_SKILLS.length} 个技能就绪`;
+    });
+  }
+
+  if (configuredAdapters.includes('codex')) {
+    check('Codex 开发适配 (.codex/config.toml 与 8 个技能)', () => {
+      assertNonEmptyFile(path.join('.codex', 'config.toml'));
+      for (const skill of DEV_REQUIRED_SKILLS) {
+        assertValidSkill(path.join('.codex', 'skills', skill, 'SKILL.md'), skill);
+      }
+      return `config.toml + ${DEV_REQUIRED_SKILLS.length} 个技能就绪`;
+    });
+  }
+
+  check('specs/ 文档驱动目录骨架', () => {
+    assertExists('specs/project.md');
+    assertExists('specs/current');
+    assertExists('specs/active');
+    assertExists('specs/archive');
+    return 'project.md / current / active / archive 完备';
+  });
+
+  check('开发工具脚本 (.dev-coach/scripts/)', () => {
+    for (const name of ['checkpoint.mjs', 'spec-check.mjs', 'doctor.mjs', 'board.mjs']) {
+      assertExists(path.join('.dev-coach', 'scripts', name));
+    }
+    return '4 个零依赖开发工具全部就绪';
   });
 }
 
-check('specs/ 文档驱动目录骨架', () => {
-  assertExists('specs/project.md');
-  assertExists('specs/current');
-  assertExists('specs/active');
-  assertExists('specs/archive');
-  return 'project.md / current / active / archive 完备';
-});
+if (hasQa) {
+  check('AGENTS.md 交付测试守则注入', () => {
+    const content = assertNonEmptyFile('AGENTS.md');
+    if (
+      !content.includes('<!-- qa-coach:start -->') ||
+      !content.includes('<!-- qa-coach:end -->')
+    ) {
+      throw new Error('AGENTS.md 缺少 qa-coach 标记区块');
+    }
+    return '已注入并保留 qa-coach 标记区块';
+  });
 
-check('本地工具脚本 (.dev-coach/scripts/)', () => {
-  for (const name of ['checkpoint.mjs', 'spec-check.mjs', 'doctor.mjs', 'board.mjs']) {
-    assertExists(path.join('.dev-coach', 'scripts', name));
+  if (configuredAdapters.includes('cursor')) {
+    check('Cursor 交付测试适配 (.cursor/commands 与规则/技能)', () => {
+      assertNonEmptyFile(path.join('.cursor', 'rules', 'qa-coach.mdc'));
+      assertNonEmptyFile(path.join('.cursor', 'commands', 'ceshijiaofu.md'));
+      for (const skill of QA_REQUIRED_SKILLS) {
+        assertValidSkill(path.join('.cursor', 'skills', skill, 'SKILL.md'), skill);
+      }
+      return `qa-coach 规则 + /ceshijiaofu 命令 + ${QA_REQUIRED_SKILLS.length} 个技能就绪`;
+    });
   }
-  return '4 个零依赖工具全部就绪';
-});
+
+  if (configuredAdapters.includes('codex')) {
+    check('Codex 交付测试适配 (.codex/config.toml 与技能)', () => {
+      assertNonEmptyFile(path.join('.codex', 'config.toml'));
+      for (const skill of QA_REQUIRED_SKILLS) {
+        assertValidSkill(path.join('.codex', 'skills', skill, 'SKILL.md'), skill);
+      }
+      return `config.toml + ${QA_REQUIRED_SKILLS.length} 个交付测试技能就绪`;
+    });
+  }
+
+  check('qa/reports/ 交付测试报告目录', () => {
+    assertExists(path.join('qa', 'reports'));
+    return 'qa/reports 目录就绪';
+  });
+
+  check('交付测试工具脚本 (.dev-coach/scripts/)', () => {
+    for (const name of ['qa-check.mjs', 'doctor.mjs']) {
+      assertExists(path.join('.dev-coach', 'scripts', name));
+    }
+    return 'qa-check.mjs 与 doctor.mjs 就绪';
+  });
+}
 
 let failed = 0;
-console.log('=== Dev Coach 环境与适配体检 ===');
+console.log('=== Dev/QA Coach 环境与适配体检 ===');
 for (const item of results) {
   const icon = item.ok ? '✅' : '❌';
   if (!item.ok) failed += 1;
@@ -188,4 +254,4 @@ if (failed > 0) {
   process.exit(1);
 }
 
-console.log('\n🎉 所有检查全部通过！Dev Coach 已在本项目空间准备就绪。');
+console.log(`\n🎉 所有检查全部通过！已启用模块 [${configuredModules.join(', ')}] 在本项目空间准备就绪。`);

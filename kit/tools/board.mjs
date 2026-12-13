@@ -112,7 +112,26 @@ function getStatusSnapshot() {
     const rawCp = safeRead(path.join(DEV_COACH_DIR, 'checkpoints.json'));
     if (rawCp) {
       const parsed = JSON.parse(rawCp);
-      if (Array.isArray(parsed)) checkpoints = parsed.slice().reverse();
+      if (Array.isArray(parsed)) {
+        let filtered = parsed;
+        try {
+          const tagsOut = execFileSync('git', ['tag', '-l', 'devcoach-cp-*'], {
+            cwd: PROJECT_ROOT,
+            encoding: 'utf8',
+            stdio: ['ignore', 'pipe', 'pipe'],
+          });
+          const tagSet = new Set(
+            tagsOut
+              .split(/\r?\n/)
+              .map((line) => line.trim())
+              .filter(Boolean)
+          );
+          filtered = parsed.filter((item) => Boolean(item && item.tag) && tagSet.has(item.tag));
+        } catch {
+          // Non-git workspace or git unavailable: keep parsed entries as fallback
+        }
+        checkpoints = filtered.slice().reverse();
+      }
     }
   } catch {
     checkpoints = [];
@@ -140,36 +159,66 @@ function getStatusSnapshot() {
   };
 }
 
+function httpError(statusCode, message) {
+  const err = new Error(message);
+  err.statusCode = statusCode;
+  return err;
+}
+
+function extractCommandError(err) {
+  const stderrText = err && err.stderr ? String(err.stderr).trim().replace(/^❌\s*/, '') : '';
+  const stdoutText = err && err.stdout ? String(err.stdout).trim().replace(/^❌\s*/, '') : '';
+  return stderrText || stdoutText || (err && err.message) || '操作失败';
+}
+
 function readJsonBody(req) {
   return new Promise((resolve, reject) => {
     let bytes = 0;
+    let settled = false;
     const chunks = [];
     req.on('data', (chunk) => {
+      if (settled) return;
       bytes += chunk.length;
       if (bytes > 16 * 1024) {
-        reject(new Error('请求体过大'));
-        req.destroy();
+        settled = true;
+        req.resume();
+        reject(httpError(413, '请求体过大'));
         return;
       }
       chunks.push(chunk);
     });
     req.on('end', () => {
+      if (settled) return;
+      settled = true;
       try {
         const text = Buffer.concat(chunks).toString('utf8').trim();
-        resolve(text ? JSON.parse(text) : {});
+        const parsed = text ? JSON.parse(text) : {};
+        if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+          reject(httpError(400, '请求体必须是 JSON 对象'));
+          return;
+        }
+        resolve(parsed);
       } catch {
-        reject(new Error('JSON 格式无效'));
+        reject(httpError(400, 'JSON 格式无效'));
       }
     });
-    req.on('error', reject);
+    req.on('error', (err) => {
+      if (settled) return;
+      settled = true;
+      reject(err);
+    });
   });
 }
 
 function sendJson(res, statusCode, payload) {
-  res.writeHead(statusCode, {
+  const headers = {
     'Content-Type': 'application/json; charset=utf-8',
     'Cache-Control': 'no-store',
-  });
+  };
+  if (statusCode === 413) {
+    headers.Connection = 'close';
+  }
+  res.writeHead(statusCode, headers);
   res.end(JSON.stringify(payload));
 }
 
@@ -491,65 +540,84 @@ const DASHBOARD_HTML = `<!doctype html>
 </html>`;
 
 const server = http.createServer(async (req, res) => {
-  const urlPath = (req.url || '/').split('?')[0];
+  try {
+    const urlPath = (req.url || '/').split('?')[0];
 
-  if (req.method === 'GET' && urlPath === '/') {
-    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
-    res.end(DASHBOARD_HTML);
-    return;
-  }
-
-  if (req.method === 'GET' && urlPath === '/api/status') {
-    sendJson(res, 200, getStatusSnapshot());
-    return;
-  }
-
-  if (req.method === 'POST' && urlPath === '/api/checkpoint/save') {
-    try {
-      const body = await readJsonBody(req);
-      const label = typeof body.label === 'string' ? body.label.trim().slice(0, 120) : '';
-      if (!label) {
-        sendJson(res, 400, { error: '请填写存档说明' });
-        return;
-      }
-      execFileSync(process.execPath, [CHECKPOINT_SCRIPT, 'save', label], {
-        cwd: PROJECT_ROOT,
-        encoding: 'utf8',
-        stdio: ['ignore', 'pipe', 'pipe'],
-      });
-      sendJson(res, 200, { ok: true, status: getStatusSnapshot() });
-    } catch (err) {
-      sendJson(res, 500, { error: err.message });
+    if (req.method === 'GET' && urlPath === '/') {
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      res.end(DASHBOARD_HTML);
+      return;
     }
-    return;
-  }
 
-  if (req.method === 'POST' && urlPath === '/api/checkpoint/restore') {
-    try {
-      const body = await readJsonBody(req);
-      const id = typeof body.id === 'string' ? body.id.trim() : '';
-      if (!/^devcoach-cp-\d+$/.test(id)) {
-        sendJson(res, 400, { error: '非法的检查点编号' });
-        return;
-      }
-      execFileSync(process.execPath, [CHECKPOINT_SCRIPT, 'restore', id], {
-        cwd: PROJECT_ROOT,
-        encoding: 'utf8',
-        stdio: ['ignore', 'pipe', 'pipe'],
-      });
-      sendJson(res, 200, { ok: true, status: getStatusSnapshot() });
-    } catch (err) {
-      sendJson(res, 500, { error: err.message });
+    if (req.method === 'GET' && urlPath === '/api/status') {
+      sendJson(res, 200, getStatusSnapshot());
+      return;
     }
-    return;
-  }
 
-  sendJson(res, 404, { error: 'Not found' });
+    if (req.method === 'POST' && urlPath === '/api/checkpoint/save') {
+      try {
+        const body = await readJsonBody(req);
+        const label = typeof body.label === 'string' ? body.label.trim().slice(0, 120) : '';
+        if (!label) {
+          sendJson(res, 400, { error: '请填写存档说明' });
+          return;
+        }
+        execFileSync(process.execPath, [CHECKPOINT_SCRIPT, 'save', label], {
+          cwd: PROJECT_ROOT,
+          encoding: 'utf8',
+          stdio: ['ignore', 'pipe', 'pipe'],
+        });
+        sendJson(res, 200, { ok: true, status: getStatusSnapshot() });
+      } catch (err) {
+        if (err && err.statusCode) {
+          sendJson(res, err.statusCode, { error: err.message });
+          return;
+        }
+        sendJson(res, 500, { error: extractCommandError(err) });
+      }
+      return;
+    }
+
+    if (req.method === 'POST' && urlPath === '/api/checkpoint/restore') {
+      try {
+        const body = await readJsonBody(req);
+        const id = typeof body.id === 'string' ? body.id.trim() : '';
+        if (!/^devcoach-cp-\d+$/.test(id)) {
+          sendJson(res, 400, { error: '非法的检查点编号' });
+          return;
+        }
+        execFileSync(process.execPath, [CHECKPOINT_SCRIPT, 'restore', id], {
+          cwd: PROJECT_ROOT,
+          encoding: 'utf8',
+          stdio: ['ignore', 'pipe', 'pipe'],
+        });
+        sendJson(res, 200, { ok: true, status: getStatusSnapshot() });
+      } catch (err) {
+        if (err && err.statusCode) {
+          sendJson(res, err.statusCode, { error: err.message });
+          return;
+        }
+        const detail = extractCommandError(err);
+        if (detail.includes('找不到检查点') || detail.includes('还没有任何历史提交')) {
+          sendJson(res, 404, { error: detail });
+          return;
+        }
+        sendJson(res, 500, { error: detail });
+      }
+      return;
+    }
+
+    sendJson(res, 404, { error: 'Not found' });
+  } catch (err) {
+    if (!res.headersSent) {
+      sendJson(res, 500, { error: (err && err.message) || 'Internal server error' });
+    }
+  }
 });
 
 function startListening(port, attemptsLeft) {
   server.once('error', (err) => {
-    if (err.code === 'EADDRINUSE' && attemptsLeft > 0) {
+    if (err.code === 'EADDRINUSE' && attemptsLeft > 0 && port < 65535) {
       startListening(port + 1, attemptsLeft - 1);
       return;
     }
@@ -557,14 +625,17 @@ function startListening(port, attemptsLeft) {
     process.exit(1);
   });
 
-  server.listen(port, '127.0.0.1', () => {
-    console.log(`🧭 Dev Coach 可视化面板已启动：http://127.0.0.1:${port}`);
-    console.log('按 Ctrl+C 可关闭面板。');
-  });
+  server.listen(port, '127.0.0.1');
 }
 
 try {
   const { port } = parseArgs(process.argv.slice(2));
+  server.once('listening', () => {
+    const addr = server.address();
+    const boundPort = addr && typeof addr === 'object' ? addr.port : port;
+    console.log(`🧭 Dev Coach 可视化面板已启动：http://127.0.0.1:${boundPort}`);
+    console.log('按 Ctrl+C 可关闭面板。');
+  });
   startListening(port, 20);
 } catch (err) {
   console.error(`❌ ${err.message}`);

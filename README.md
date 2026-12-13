@@ -25,39 +25,63 @@
 
 ---
 
-## 三、自动部署后会在项目里生成什么？
+## 三、交付整体测试（`/ceshijiaofu`）
 
-| 目录 / 文件 | 用途说明 |
-| :--- | :--- |
-| `AGENTS.md` | 注入跨工具通用的新手科学开发守则（保留你原有的全部内容） |
-| `.cursor/rules/dev-coach.mdc` & `.cursor/skills/` | Cursor 原生常驻规则与 8 套按需加载技能 |
-| `.codex/skills/` & `.codex/config.toml` | Codex 原生技能与推荐安全配置 |
-| `specs/` | 轻量文档驱动中心（`project.md`、`current/`、`active/`、`archive/`） |
-| `.dev-coach/scripts/` | 零依赖本地工具箱（体检、规格门禁、时光机检查点、浏览器可视化面板） |
+开发完成准备整体上线交付时，只需在 **Cursor** 或 **Codex** 中直接输入：
+
+```text
+/ceshijiaofu
+```
+（Codex 也支持使用 `$ceshijiaofu` 触发）
+
+测试助手会自动切换为**独立交付测试裁判**模式，严格遵守“**只测不改业务代码**”红线：
+1. **自动适配测试基准**：有 `specs/project.md` 与 `specs/current/` 时直接对齐权威文档；无 `specs/` 的外部项目会自动只读扫描源码推导核心功能清单。
+2. **全量体检 + 跨模块边界排查**：真实运行构建、Lint、全部测试，并排查主链路串联、空值边界、持久化刷新、跨模块回归与错误兜底。
+3. **落盘标准化报告 + 门禁校验**：在 `qa/reports/YYYY-MM-DD-release-test.md` 生成报告，运行 `node .dev-coach/scripts/qa-check.mjs` 校验完整性，最后用大白话给出 `建议交付` / `带条件交付` / `暂不建议交付` 结论与人工终检清单；若有 `P0`/`P1` 缺陷会先列出清单等你确认，再转交修复。
+
+> **独立部署模式**：若以后想把交付测试助手单独装到**未用过开发助手的已有项目**中，只需在部署命令中加上 `--modules qa`（同样支持 `--modules dev` 仅装开发助手，默认 `--modules dev,qa` 全装）。
 
 ---
 
-## 四、常用本地工具命令（全部零外部依赖）
+## 四、自动部署后会在项目里生成什么？
+
+| 目录 / 文件 | 用途说明 |
+| :--- | :--- |
+| `AGENTS.md` | 注入跨工具通用的开发守则（`dev-coach`）与交付测试守则（`qa-coach`），保留原有内容 |
+| `.cursor/rules/dev-coach.mdc`、`qa-coach.mdc` & `.cursor/skills/` | Cursor 原生规则与开发/测试技能 |
+| `.cursor/commands/ceshijiaofu.md` | Cursor 原生 `/ceshijiaofu` 交付整体测试命令 |
+| `.codex/skills/` & `.codex/config.toml` | Codex 原生技能与推荐安全配置 |
+| `specs/` | 轻量文档驱动中心（`project.md`、`current/`、`active/`、`archive/`） |
+| `qa/reports/` | 交付整体测试报告存档目录（`YYYY-MM-DD-release-test.md`） |
+| `.dev-coach/scripts/` | 零依赖本地工具箱（体检、规格门禁、交付测试门禁、时光机检查点、可视化面板） |
+
+---
+
+## 五、常用本地工具命令（全部零外部依赖）
 
 ```bash
-# 1. 一键环境与配置体检
+# 1. 一键环境与配置体检（自动适配已启用的 dev / qa 模块）
 node .dev-coach/scripts/doctor.mjs
 
 # 2. 检查当前功能文档是否完整及是否已通过确认门禁
 node .dev-coach/scripts/spec-check.mjs
 
-# 3. 人类可读“时光机”检查点（保存 / 查看 / 无损回退）
+# 3. 检查交付测试报告完整性与 P0/P1 阻断门禁
+node .dev-coach/scripts/qa-check.mjs
+node .dev-coach/scripts/qa-check.mjs --require-pass
+
+# 4. 人类可读“时光机”检查点（保存 / 查看 / 无损回退）
 node .dev-coach/scripts/checkpoint.mjs save "完成首页布局"
 node .dev-coach/scripts/checkpoint.mjs list
 node .dev-coach/scripts/checkpoint.mjs restore devcoach-cp-001
 
-# 4. 启动本地浏览器可视化进度与时光机面板（127.0.0.1）
+# 5. 启动本地浏览器可视化进度与时光机面板（127.0.0.1）
 node .dev-coach/scripts/board.mjs
 ```
 
 ---
 
-## 五、套件源仓库本地自检与端到端验证
+## 六、套件源仓库本地自检与端到端验证
 
 如果你正在维护或验证本套件仓库自身，可直接运行以下命令（零外部依赖）：
 
