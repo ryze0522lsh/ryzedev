@@ -16,9 +16,72 @@ const DEV_REQUIRED_SKILLS = [
   '05-understand-first',
   '06-bug-fix',
   '07-time-machine',
+  '08-subagent-dispatch',
+];
+
+const SUBAGENT_ROLES = [
+  { name: 'coach-explorer', readonly: true },
+  { name: 'coach-worker', readonly: false },
+  { name: 'coach-verifier', readonly: true },
 ];
 
 const QA_REQUIRED_SKILLS = ['ceshijiaofu'];
+const CONT_REQUIRED_SKILLS = ['jiexufenxi', 'jiexukaifa'];
+const CONT_REQUIRED_COMMANDS = ['jiexufenxi.md', 'jiexukaifa.md'];
+const UPDATE_REQUIRED_SKILLS = ['gengxin'];
+const UPDATE_REQUIRED_COMMANDS = ['gengxin.md'];
+
+function tryGit(args) {
+  try {
+    return {
+      ok: true,
+      out: execFileSync('git', ['-c', 'core.quotepath=false', ...args], {
+        cwd: PROJECT_ROOT,
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'pipe'],
+      }).trimEnd(),
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      out: err.stderr ? String(err.stderr).trim() : '',
+    };
+  }
+}
+
+function readJsonSafe(relPath) {
+  const full = path.join(PROJECT_ROOT, relPath);
+  if (!fs.existsSync(full)) return null;
+  try {
+    const parsed = JSON.parse(fs.readFileSync(full, 'utf8'));
+    return parsed && typeof parsed === 'object' ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function detectStealthMode(stateObj) {
+  const contState = readJsonSafe(path.join('.dev-coach', 'continue-state.json'));
+  if (contState && typeof contState.mode === 'string') {
+    return contState.mode === 'stealth';
+  }
+  if (stateObj && (stateObj.mode === 'stealth' || stateObj.hostingMode === 'stealth')) {
+    return true;
+  }
+  const stealthRulesPath = path.join(PROJECT_ROOT, '.dev-coach', 'AGENTS.dev-coach.md');
+  const rootAgentsPath = path.join(PROJECT_ROOT, 'AGENTS.md');
+  if (fs.existsSync(stealthRulesPath)) {
+    if (!fs.existsSync(rootAgentsPath)) {
+      return true;
+    }
+    const rootContent = fs.readFileSync(rootAgentsPath, 'utf8');
+    const isTracked = tryGit(['ls-files', '--error-unmatch', '--', 'AGENTS.md']).ok;
+    if (isTracked && !rootContent.includes('<!-- dev-coach:start -->')) {
+      return true;
+    }
+  }
+  return false;
+}
 
 function printHelp() {
   console.log('用法: node .dev-coach/scripts/doctor.mjs [--help]');
@@ -87,6 +150,38 @@ function assertValidSkill(relPath, expectedName) {
   }
 }
 
+function assertValidCursorSubagent(relPath, role) {
+  const content = assertNonEmptyFile(relPath);
+  const fmMatch = /^---\r?\n([\s\S]*?)\r?\n---\r?\n([\s\S]*)$/.exec(content);
+  if (!fmMatch) {
+    throw new Error(`${relPath} 缺少有效的 YAML frontmatter`);
+  }
+  const frontmatter = fmMatch[1];
+  const body = fmMatch[2];
+  const nameMatch = /^name:\s*(.+)$/m.exec(frontmatter);
+  const descMatch = /^description:\s*(.+)$/m.exec(frontmatter);
+  const readonlyMatch = /^readonly:\s*(true|false)\s*$/m.exec(frontmatter);
+  if (!nameMatch || nameMatch[1].trim() !== role.name) {
+    throw new Error(`${relPath} frontmatter 缺少匹配的 name (${role.name})`);
+  }
+  if (!descMatch || !descMatch[1].trim()) {
+    throw new Error(`${relPath} frontmatter 缺少 description 字段`);
+  }
+  if (!readonlyMatch || readonlyMatch[1] !== String(role.readonly)) {
+    throw new Error(`${relPath} readonly 必须为 ${role.readonly}`);
+  }
+  if (!body.trim()) {
+    throw new Error(`${relPath} 正文内容为空`);
+  }
+}
+
+function assertValidCodexSubagent(relPath) {
+  const content = assertNonEmptyFile(relPath);
+  if (!content.includes('developer_instructions')) {
+    throw new Error(`${relPath} 缺少 developer_instructions`);
+  }
+}
+
 check('Node.js 版本 (>= 18)', () => {
   const major = Number.parseInt(process.versions.node.split('.')[0], 10);
   if (major < 18) {
@@ -105,6 +200,7 @@ check('Git 可用性', () => {
 
 let configuredAdapters = ['cursor', 'codex'];
 let configuredModules = ['dev', 'qa'];
+let stateObj = null;
 const stateRelPath = path.join('.dev-coach', 'state.json');
 const stateFullPath = path.join(PROJECT_ROOT, stateRelPath);
 if (fs.existsSync(stateFullPath)) {
@@ -118,6 +214,7 @@ if (fs.existsSync(stateFullPath)) {
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
       throw new Error('state.json 必须为 JSON 对象');
     }
+    stateObj = parsed;
     if (parsed.adapters !== undefined) {
       if (!Array.isArray(parsed.adapters) || parsed.adapters.length === 0) {
         throw new Error('state.json 中的 adapters 必须为非空数组');
@@ -148,40 +245,132 @@ if (fs.existsSync(stateFullPath)) {
   });
 }
 
+const isStealth = detectStealthMode(stateObj);
+const rulesTargetRel = isStealth ? path.join('.dev-coach', 'AGENTS.dev-coach.md') : 'AGENTS.md';
+const manifestObj = readJsonSafe(path.join('.dev-coach', 'manifest.json'));
+const manifestFiles =
+  manifestObj && manifestObj.files && typeof manifestObj.files === 'object' ? manifestObj.files : {};
+
 const hasDev = configuredModules.includes('dev');
 const hasQa = configuredModules.includes('qa');
 
 if (hasDev) {
-  check('AGENTS.md 开发守则注入', () => {
-    const content = assertNonEmptyFile('AGENTS.md');
+  check(isStealth ? '隐身托管守则 (.dev-coach/AGENTS.dev-coach.md)' : 'AGENTS.md 开发守则注入', () => {
+    const content = assertNonEmptyFile(rulesTargetRel);
     if (
       !content.includes('<!-- dev-coach:start -->') ||
       !content.includes('<!-- dev-coach:end -->')
     ) {
-      throw new Error('AGENTS.md 缺少 dev-coach 标记区块');
+      throw new Error(`${rulesTargetRel} 缺少 dev-coach 标记区块`);
     }
-    return '已注入并保留 dev-coach 标记区块';
+    return isStealth
+      ? '已使用隐身托管守则副本，原项目 AGENTS.md 保持未污染'
+      : '已注入并保留 dev-coach 标记区块';
   });
 
+  if (isStealth) {
+    check('隐身托管 Git 排除区块 (.git/info/exclude)', () => {
+      const inside = tryGit(['rev-parse', '--is-inside-work-tree']);
+      if (!inside.ok || inside.out !== 'true') {
+        return '当前目录尚未处于 Git 工作区，已跳过排除区块校验';
+      }
+      const excludeRes = tryGit(['rev-parse', '--git-path', 'info/exclude']);
+      if (!excludeRes.ok || !excludeRes.out) {
+        throw new Error('无法定位 .git/info/exclude');
+      }
+      const excludePath = path.isAbsolute(excludeRes.out)
+        ? excludeRes.out
+        : path.join(PROJECT_ROOT, excludeRes.out);
+      const excludeContent = fs.existsSync(excludePath) ? fs.readFileSync(excludePath, 'utf8') : '';
+      if (
+        !excludeContent.includes('# dev-coach-stealth:start') ||
+        !excludeContent.includes('# dev-coach-stealth:end')
+      ) {
+        throw new Error('.git/info/exclude 缺少 # dev-coach-stealth 排除区块');
+      }
+      return '已在 .git/info/exclude 生效（不修改原仓库 .gitignore）';
+    });
+  }
+
   if (configuredAdapters.includes('cursor')) {
-    check('Cursor 开发适配 (.cursor/rules 与 8 个技能)', () => {
+    check(`Cursor 开发适配 (.cursor/rules、${DEV_REQUIRED_SKILLS.length} 个技能与 ${SUBAGENT_ROLES.length} 个子分身)`, () => {
       assertNonEmptyFile(path.join('.cursor', 'rules', 'dev-coach.mdc'));
       for (const skill of DEV_REQUIRED_SKILLS) {
         assertValidSkill(path.join('.cursor', 'skills', skill, 'SKILL.md'), skill);
       }
-      return `dev-coach 规则 + ${DEV_REQUIRED_SKILLS.length} 个技能就绪`;
+      for (const role of SUBAGENT_ROLES) {
+        assertValidCursorSubagent(path.join('.cursor', 'agents', `${role.name}.md`), role);
+      }
+      return `dev-coach 规则 + ${DEV_REQUIRED_SKILLS.length} 个技能 + ${SUBAGENT_ROLES.length} 个子分身就绪`;
     });
   }
 
   if (configuredAdapters.includes('codex')) {
-    check('Codex 开发适配 (.codex/config.toml 与 8 个技能)', () => {
+    check(`Codex 开发适配 (.codex/config.toml、${DEV_REQUIRED_SKILLS.length} 个技能与 ${SUBAGENT_ROLES.length} 个子分身)`, () => {
       assertNonEmptyFile(path.join('.codex', 'config.toml'));
       for (const skill of DEV_REQUIRED_SKILLS) {
         assertValidSkill(path.join('.codex', 'skills', skill, 'SKILL.md'), skill);
       }
-      return `config.toml + ${DEV_REQUIRED_SKILLS.length} 个技能就绪`;
+      for (const role of SUBAGENT_ROLES) {
+        assertValidCodexSubagent(path.join('.codex', 'agents', `${role.name}.toml`));
+      }
+      return `config.toml + ${DEV_REQUIRED_SKILLS.length} 个技能 + ${SUBAGENT_ROLES.length} 个子分身就绪`;
     });
   }
+
+  check('接续命令与技能 (jiexufenxi / jiexukaifa)', () => {
+    const candidatePaths = [
+      ...CONT_REQUIRED_COMMANDS.map((c) => `.cursor/commands/${c}`),
+      ...CONT_REQUIRED_SKILLS.map((s) => `.cursor/skills/${s}/SKILL.md`),
+      ...CONT_REQUIRED_SKILLS.map((s) => `.codex/skills/${s}/SKILL.md`),
+    ];
+    const hasInManifest = candidatePaths.some((p) => Object.prototype.hasOwnProperty.call(manifestFiles, p));
+    const hasOnDisk = candidatePaths.some((p) => fs.existsSync(path.join(PROJECT_ROOT, p)));
+    if (!hasInManifest && !hasOnDisk) {
+      return '尚未安装（兼容旧版或待配套模板补充）';
+    }
+    if (configuredAdapters.includes('cursor')) {
+      for (const cmdFile of CONT_REQUIRED_COMMANDS) {
+        assertNonEmptyFile(path.join('.cursor', 'commands', cmdFile));
+      }
+      for (const skill of CONT_REQUIRED_SKILLS) {
+        assertValidSkill(path.join('.cursor', 'skills', skill, 'SKILL.md'), skill);
+      }
+    }
+    if (configuredAdapters.includes('codex')) {
+      for (const skill of CONT_REQUIRED_SKILLS) {
+        assertValidSkill(path.join('.codex', 'skills', skill, 'SKILL.md'), skill);
+      }
+    }
+    return '两阶段接续命令与技能完整就绪';
+  });
+
+  check('更新命令与技能 (gengxin)', () => {
+    const candidatePaths = [
+      ...UPDATE_REQUIRED_COMMANDS.map((c) => `.cursor/commands/${c}`),
+      ...UPDATE_REQUIRED_SKILLS.map((s) => `.cursor/skills/${s}/SKILL.md`),
+      ...UPDATE_REQUIRED_SKILLS.map((s) => `.codex/skills/${s}/SKILL.md`),
+    ];
+    const hasInManifest = candidatePaths.some((p) => Object.prototype.hasOwnProperty.call(manifestFiles, p));
+    const hasOnDisk = candidatePaths.some((p) => fs.existsSync(path.join(PROJECT_ROOT, p)));
+    if (!hasInManifest && !hasOnDisk) {
+      return '尚未安装（兼容旧版或待配套模板补充）';
+    }
+    if (configuredAdapters.includes('cursor')) {
+      for (const cmdFile of UPDATE_REQUIRED_COMMANDS) {
+        assertNonEmptyFile(path.join('.cursor', 'commands', cmdFile));
+      }
+      for (const skill of UPDATE_REQUIRED_SKILLS) {
+        assertValidSkill(path.join('.cursor', 'skills', skill, 'SKILL.md'), skill);
+      }
+    }
+    if (configuredAdapters.includes('codex')) {
+      for (const skill of UPDATE_REQUIRED_SKILLS) {
+        assertValidSkill(path.join('.codex', 'skills', skill, 'SKILL.md'), skill);
+      }
+    }
+    return '更新命令与技能完整就绪';
+  });
 
   check('specs/ 文档驱动目录骨架', () => {
     assertExists('specs/project.md');
@@ -192,23 +381,26 @@ if (hasDev) {
   });
 
   check('开发工具脚本 (.dev-coach/scripts/)', () => {
-    for (const name of ['checkpoint.mjs', 'spec-check.mjs', 'doctor.mjs', 'board.mjs']) {
+    const devTools = ['checkpoint.mjs', 'spec-check.mjs', 'doctor.mjs', 'board.mjs', 'continue.mjs', 'update.mjs'];
+    for (const name of devTools) {
       assertExists(path.join('.dev-coach', 'scripts', name));
     }
-    return '4 个零依赖开发工具全部就绪';
+    return `${devTools.length} 个零依赖开发工具全部就绪`;
   });
 }
 
 if (hasQa) {
-  check('AGENTS.md 交付测试守则注入', () => {
-    const content = assertNonEmptyFile('AGENTS.md');
+  check(isStealth ? '隐身托管交付测试守则 (.dev-coach/AGENTS.dev-coach.md)' : 'AGENTS.md 交付测试守则注入', () => {
+    const content = assertNonEmptyFile(rulesTargetRel);
     if (
       !content.includes('<!-- qa-coach:start -->') ||
       !content.includes('<!-- qa-coach:end -->')
     ) {
-      throw new Error('AGENTS.md 缺少 qa-coach 标记区块');
+      throw new Error(`${rulesTargetRel} 缺少 qa-coach 标记区块`);
     }
-    return '已注入并保留 qa-coach 标记区块';
+    return isStealth
+      ? '已包含 qa-coach 标记区块（隐身托管副本）'
+      : '已注入并保留 qa-coach 标记区块';
   });
 
   if (configuredAdapters.includes('cursor')) {

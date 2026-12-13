@@ -17,6 +17,8 @@ node .dev-coach/scripts/spec-check.mjs <slug> --require-approved
 
 读取 `specs/active/<slug>/plan.md`，找到第 1 个 `- [ ]` 切片，严格执行以下 5 步：
 
+> **并行加速（可选）**：如果 `plan.md` 中有 ≥2 个彼此独立、且目标文件清单**完全不重叠**的 `- [ ]` 切片，可按 `08-subagent-dispatch` 技能同时派发最多 3 个 `coach-worker` 分头完成各自切片；等全部返回后，由主助手（或派 `coach-verifier` 只读复核）统一跑通集成验证，再由主助手勾选 `plan.md` 并保存检查点。若宿主环境不支持子分身或文件有交叉，则静默按顺序逐切片执行。
+
 ### Step 1：爆炸半径核对
 - 只改动 `plan.md` 中“影响范围”列出的文件。
 - 如果在实现中突然发现必须改动范围外的核心文件，**停下来用大白话向用户解释为什么需要改、有什么影响**，得到同意并更新 `plan.md` 后再继续。

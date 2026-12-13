@@ -1,0 +1,86 @@
+---
+name: jiexukaifa
+description: 接续开发第 2 阶段接管转化技能。当用户输入 /jiexukaifa、$jiexukaifa，或在 /jiexufenxi 确定接续方向后要求拉取/接管仓库、生成可用规格与《接盘交底报告》、切换隐身/纳管模式、执行零污染检查或脱壳清理时触发。
+---
+
+# jiexukaifa：接续开发第 2 阶段（接管转化与开始开发）
+
+> 定位：在用户通过 `/jiexufenxi`（`$jiexufenxi`）确定接续方向后，安全完成代码拉取/本地接管、原始底片快照、独立工作分支、本机隐身托管、安全基线试跑、开发助手可用 `specs/` 转化与白话《接盘交底报告》输出，并守住“先确认规格、再动手改码”与“交差零污染”底线。
+
+## 5 条不可违背的红线
+
+1. **必须从套件源目录执行 `takeover`**：`continue.mjs takeover` 需要读取套件仓库内的 `scripts/bootstrap.mjs`，因此执行 `takeover` 时必须调用本地 `dev-coach-kit` 源仓库（或外部临时克隆目录）下的 `kit/tools/continue.mjs`；**严禁**把 `.dev-coach-tmp` 放进无 Git 的目标目录内，以免初始化底片快照时扫入临时文件。完成后立即删除临时套件目录。
+2. **默认本机隐身托管（`--mode stealth`）**：未明确要求纳管前，始终以 `stealth` 模式接管——通过 `.git/info/exclude` 隐藏助手产物，绝不修改原项目 `.gitignore`，绝不修改已跟踪的 `AGENTS.md`（守则写入 `.dev-coach/AGENTS.dev-coach.md`），保持 `git status` 干净。
+3. **原始底片快照 + 独立工作分支**：自动打好 `devcoach-orig-snapshot` 标签并切换到 `devcoach/continue-*` 独立分支；绝不直接在原默认主干写业务代码，也不粗暴覆盖用户未提交的脏文件。
+4. **先汇报《接盘交底报告》并确认 `specs/`，再改业务代码**：接管后必须先向用户展示白话《接盘交底报告》（区分原项目已有问题与后续接续改动）和 `specs/active/<slug>/brief.md` 确认卡；在 `brief.md` 标记为 `状态: 已确认` 前，严禁编写业务实现代码。
+5. **交差零污染可验证**：随时支持通过 `continue.mjs mode`、`clean-check`、`shell-off` 切换托管模式、检查零污染与一键脱壳清理。
+
+---
+
+## 执行流程
+
+### 第 1 步：确定来源与目标路径，执行 `continue.mjs takeover`
+
+1. **确认参数**：
+   - `--source "<仓库地址或本地目录>"`：沿用第 1 阶段 `/jiexufenxi` 分析的地址/目录，或用户本次新指定的 GitHub 地址/本机老项目目录。
+   - `--target "<目标目录>"`：
+     - 若用户指定了本地存放目录，传入 `--target "<目标目录>"`。
+     - 若来源是远程仓库且用户**未指定**存放目录，省略 `--target`（可按需传 `--base-dir "<当前工作区父目录>"`），`continue.mjs` 会自动拉取到 `<baseDir>/<repoName>` 同名文件夹中。
+     - 若来源是本机老项目目录且未指定 `--target`，省略 `--target` 即安全就地接管（兼容无 Git、0 提交空仓库、脏工作区及已跟踪 `AGENTS.md` 目录）。
+   - `--direction "<已讨论方向>"`：填入第 1 阶段对齐的接续方向描述。
+   - `--mode stealth`：默认隐身托管（仅当用户明确要求写入团队仓库时才用 `--mode managed`）。
+2. **运行接管命令**：
+   ```bash
+   node "<dev-coach-kit源目录或外部临时目录>/kit/tools/continue.mjs" takeover --source "<仓库地址或本地目录>" [--target "<目录>"] [--base-dir "<父目录>"] [--direction "<方向>"] --mode stealth --agents cursor,codex --json
+   ```
+   - 如使用了外部临时克隆的套件目录，命令完成后立即清理该临时目录。
+   - 如目标环境确实需要跳过慢速基线试跑，可附加 `--skip-probe` 并向用户如实说明原因。
+
+### 第 2 步：体检与规格校验
+
+进入接管后的目标目录 `targetDir`，依次运行本地零依赖校验（确认部署完整与规格合法）：
+```bash
+node .dev-coach/scripts/doctor.mjs
+node .dev-coach/scripts/spec-check.mjs
+```
+
+### 第 3 步：呈现白话《接盘交底报告》与规格确认门禁
+
+1. 读取 `.dev-coach/reports/takeover-report.md`，结合 `takeover --json` 输出，用大白话向用户完整呈现**《接盘交底报告》**：
+   - **项目用途与目录概览**：这个项目做什么、核心文件在哪里、已接入哪个目录。
+   - **启动 / 构建 / 测试方式**：原版怎么跑起来、怎么验证。
+   - **环境缺口与原版基线试跑状态**：自动探测结果（已通过 / 失败 / 已安全跳过常驻命令及原因），以及缺少的本地工具或依赖。
+   - **原项目已有问题 vs 后续接续改动**：清晰划清责任边界，绝不把原版历史问题混入本次改动。
+   - **底片快照、独立分支与隐身状态**：告知已保存 `devcoach-orig-snapshot` 原始快照、当前所在 `devcoach/continue-*` 工作分支、原默认主干未被触碰，以及当前处于本机隐身托管模式（`git status` 干净、未改动 `.gitignore` 与已跟踪 `AGENTS.md`）。
+2. **呈现 `specs/` 确认卡（强门禁）**：
+   - 展示已生成的 `specs/project.md`、`specs/current/baseline.md` 与 `specs/active/<slug>/{brief.md, plan.md, changes.md}` 摘要。
+   - 用不超过 3 条白话确认点请用户拍板；用户明确确认后，将 `specs/active/<slug>/brief.md` 更新为 `状态: 已确认`，并运行：
+     ```bash
+     node .dev-coach/scripts/spec-check.mjs <slug> --require-approved
+     ```
+   - 校验通过后按 `03-spec-apply` 垂直切片 TDD 推进开发，验收通过后按 `04-spec-archive` 归档，上线前可通过 `/ceshijiaofu`（`$ceshijiaofu`）做整体交付测试。
+
+---
+
+## 托管模式切换、零污染检查与一键脱壳（接管后常用命令）
+
+接管完成后，在目标项目根目录内可随时直接调用 `.dev-coach/scripts/continue.mjs`：
+
+1. **切换托管模式（隐身 ↔ 完整纳管）**：
+   ```bash
+   # 切换为完整纳管模式（将规则写入项目根目录 AGENTS.md 标记区块，解除隐身排除）
+   node .dev-coach/scripts/continue.mjs mode --target . --set managed
+
+   # 切回本机隐身托管模式（恢复原 AGENTS.md，规则退回 .dev-coach/AGENTS.dev-coach.md 并启用 .git/info/exclude）
+   node .dev-coach/scripts/continue.mjs mode --target . --set stealth
+   ```
+2. **交差零污染检查**：
+   ```bash
+   node .dev-coach/scripts/continue.mjs clean-check --target .
+   ```
+   - 若存在任何助手文件残留、`AGENTS.md` 标记或 `.git/info/exclude` 隐身区块，会以非 `0` 退出码列出完整残留清单；零污染时退出码为 `0`。
+3. **一键脱壳清理**：
+   ```bash
+   node .dev-coach/scripts/continue.mjs shell-off --target . [--archive-dir "<外部归档目录>"]
+   ```
+   - 将 `.dev-coach/`、`specs/`、`qa/` 等助手过程资产安全归档到外部目录后清理外壳、恢复原 `AGENTS.md`（或清除新建标记）与 `.git/info/exclude`，并自动执行一次 `clean-check` 确认零污染通过。

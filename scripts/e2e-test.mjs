@@ -5,11 +5,92 @@ import os from 'node:os';
 import path from 'node:path';
 import http from 'node:http';
 import { execFileSync, spawn } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { runContinuationE2E } from './e2e-continue.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const REPO_ROOT = path.resolve(__dirname, '..');
+
+function printUsage() {
+  console.log('用法: node scripts/e2e-test.mjs [--suite=all|existing|continue] [--existing-only] [--help]');
+  console.log('选项:');
+  console.log('  --suite=all       运行全部既有回归 (Steps 0-7) 与接续开发助手 5 层测试 (默认)');
+  console.log('  --existing-only   等价于 --suite=existing，仅运行既有 Dev+QA 回归测试 (Steps 0-7)');
+  console.log('  --suite=existing  仅运行既有 Dev+QA 回归测试 (Steps 0-7)');
+  console.log('  --suite=continue  仅运行接续开发助手 (repo-continuation) 5 层端到端测试');
+  console.log('  --help, -h        显示帮助并退出');
+}
+
+function parseCliArgs(argv) {
+  let suite = 'all';
+  for (const arg of argv) {
+    if (arg === '--help' || arg === '-h') {
+      return { help: true, suite };
+    } else if (arg === '--existing-only' || arg === '--suite=existing') {
+      suite = 'existing';
+    } else if (arg === '--suite=all') {
+      suite = 'all';
+    } else if (arg === '--suite=continue') {
+      suite = 'continue';
+    } else {
+      throw new Error(`未知参数: ${arg}（使用 --help 查看用法）`);
+    }
+  }
+  return { help: false, suite };
+}
+
+function chmodRecursiveWritable(targetPath) {
+  if (!fs.existsSync(targetPath)) return;
+  let stat;
+  try {
+    stat = fs.lstatSync(targetPath);
+  } catch {
+    return;
+  }
+  if (stat.isSymbolicLink()) return;
+  if (stat.isDirectory()) {
+    try {
+      fs.chmodSync(targetPath, 0o777);
+    } catch {
+      // ignore
+    }
+    let entries = [];
+    try {
+      entries = fs.readdirSync(targetPath, { withFileTypes: true });
+    } catch {
+      entries = [];
+    }
+    for (const entry of entries) {
+      chmodRecursiveWritable(path.join(targetPath, entry.name));
+    }
+  } else {
+    try {
+      fs.chmodSync(targetPath, 0o666);
+    } catch {
+      // ignore
+    }
+  }
+}
+
+export function rmDirRobust(targetDir) {
+  if (!targetDir || !fs.existsSync(targetDir)) return;
+  try {
+    fs.rmSync(targetDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  } catch {
+    chmodRecursiveWritable(targetDir);
+    fs.rmSync(targetDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 150 });
+  }
+}
+
+function countSourceSkills(repoRoot) {
+  const countDir = (rel) => {
+    const full = path.join(repoRoot, rel);
+    if (!fs.existsSync(full)) return 0;
+    return fs.readdirSync(full, { withFileTypes: true }).filter((d) => d.isDirectory()).length;
+  };
+  return countDir('kit/skills') + countDir('qa-kit/skills');
+}
 
 function run(cmd, args, cwd, expectFailure = false) {
   try {
@@ -212,6 +293,8 @@ function prepareCloneSource(tmpRoot) {
     'package.json',
     'README.md',
     'BOOTSTRAP.md',
+    '.gitignore',
+    '.gitattributes',
   ];
   const dirty = run('git', ['status', '--porcelain', '--', ...trackedPaths], REPO_ROOT).trim();
   if (!dirty) {
@@ -253,6 +336,8 @@ function verifyCommonFiles(projDir, expectedAdapters) {
     '.dev-coach/scripts/spec-check.mjs',
     '.dev-coach/scripts/checkpoint.mjs',
     '.dev-coach/scripts/board.mjs',
+    '.dev-coach/scripts/continue.mjs',
+    '.dev-coach/scripts/update.mjs',
     '.dev-coach/scripts/qa-check.mjs',
     'specs/project.md',
     'specs/current/README.md',
@@ -268,10 +353,11 @@ function verifyCommonFiles(projDir, expectedAdapters) {
   assert.ok(manifestFiles['AGENTS.md#dev-coach'], 'manifest 缺少 AGENTS.md#dev-coach');
   assert.ok(manifestFiles['AGENTS.md#qa-coach'], 'manifest 缺少 AGENTS.md#qa-coach');
   assert.ok(manifestFiles['.dev-coach/scripts/qa-check.mjs'], 'manifest 缺少 .dev-coach/scripts/qa-check.mjs');
+  assert.ok(manifestFiles['.dev-coach/scripts/update.mjs'], 'manifest 缺少 .dev-coach/scripts/update.mjs');
 
   const hasCursor = expectedAdapters.includes('cursor');
   const hasCodex = expectedAdapters.includes('codex');
-  const expectedSkillCount = 9;
+  const expectedSkillCount = countSourceSkills(REPO_ROOT);
 
   assert.equal(fs.existsSync(path.join(projDir, '.cursor')), hasCursor, '.cursor 存在性不符合预期');
   assert.equal(fs.existsSync(path.join(projDir, '.codex')), hasCodex, '.codex 存在性不符合预期');
@@ -279,7 +365,15 @@ function verifyCommonFiles(projDir, expectedAdapters) {
     assert.ok(fs.existsSync(path.join(projDir, '.cursor/rules/dev-coach.mdc')), '缺少 Cursor dev-coach.mdc');
     assert.ok(fs.existsSync(path.join(projDir, '.cursor/rules/qa-coach.mdc')), '缺少 Cursor qa-coach.mdc');
     assert.ok(fs.existsSync(path.join(projDir, '.cursor/commands/ceshijiaofu.md')), '缺少 Cursor /ceshijiaofu 命令');
+    assert.ok(fs.existsSync(path.join(projDir, '.cursor/commands/gengxin.md')), '缺少 Cursor /gengxin 命令');
+    assert.ok(fs.existsSync(path.join(projDir, '.cursor/skills/08-subagent-dispatch/SKILL.md')), '缺少 Cursor 08-subagent-dispatch 技能');
     assert.ok(fs.existsSync(path.join(projDir, '.cursor/skills/ceshijiaofu/SKILL.md')), '缺少 Cursor ceshijiaofu 技能');
+    assert.ok(fs.existsSync(path.join(projDir, '.cursor/skills/gengxin/SKILL.md')), '缺少 Cursor gengxin 技能');
+    for (const role of ['coach-explorer', 'coach-worker', 'coach-verifier']) {
+      const relAgent = `.cursor/agents/${role}.md`;
+      assert.ok(fs.existsSync(path.join(projDir, relAgent)), `缺少 Cursor 子分身 ${relAgent}`);
+      assert.ok(manifestFiles[relAgent], `manifest 缺少 ${relAgent}`);
+    }
     assert.equal(
       fs.readdirSync(path.join(projDir, '.cursor/skills')).length,
       expectedSkillCount,
@@ -287,30 +381,31 @@ function verifyCommonFiles(projDir, expectedAdapters) {
     );
     assert.ok(manifestFiles['.cursor/rules/qa-coach.mdc'], 'manifest 缺少 .cursor/rules/qa-coach.mdc');
     assert.ok(manifestFiles['.cursor/commands/ceshijiaofu.md'], 'manifest 缺少 .cursor/commands/ceshijiaofu.md');
+    assert.ok(manifestFiles['.cursor/commands/gengxin.md'], 'manifest 缺少 .cursor/commands/gengxin.md');
     assert.ok(manifestFiles['.cursor/skills/ceshijiaofu/SKILL.md'], 'manifest 缺少 .cursor/skills/ceshijiaofu/SKILL.md');
+    assert.ok(manifestFiles['.cursor/skills/gengxin/SKILL.md'], 'manifest 缺少 .cursor/skills/gengxin/SKILL.md');
   }
   if (hasCodex) {
     assert.ok(fs.existsSync(path.join(projDir, '.codex/config.toml')), '缺少 Codex config.toml');
+    assert.ok(fs.existsSync(path.join(projDir, '.codex/skills/08-subagent-dispatch/SKILL.md')), '缺少 Codex 08-subagent-dispatch 技能');
     assert.ok(fs.existsSync(path.join(projDir, '.codex/skills/ceshijiaofu/SKILL.md')), '缺少 Codex ceshijiaofu 技能');
+    assert.ok(fs.existsSync(path.join(projDir, '.codex/skills/gengxin/SKILL.md')), '缺少 Codex gengxin 技能');
+    for (const role of ['coach-explorer', 'coach-worker', 'coach-verifier']) {
+      const relAgent = `.codex/agents/${role}.toml`;
+      assert.ok(fs.existsSync(path.join(projDir, relAgent)), `缺少 Codex 子分身 ${relAgent}`);
+      assert.ok(manifestFiles[relAgent], `manifest 缺少 ${relAgent}`);
+    }
     assert.equal(
       fs.readdirSync(path.join(projDir, '.codex/skills')).length,
       expectedSkillCount,
       `Codex 技能数量应为 ${expectedSkillCount}`
     );
     assert.ok(manifestFiles['.codex/skills/ceshijiaofu/SKILL.md'], 'manifest 缺少 .codex/skills/ceshijiaofu/SKILL.md');
+    assert.ok(manifestFiles['.codex/skills/gengxin/SKILL.md'], 'manifest 缺少 .codex/skills/gengxin/SKILL.md');
   }
 }
 
-async function main() {
-  if (!fs.existsSync(path.join(REPO_ROOT, '.git'))) {
-    throw new Error(`源仓库 ${REPO_ROOT} 尚未初始化 Git (.git 不存在)，无法执行本地 clone E2E 测试`);
-  }
-
-  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'dev-coach-e2e-'));
-  console.log(`🧪 E2E 隔离测试根目录: ${tmpRoot}`);
-
-  try {
-    const cloneSource = prepareCloneSource(tmpRoot);
+async function runExistingSteps(tmpRoot, cloneSource) {
 
     // 0. 自部署保护（含克隆自部署拦截）与非法参数校验
     run(process.execPath, [path.join(REPO_ROOT, 'scripts/bootstrap.mjs'), '--target', REPO_ROOT], REPO_ROOT, true);
@@ -349,6 +444,9 @@ async function main() {
     assert.ok(!fs.existsSync(path.join(newProj, '.dev-coach-tmp')), '.dev-coach-tmp 清理失败');
 
     verifyCommonFiles(newProj, ['cursor', 'codex']);
+    const codexCfg = fs.readFileSync(path.join(newProj, '.codex/config.toml'), 'utf8');
+    assert.ok(codexCfg.includes('multi_agent = true'), '全新部署的 .codex/config.toml 应启用 multi_agent = true');
+    assert.ok(codexCfg.includes('[agents.coach-explorer]'), '全新部署的 .codex/config.toml 应包含 coach-explorer');
     const newState = JSON.parse(fs.readFileSync(path.join(newProj, '.dev-coach/state.json'), 'utf8'));
     assert.equal(newState.projectType, 'new');
     assert.deepEqual(newState.adapters, ['cursor', 'codex']);
@@ -774,13 +872,348 @@ async function main() {
     run(process.execPath, ['.dev-coach/scripts/doctor.mjs'], qaProj, true);
     console.log('✅ 7. 配套 /ceshijiaofu 部署、doctor 负向校验与 qa-check.mjs 全分支门禁验证通过');
 
+    // 8. GitHub / 远端一键更新机制 (/gengxin + update.mjs) 全链路端到端验证
+    const updRoot = path.join(tmpRoot, 'update-e2e');
+    const bareKitDir = path.join(updRoot, 'remote-kit.git');
+    const workKitDir = path.join(updRoot, 'work-kit');
+    fs.mkdirSync(bareKitDir, { recursive: true });
+    run('git', ['init', '--bare'], bareKitDir);
+    run('git', ['symbolic-ref', 'HEAD', 'refs/heads/main'], bareKitDir);
+
+    const bareKitUrl = pathToFileURL(bareKitDir).href;
+    run('git', ['clone', cloneSource, workKitDir], updRoot);
+    run('git', ['checkout', '-B', 'main'], workKitDir);
+    run('git', ['remote', 'set-url', 'origin', bareKitUrl], workKitDir);
+    run('git', ['push', '-u', 'origin', 'main'], workKitDir);
+    const commitV1 = run('git', ['rev-parse', 'HEAD'], workKitDir).trim();
+
+    // 8a. 构造 3 个已部署目标项目：managed 双端 / cursor 单端 / stealth 隐身接管
+    const managedProj = path.join(updRoot, 'proj-managed');
+    fs.mkdirSync(path.join(managedProj, 'src'), { recursive: true });
+    fs.mkdirSync(path.join(managedProj, '.codex'), { recursive: true });
+    fs.writeFileSync(path.join(managedProj, 'src/app.js'), 'export const v = 1;\n', 'utf8');
+    fs.writeFileSync(path.join(managedProj, 'AGENTS.md'), '# User Custom Header\nKeep my custom rules.\n', 'utf8');
+    fs.writeFileSync(path.join(managedProj, '.codex/config.toml'), 'model = "custom-keep"\n', 'utf8');
+
+    run('git', ['clone', '--depth', '1', bareKitUrl, '.dev-coach-tmp'], managedProj);
+    run(process.execPath, ['.dev-coach-tmp/scripts/bootstrap.mjs', '--target', '.'], managedProj);
+    fs.rmSync(path.join(managedProj, '.dev-coach-tmp'), { recursive: true, force: true });
+
+    fs.mkdirSync(path.join(managedProj, 'specs/active/user-feat'), { recursive: true });
+    fs.writeFileSync(path.join(managedProj, 'specs/active/user-feat/brief.md'), '# 用户提案\n\n- 状态: 已确认\n', 'utf8');
+    fs.writeFileSync(path.join(managedProj, 'qa/reports/2026-12-14-release-test.md'), '# 历史测试报告\n- 结论: 建议交付\n', 'utf8');
+
+    const managedStateV1 = JSON.parse(fs.readFileSync(path.join(managedProj, '.dev-coach/state.json'), 'utf8'));
+    assert.equal(managedStateV1.sourceRepo, bareKitUrl);
+    assert.equal(managedStateV1.sourceBranch, 'main');
+    assert.equal(managedStateV1.sourceCommit, commitV1);
+
+    const checkNoUpdate = JSON.parse(
+      run(process.execPath, ['.dev-coach/scripts/update.mjs', '--check', '--json'], managedProj)
+    );
+    assert.equal(checkNoUpdate.ok, true);
+    assert.equal(checkNoUpdate.hasUpdate, false);
+
+    const applyNoUpdate = JSON.parse(
+      run(process.execPath, ['.dev-coach/scripts/update.mjs', '--json'], managedProj)
+    );
+    assert.equal(applyNoUpdate.ok, true);
+    assert.equal(applyNoUpdate.alreadyUpToDate, true);
+    assert.equal(applyNoUpdate.updated, false);
+
+    // Cursor 单端项目
+    const cursorUpdProj = path.join(updRoot, 'proj-cursor-only');
+    fs.mkdirSync(cursorUpdProj, { recursive: true });
+    run('git', ['clone', '--depth', '1', bareKitUrl, '.dev-coach-tmp'], cursorUpdProj);
+    run(process.execPath, ['.dev-coach-tmp/scripts/bootstrap.mjs', '--target', '.', '--agents', 'cursor'], cursorUpdProj);
+    fs.rmSync(path.join(cursorUpdProj, '.dev-coach-tmp'), { recursive: true, force: true });
+
+    // stealth 隐身接管项目（含已跟踪 AGENTS.md 与 .gitignore）
+    const stealthProj = path.join(updRoot, 'proj-stealth');
+    fs.mkdirSync(path.join(stealthProj, 'src'), { recursive: true });
+    run('git', ['init'], stealthProj);
+    run('git', ['symbolic-ref', 'HEAD', 'refs/heads/main'], stealthProj);
+    fs.writeFileSync(path.join(stealthProj, 'AGENTS.md'), '# Repo Original Agents\nDo not modify me.\n', 'utf8');
+    fs.writeFileSync(path.join(stealthProj, '.gitignore'), 'node_modules/\n', 'utf8');
+    fs.writeFileSync(path.join(stealthProj, 'src/main.js'), 'console.log("stealth");\n', 'utf8');
+    run('git', ['add', '-A'], stealthProj);
+    run('git', ['-c', 'user.name=Orig', '-c', 'user.email=orig@local', 'commit', '-m', 'init'], stealthProj);
+    const origStealthAgents = fs.readFileSync(path.join(stealthProj, 'AGENTS.md'), 'utf8');
+    const origStealthGitignore = fs.readFileSync(path.join(stealthProj, '.gitignore'), 'utf8');
+
+    const kitRunnerForTakeover = path.join(updRoot, 'kit-runner-takeover');
+    run('git', ['clone', '--depth', '1', bareKitUrl, kitRunnerForTakeover], updRoot);
+    run(
+      process.execPath,
+      [
+        path.join(kitRunnerForTakeover, 'kit/tools/continue.mjs'),
+        'takeover',
+        '--source',
+        stealthProj,
+        '--mode',
+        'stealth',
+        '--skip-probe',
+        '--json',
+      ],
+      updRoot
+    );
+    const stealthStateV1 = JSON.parse(fs.readFileSync(path.join(stealthProj, '.dev-coach/state.json'), 'utf8'));
+    assert.equal(stealthStateV1.sourceRepo, bareKitUrl);
+    assert.equal(stealthStateV1.mode, 'stealth');
+
+    // 8b. 向模拟 GitHub 裸仓库推送 v1.2.0 更新（含新技能、agents-entry 变更与 update.mjs 自更新）
+    const pkgV2 = JSON.parse(fs.readFileSync(path.join(workKitDir, 'package.json'), 'utf8'));
+    pkgV2.version = '1.2.0';
+    fs.writeFileSync(path.join(workKitDir, 'package.json'), JSON.stringify(pkgV2, null, 2) + '\n', 'utf8');
+    const agentsEntryV2Path = path.join(workKitDir, 'kit/rules/agents-entry.md');
+    fs.writeFileSync(
+      agentsEntryV2Path,
+      fs.readFileSync(agentsEntryV2Path, 'utf8') + '\n<!-- release-marker-v1.2.0 -->\n',
+      'utf8'
+    );
+    const updateToolV2Path = path.join(workKitDir, 'kit/tools/update.mjs');
+    fs.writeFileSync(
+      updateToolV2Path,
+      fs.readFileSync(updateToolV2Path, 'utf8') + '\n// self-updated-v1.2.0\n',
+      'utf8'
+    );
+    const demoSkillDir = path.join(workKitDir, 'kit/skills/99-update-demo');
+    fs.mkdirSync(demoSkillDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(demoSkillDir, 'SKILL.md'),
+      '---\nname: 99-update-demo\ndescription: 更新测试示例技能\n---\n\n# 示例技能 v1.2.0\n',
+      'utf8'
+    );
+    run('git', ['add', '-A'], workKitDir);
+    run('git', ['-c', 'user.name=Maintainer', '-c', 'user.email=maintainer@local', 'commit', '-m', 'release v1.2.0'], workKitDir);
+    run('git', ['push', 'origin', 'main'], workKitDir);
+    const commitV2 = run('git', ['rev-parse', 'HEAD'], workKitDir).trim();
+
+    // --check 必须发现更新但不修改任何本地文件
+    const checkHasUpdate = JSON.parse(
+      run(process.execPath, ['.dev-coach/scripts/update.mjs', '--check', '--json'], managedProj)
+    );
+    assert.equal(checkHasUpdate.hasUpdate, true);
+    assert.equal(checkHasUpdate.remoteCommit, commitV2);
+    assert.ok(!fs.existsSync(path.join(managedProj, '.cursor/skills/99-update-demo/SKILL.md')), '--check 不得修改本地文件');
+
+    // 在 managed 项目执行更新
+    const updManagedRes = JSON.parse(
+      run(process.execPath, ['.dev-coach/scripts/update.mjs', '--json'], managedProj)
+    );
+    assert.equal(updManagedRes.ok, true);
+    assert.equal(updManagedRes.updated, true);
+    assert.equal(updManagedRes.previousVersion, '1.1.0');
+    assert.equal(updManagedRes.newVersion, '1.2.0');
+    assert.equal(updManagedRes.newCommit, commitV2);
+    assert.equal(updManagedRes.latestCommitMessage, 'release v1.2.0');
+    assert.ok(updManagedRes.added.includes('.cursor/skills/99-update-demo/SKILL.md'));
+    assert.ok(updManagedRes.added.includes('.codex/skills/99-update-demo/SKILL.md'));
+    assert.ok(updManagedRes.updatedFiles.includes('.dev-coach/scripts/update.mjs'));
+    assert.ok(updManagedRes.doctorPassed);
+
+    const managedAgentsV2 = fs.readFileSync(path.join(managedProj, 'AGENTS.md'), 'utf8');
+    assert.ok(managedAgentsV2.includes('# User Custom Header') && managedAgentsV2.includes('Keep my custom rules.'));
+    assert.ok(managedAgentsV2.includes('<!-- release-marker-v1.2.0 -->'));
+    assert.equal(fs.readFileSync(path.join(managedProj, 'src/app.js'), 'utf8').replace(/\r\n/g, '\n'), 'export const v = 1;\n');
+    assert.equal(fs.readFileSync(path.join(managedProj, '.codex/config.toml'), 'utf8').replace(/\r\n/g, '\n'), 'model = "custom-keep"\n');
+    assert.ok(fs.existsSync(path.join(managedProj, 'specs/active/user-feat/brief.md')));
+    assert.ok(fs.existsSync(path.join(managedProj, 'qa/reports/2026-12-14-release-test.md')));
+    assert.ok(fs.readFileSync(path.join(managedProj, '.dev-coach/scripts/update.mjs'), 'utf8').includes('self-updated-v1.2.0'));
+    run(process.execPath, ['.dev-coach/scripts/doctor.mjs'], managedProj);
+
+    // 在 cursor 单端项目执行更新：不产生 .codex
+    const updCursorRes = JSON.parse(
+      run(process.execPath, ['.dev-coach/scripts/update.mjs', '--json'], cursorUpdProj)
+    );
+    assert.equal(updCursorRes.ok, true);
+    assert.equal(updCursorRes.updated, true);
+    assert.ok(fs.existsSync(path.join(cursorUpdProj, '.cursor/skills/99-update-demo/SKILL.md')));
+    assert.ok(!fs.existsSync(path.join(cursorUpdProj, '.codex')), 'cursor 单端项目更新后不得生成 .codex');
+    run(process.execPath, ['.dev-coach/scripts/doctor.mjs'], cursorUpdProj);
+
+    // 在 stealth 隐身项目执行更新：原 AGENTS.md、.gitignore 与 git status 必须干净
+    const updStealthRes = JSON.parse(
+      run(process.execPath, ['.dev-coach/scripts/update.mjs', '--json'], stealthProj)
+    );
+    assert.equal(updStealthRes.ok, true);
+    assert.equal(updStealthRes.updated, true);
+    assert.equal(updStealthRes.mode, 'stealth');
+    assert.equal(fs.readFileSync(path.join(stealthProj, 'AGENTS.md'), 'utf8'), origStealthAgents);
+    assert.equal(fs.readFileSync(path.join(stealthProj, '.gitignore'), 'utf8'), origStealthGitignore);
+    assert.ok(
+      fs.readFileSync(path.join(stealthProj, '.dev-coach/AGENTS.dev-coach.md'), 'utf8').includes('<!-- release-marker-v1.2.0 -->')
+    );
+    assert.equal(run('git', ['status', '--porcelain'], stealthProj).trim(), '', 'stealth 项目更新后 git status 必须干净');
+    const stealthContState = JSON.parse(fs.readFileSync(path.join(stealthProj, '.dev-coach/continue-state.json'), 'utf8'));
+    assert.ok(stealthContState.createdFiles.includes('.cursor/skills/99-update-demo/SKILL.md'));
+    run(process.execPath, ['.dev-coach/scripts/doctor.mjs'], stealthProj);
+
+    // 8c. 推送 v1.3.0（移除示例技能）：验证未改文件自动清理，用户本地改过的文件保留
+    pkgV2.version = '1.3.0';
+    fs.writeFileSync(path.join(workKitDir, 'package.json'), JSON.stringify(pkgV2, null, 2) + '\n', 'utf8');
+    fs.rmSync(demoSkillDir, { recursive: true, force: true });
+    run('git', ['add', '-A'], workKitDir);
+    run('git', ['-c', 'user.name=Maintainer', '-c', 'user.email=maintainer@local', 'commit', '-m', 'release v1.3.0 remove demo'], workKitDir);
+    run('git', ['push', 'origin', 'main'], workKitDir);
+
+    const customCodexSkill = path.join(managedProj, '.codex/skills/99-update-demo/SKILL.md');
+    fs.writeFileSync(customCodexSkill, '# 用户本地魔改的旧技能\n', 'utf8');
+
+    const updV3Res = JSON.parse(
+      run(process.execPath, ['.dev-coach/scripts/update.mjs', '--json'], managedProj)
+    );
+    assert.equal(updV3Res.ok, true);
+    assert.equal(updV3Res.newVersion, '1.3.0');
+    assert.ok(updV3Res.removed.includes('.cursor/skills/99-update-demo/SKILL.md'));
+    assert.ok(!fs.existsSync(path.join(managedProj, '.cursor/skills/99-update-demo')), '清理后应移除空技能目录');
+    assert.ok(updV3Res.preservedCustomFiles.includes('.codex/skills/99-update-demo/SKILL.md'));
+    assert.ok(fs.existsSync(customCodexSkill), '用户本地修改过的旧受管文件必须保留');
+
+    // 8d. --force 恢复损坏文件、缺失 sourceRepo 兜底、非法源拒绝与源仓库自更新拦截
+    fs.rmSync(path.join(managedProj, '.cursor/commands/gengxin.md'));
+    run(process.execPath, ['.dev-coach/scripts/doctor.mjs'], managedProj, true);
+    const forcedRes = JSON.parse(
+      run(process.execPath, ['.dev-coach/scripts/update.mjs', '--force', '--json'], managedProj)
+    );
+    assert.equal(forcedRes.ok, true);
+    assert.equal(forcedRes.forced, true);
+    assert.ok(fs.existsSync(path.join(managedProj, '.cursor/commands/gengxin.md')));
+    run(process.execPath, ['.dev-coach/scripts/doctor.mjs'], managedProj);
+
+    // 模拟老项目缺少 sourceRepo 时先报错，再通过 --source 恢复并自动记住
+    const mStatePath = path.join(managedProj, '.dev-coach/state.json');
+    const mStateBefore = JSON.parse(fs.readFileSync(mStatePath, 'utf8'));
+    delete mStateBefore.sourceRepo;
+    delete mStateBefore.sourceCommit;
+    fs.writeFileSync(mStatePath, JSON.stringify(mStateBefore, null, 2) + '\n', 'utf8');
+    run(process.execPath, ['.dev-coach/scripts/update.mjs', '--check'], managedProj, true);
+    const recoverRes = JSON.parse(
+      run(process.execPath, ['.dev-coach/scripts/update.mjs', '--source', bareKitUrl, '--json'], managedProj)
+    );
+    assert.equal(recoverRes.ok, true);
+    const mStateAfterRecover = JSON.parse(fs.readFileSync(mStatePath, 'utf8'));
+    assert.equal(mStateAfterRecover.sourceRepo, bareKitUrl);
+
+    // 非法非套件仓库必须拒绝且不破坏现有文件
+    const invalidBare = path.join(updRoot, 'invalid-repo.git');
+    const invalidSeed = path.join(updRoot, 'invalid-seed');
+    fs.mkdirSync(invalidBare, { recursive: true });
+    fs.mkdirSync(invalidSeed, { recursive: true });
+    run('git', ['init', '--bare'], invalidBare);
+    run('git', ['init'], invalidSeed);
+    fs.writeFileSync(path.join(invalidSeed, 'README.md'), 'not a kit\n', 'utf8');
+    run('git', ['add', '-A'], invalidSeed);
+    run('git', ['-c', 'user.name=Bad', '-c', 'user.email=bad@local', 'commit', '-m', 'bad'], invalidSeed);
+    run('git', ['remote', 'add', 'origin', pathToFileURL(invalidBare).href], invalidSeed);
+    run('git', ['push', 'origin', 'HEAD:main'], invalidSeed);
+    run(
+      process.execPath,
+      ['.dev-coach/scripts/update.mjs', '--source', pathToFileURL(invalidBare).href, '--force'],
+      managedProj,
+      true
+    );
+    assert.equal(JSON.parse(fs.readFileSync(mStatePath, 'utf8')).sourceRepo, bareKitUrl);
+
+    // 禁止对源套件仓库本身执行 update.mjs --target
+    run(
+      process.execPath,
+      [path.join(REPO_ROOT, 'kit/tools/update.mjs'), '--target', REPO_ROOT, '--check'],
+      tmpRoot,
+      true
+    );
+
+    console.log('✅ 8. GitHub/远端一键更新机制 (/gengxin + update.mjs) 全链路 E2E 测试通过');
+}
+
+async function main() {
+  let cli;
+  try {
+    cli = parseCliArgs(process.argv.slice(2));
+  } catch (err) {
+    console.error(`❌ ${err.message}`);
+    process.exit(1);
+  }
+  if (cli.help) {
+    printUsage();
+    process.exit(0);
+  }
+
+  if (!fs.existsSync(path.join(REPO_ROOT, '.git'))) {
+    throw new Error(`源仓库 ${REPO_ROOT} 尚未初始化 Git (.git 不存在)，无法执行本地 clone E2E 测试`);
+  }
+
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'dev-coach-e2e-'));
+  console.log(`🧪 E2E 隔离测试根目录: ${tmpRoot}`);
+
+  try {
+    const cloneSource = prepareCloneSource(tmpRoot);
+
+    if (cli.suite === 'existing') {
+      console.log('⚠️ 仅运行既有 Dev+QA 回归测试（已显式跳过 repo-continuation 套件）');
+      await runExistingSteps(tmpRoot, cloneSource);
+    } else if (cli.suite === 'continue') {
+      await runContinuationE2E({
+        repoRoot: REPO_ROOT,
+        tmpRoot,
+        cloneSource,
+        run,
+        rmDirRobust,
+        httpRequest,
+        stopProcess,
+        startBoardServer,
+        reserveConsecutivePorts,
+        closeServers,
+      });
+    } else {
+      await runExistingSteps(tmpRoot, cloneSource);
+      await runContinuationE2E({
+        repoRoot: REPO_ROOT,
+        tmpRoot,
+        cloneSource,
+        run,
+        rmDirRobust,
+        httpRequest,
+        stopProcess,
+        startBoardServer,
+        reserveConsecutivePorts,
+        closeServers,
+      });
+    }
+
     console.log('\n🎉 全部 E2E 端到端测试场景通过！');
   } finally {
-    fs.rmSync(tmpRoot, { recursive: true, force: true });
+    rmDirRobust(tmpRoot);
   }
 }
 
-main().catch((err) => {
-  console.error(`\n❌ E2E 测试失败：\n${err.stack || err.message}`);
-  process.exit(1);
-});
+function isMainModule() {
+  if (!process.argv[1]) return false;
+  try {
+    const entry = fs.realpathSync(path.resolve(process.argv[1]));
+    const self = fs.realpathSync(__filename);
+    return process.platform === 'win32'
+      ? entry.toLowerCase() === self.toLowerCase()
+      : entry === self;
+  } catch {
+    return path.resolve(process.argv[1]) === __filename;
+  }
+}
+
+export {
+  run,
+  prepareCloneSource,
+  verifyCommonFiles,
+  httpRequest,
+  stopProcess,
+  startBoardServer,
+  reserveConsecutivePorts,
+  closeServers,
+};
+
+if (isMainModule()) {
+  main().catch((err) => {
+    console.error(`\n❌ E2E 测试失败：\n${err.stack || err.message}`);
+    process.exit(1);
+  });
+}

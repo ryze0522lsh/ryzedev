@@ -11,13 +11,14 @@ const REPO_ROOT = path.resolve(__dirname, '..');
 const KIT_DIR = path.join(REPO_ROOT, 'kit');
 const QA_KIT_DIR = path.join(REPO_ROOT, 'qa-kit');
 
-const DEV_START_MARKER = '<!-- dev-coach:start -->';
-const DEV_END_MARKER = '<!-- dev-coach:end -->';
-const QA_START_MARKER = '<!-- qa-coach:start -->';
-const QA_END_MARKER = '<!-- qa-coach:end -->';
+export const DEV_START_MARKER = '<!-- dev-coach:start -->';
+export const DEV_END_MARKER = '<!-- dev-coach:end -->';
+export const QA_START_MARKER = '<!-- qa-coach:start -->';
+export const QA_END_MARKER = '<!-- qa-coach:end -->';
 
-const SUPPORTED_AGENTS = new Set(['cursor', 'codex']);
-const PAIRED_MODULES = ['dev', 'qa'];
+export const SUPPORTED_AGENTS = new Set(['cursor', 'codex']);
+export const PAIRED_MODULES = ['dev', 'qa'];
+export const SUPPORTED_MODES = new Set(['managed', 'stealth']);
 const IGNORED_ENTRIES = new Set([
   '.git',
   '.gitignore',
@@ -33,7 +34,7 @@ const IGNORED_ENTRIES = new Set([
   'Thumbs.db',
 ]);
 
-function isSameDir(a, b) {
+export function isSameDir(a, b) {
   const normalizeDir = (p) => {
     const resolved = fs.existsSync(p) ? fs.realpathSync(p) : path.resolve(p);
     return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
@@ -41,7 +42,7 @@ function isSameDir(a, b) {
   return normalizeDir(a) === normalizeDir(b);
 }
 
-function isSubDir(targetPath, parentPath) {
+export function isSubDir(targetPath, parentPath) {
   const normalizeDir = (p) => {
     const resolved = fs.existsSync(p) ? fs.realpathSync(p) : path.resolve(p);
     return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
@@ -52,7 +53,65 @@ function isSubDir(targetPath, parentPath) {
   return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
 }
 
-function isKitSourceRepo(dir) {
+export function readKitVersion() {
+  try {
+    const pkg = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'package.json'), 'utf8'));
+    if (pkg && typeof pkg.version === 'string' && pkg.version.trim()) {
+      return pkg.version.trim();
+    }
+  } catch {
+    // ignore
+  }
+  return '1.1.0';
+}
+
+export function detectRepoGitMeta(repoDir) {
+  const meta = {
+    sourceRepo: null,
+    sourceBranch: null,
+    sourceCommit: null,
+  };
+  if (!repoDir || !fs.existsSync(path.join(repoDir, '.git'))) {
+    return meta;
+  }
+  const gitEnv = {
+    ...process.env,
+    GIT_TERMINAL_PROMPT: '0',
+    GCM_INTERACTIVE: 'never',
+  };
+  const runGitQuery = (args) => {
+    try {
+      return execFileSync('git', ['-c', 'core.quotepath=false', ...args], {
+        cwd: repoDir,
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'pipe'],
+        env: gitEnv,
+      }).trim();
+    } catch {
+      return '';
+    }
+  };
+  const remoteUrl = runGitQuery(['config', '--get', 'remote.origin.url']);
+  if (remoteUrl) meta.sourceRepo = remoteUrl;
+  const branch = runGitQuery(['symbolic-ref', '--short', 'HEAD']);
+  if (branch) meta.sourceBranch = branch;
+  const commit = runGitQuery(['rev-parse', 'HEAD']);
+  if (commit) meta.sourceCommit = commit;
+  return meta;
+}
+
+function readExistingStateSafe(targetRoot) {
+  const statePath = path.join(targetRoot, '.dev-coach', 'state.json');
+  if (!fs.existsSync(statePath)) return null;
+  try {
+    const parsed = JSON.parse(fs.readFileSync(statePath, 'utf8'));
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+export function isKitSourceRepo(dir) {
   const pkgPath = path.join(dir, 'package.json');
   const bootstrapPath = path.join(dir, 'scripts', 'bootstrap.mjs');
   const doctorSrcPath = path.join(dir, 'kit', 'tools', 'doctor.mjs');
@@ -103,6 +162,8 @@ function parseArgs(argv) {
     target: process.cwd(),
     agents: ['cursor', 'codex'],
     projectName: '',
+    source: '',
+    branch: '',
   };
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
@@ -124,9 +185,23 @@ function parseArgs(argv) {
       }
       opts.projectName = raw;
       i += 1;
+    } else if (arg === '--source') {
+      const raw = readFlagValue(argv, i, '--source').trim();
+      if (!raw) {
+        throw new Error('--source 不能为空');
+      }
+      opts.source = raw;
+      i += 1;
+    } else if (arg === '--branch') {
+      const raw = readFlagValue(argv, i, '--branch').trim();
+      if (!raw) {
+        throw new Error('--branch 不能为空');
+      }
+      opts.branch = raw;
+      i += 1;
     } else if (arg === '--help' || arg === '-h') {
       console.log(
-        '用法: node scripts/bootstrap.mjs [--target <目录>] [--agents cursor,codex] [--project-name <名称>] [--help]'
+        '用法: node scripts/bootstrap.mjs [--target <目录>] [--agents cursor,codex] [--project-name <名称>] [--source <仓库地址>] [--branch <分支名>] [--help]'
       );
       process.exit(0);
     } else {
@@ -140,23 +215,47 @@ function sha256(content) {
   return crypto.createHash('sha256').update(content).digest('hex');
 }
 
-function writeManagedFile(targetRoot, relPath, content, manifest) {
+function normalizeRel(relPath) {
+  return relPath.replace(/\\/g, '/');
+}
+
+function writeManagedFile(targetRoot, relPath, content, manifest, options = {}) {
+  const norm = normalizeRel(relPath);
+  if (options.protectedPaths && options.protectedPaths.has(norm)) {
+    return false;
+  }
   const fullPath = path.join(targetRoot, relPath);
+  const existed = fs.existsSync(fullPath);
   fs.mkdirSync(path.dirname(fullPath), { recursive: true });
   fs.writeFileSync(fullPath, content, 'utf8');
-  manifest[relPath.replace(/\\/g, '/')] = sha256(content);
+  manifest[norm] = sha256(content);
+  if (!existed && options.createdFiles) {
+    options.createdFiles.add(norm);
+  }
+  return true;
 }
 
-function copyManagedFile(srcPath, targetRoot, relPath, manifest) {
+function copyManagedFile(srcPath, targetRoot, relPath, manifest, options = {}) {
+  const norm = normalizeRel(relPath);
+  if (options.protectedPaths && options.protectedPaths.has(norm)) {
+    return false;
+  }
   const content = fs.readFileSync(srcPath);
   const fullPath = path.join(targetRoot, relPath);
+  const existed = fs.existsSync(fullPath);
   fs.mkdirSync(path.dirname(fullPath), { recursive: true });
   fs.writeFileSync(fullPath, content);
-  manifest[relPath.replace(/\\/g, '/')] = sha256(content);
+  manifest[norm] = sha256(content);
+  if (!existed && options.createdFiles) {
+    options.createdFiles.add(norm);
+  }
+  return true;
 }
 
-function copyIfMissing(srcPath, destPath, transformFn) {
-  if (fs.existsSync(destPath)) {
+function copyIfMissing(srcPath, targetRoot, relPath, transformFn, options = {}) {
+  const norm = normalizeRel(relPath);
+  const destPath = path.join(targetRoot, relPath);
+  if ((options.protectedPaths && options.protectedPaths.has(norm)) || fs.existsSync(destPath)) {
     return false;
   }
   fs.mkdirSync(path.dirname(destPath), { recursive: true });
@@ -165,6 +264,9 @@ function copyIfMissing(srcPath, destPath, transformFn) {
     fs.writeFileSync(destPath, transformFn(raw), 'utf8');
   } else {
     fs.copyFileSync(srcPath, destPath);
+  }
+  if (options.createdFiles) {
+    options.createdFiles.add(norm);
   }
   return true;
 }
@@ -176,7 +278,17 @@ function detectProjectType(targetRoot) {
   return hasExistingCode ? 'existing' : 'new';
 }
 
-function injectAgentsBlock(targetRoot, startMarker, endMarker, entryContent, manifestKey, manifest) {
+function hasAgentsKitMarkers(content) {
+  if (!content || typeof content !== 'string') return false;
+  return (
+    content.includes(DEV_START_MARKER) ||
+    content.includes(DEV_END_MARKER) ||
+    content.includes(QA_START_MARKER) ||
+    content.includes(QA_END_MARKER)
+  );
+}
+
+export function injectAgentsBlock(targetRoot, startMarker, endMarker, entryContent, manifestKey, manifest) {
   const agentsPath = path.join(targetRoot, 'AGENTS.md');
   const block = `${startMarker}\n${entryContent.trimEnd()}\n${endMarker}`;
 
@@ -202,10 +314,60 @@ function injectAgentsBlock(targetRoot, startMarker, endMarker, entryContent, man
   }
 
   fs.writeFileSync(agentsPath, nextContent, 'utf8');
-  manifest[manifestKey] = sha256(block);
+  if (manifest && manifestKey) {
+    manifest[manifestKey] = sha256(block);
+  }
 }
 
-function deploySkills(skillsSrcDir, targetRoot, destSkillsRelDir, manifest) {
+export function stripAgentsBlocks(content) {
+  let out = content;
+  for (const [startMarker, endMarker] of [
+    [DEV_START_MARKER, DEV_END_MARKER],
+    [QA_START_MARKER, QA_END_MARKER],
+  ]) {
+    while (true) {
+      const startIdx = out.indexOf(startMarker);
+      if (startIdx === -1) break;
+      const endIdx = out.indexOf(endMarker, startIdx + startMarker.length);
+      if (endIdx === -1) break;
+      const before = out.slice(0, startIdx).trimEnd();
+      const after = out.slice(endIdx + endMarker.length).trimStart();
+      if (before && after) {
+        out = `${before}\n\n${after}`;
+      } else if (before) {
+        out = before;
+      } else if (after) {
+        out = after;
+      } else {
+        out = '';
+      }
+    }
+  }
+  return out.trim() ? `${out.trimEnd()}\n` : '';
+}
+
+export function readEntryTemplates() {
+  const devEntry = fs.readFileSync(path.join(KIT_DIR, 'rules', 'agents-entry.md'), 'utf8');
+  const qaEntry = fs.readFileSync(path.join(QA_KIT_DIR, 'rules', 'qa-agents-entry.md'), 'utf8');
+  return { devEntry, qaEntry };
+}
+
+export function buildAgentsDevCoachContent(devEntry, qaEntry) {
+  return [
+    '# Dev Coach & QA Coach 接续运行守则（隐身托管副本）',
+    '',
+    DEV_START_MARKER,
+    devEntry.trimEnd(),
+    DEV_END_MARKER,
+    '',
+    QA_START_MARKER,
+    qaEntry.trimEnd(),
+    QA_END_MARKER,
+    '',
+  ].join('\n');
+}
+
+function deploySkills(skillsSrcDir, targetRoot, destSkillsRelDir, manifest, options) {
   if (!fs.existsSync(skillsSrcDir)) return;
   const skillDirs = fs
     .readdirSync(skillsSrcDir, { withFileTypes: true })
@@ -216,12 +378,12 @@ function deploySkills(skillsSrcDir, targetRoot, destSkillsRelDir, manifest) {
     const srcSkillFile = path.join(skillsSrcDir, dir.name, 'SKILL.md');
     if (fs.existsSync(srcSkillFile)) {
       const rel = path.join(destSkillsRelDir, dir.name, 'SKILL.md');
-      copyManagedFile(srcSkillFile, targetRoot, rel, manifest);
+      copyManagedFile(srcSkillFile, targetRoot, rel, manifest, options);
     }
   }
 }
 
-function deployCommands(commandsSrcDir, targetRoot, destCommandsRelDir, manifest) {
+function deployCommands(commandsSrcDir, targetRoot, destCommandsRelDir, manifest, options) {
   if (!fs.existsSync(commandsSrcDir)) return;
   const files = fs
     .readdirSync(commandsSrcDir, { withFileTypes: true })
@@ -230,11 +392,24 @@ function deployCommands(commandsSrcDir, targetRoot, destCommandsRelDir, manifest
 
   for (const file of files) {
     const rel = path.join(destCommandsRelDir, file.name);
-    copyManagedFile(path.join(commandsSrcDir, file.name), targetRoot, rel, manifest);
+    copyManagedFile(path.join(commandsSrcDir, file.name), targetRoot, rel, manifest, options);
   }
 }
 
-function deployTools(toolsSrcDir, targetRoot, manifest) {
+function deploySubagents(agentsSrcDir, targetRoot, destAgentsRelDir, ext, manifest, options) {
+  if (!fs.existsSync(agentsSrcDir)) return;
+  const files = fs
+    .readdirSync(agentsSrcDir, { withFileTypes: true })
+    .filter((d) => d.isFile() && d.name.toLowerCase().endsWith(ext))
+    .sort((a, b) => a.name.localeCompare(b.name));
+
+  for (const file of files) {
+    const rel = path.join(destAgentsRelDir, file.name);
+    copyManagedFile(path.join(agentsSrcDir, file.name), targetRoot, rel, manifest, options);
+  }
+}
+
+function deployTools(toolsSrcDir, targetRoot, manifest, options) {
   if (!fs.existsSync(toolsSrcDir)) return;
   const files = fs
     .readdirSync(toolsSrcDir)
@@ -245,53 +420,124 @@ function deployTools(toolsSrcDir, targetRoot, manifest) {
       path.join(toolsSrcDir, file),
       targetRoot,
       path.join('.dev-coach', 'scripts', file),
-      manifest
+      manifest,
+      options
     );
   }
 }
 
-function main() {
-  const opts = parseArgs(process.argv.slice(2));
-  const targetRoot = opts.target;
+export function deployKit(rawOptions = {}) {
+  const targetRoot = path.resolve(rawOptions.target || process.cwd());
   if (isSameDir(targetRoot, REPO_ROOT) || isSubDir(targetRoot, REPO_ROOT) || isKitSourceRepo(targetRoot)) {
     throw new Error(`禁止将开发助手部署到源套件仓库目录（${targetRoot}），请使用 --target <目标项目目录>`);
   }
+
+  const agentsInput = Array.isArray(rawOptions.agents) && rawOptions.agents.length > 0
+    ? rawOptions.agents.map((a) => String(a).trim().toLowerCase()).filter(Boolean)
+    : ['cursor', 'codex'];
+  const agents = [...new Set(agentsInput)];
+  for (const agent of agents) {
+    if (!SUPPORTED_AGENTS.has(agent)) {
+      throw new Error(`不支持的 --agents 类型: ${agent}（当前仅支持 cursor, codex）`);
+    }
+  }
+
+  const mode = String(rawOptions.mode || 'managed').trim().toLowerCase();
+  if (!SUPPORTED_MODES.has(mode)) {
+    throw new Error(`不支持的托管模式: ${mode}（仅支持 managed 或 stealth）`);
+  }
+
+  const quiet = Boolean(rawOptions.quiet);
+  const skipDoctor = Boolean(rawOptions.skipDoctor);
+  const protectedPaths = rawOptions.protectedPaths instanceof Set
+    ? rawOptions.protectedPaths
+    : new Set(Array.isArray(rawOptions.protectedPaths) ? rawOptions.protectedPaths.map(normalizeRel) : []);
+  const createdFiles = new Set();
+  const trackOpts = { protectedPaths, createdFiles };
+
   fs.mkdirSync(targetRoot, { recursive: true });
 
-  const projectName = opts.projectName || path.basename(targetRoot) || 'my-project';
+  const existingState = readExistingStateSafe(targetRoot);
+  const gitMeta = detectRepoGitMeta(REPO_ROOT);
+  const projectName =
+    (rawOptions.projectName || '').trim() ||
+    (existingState && typeof existingState.projectName === 'string' && existingState.projectName.trim()) ||
+    path.basename(targetRoot) ||
+    'my-project';
   const projectType = detectProjectType(targetRoot);
   const manifest = {};
 
-  console.log(`🚀 开始自动部署 Dev/QA Coach 配套套件到项目空间：${targetRoot}`);
-  console.log(`📦 配套模块：${PAIRED_MODULES.join(', ')} | 适配端：${opts.agents.join(', ')}`);
-  console.log(`📌 识别项目类型：${projectType === 'existing' ? '存量已有项目（接管保护模式）' : '全新空白项目'}`);
+  if (!quiet) {
+    console.log(`🚀 开始自动部署 Dev/QA Coach 配套套件到项目空间：${targetRoot}`);
+    console.log(`📦 配套模块：${PAIRED_MODULES.join(', ')} | 适配端：${agents.join(', ')}`);
+    console.log(`📌 识别项目类型：${projectType === 'existing' ? '存量已有项目（接管保护模式）' : '全新空白项目'}`);
+  }
+
+  const { devEntry, qaEntry } = readEntryTemplates();
 
   // 1. 部署开发助手模块 (dev)
-  const devEntry = fs.readFileSync(path.join(KIT_DIR, 'rules', 'agents-entry.md'), 'utf8');
-  injectAgentsBlock(
-    targetRoot,
-    DEV_START_MARKER,
-    DEV_END_MARKER,
-    devEntry,
-    'AGENTS.md#dev-coach',
-    manifest
-  );
+  if (mode === 'managed') {
+    const agentsPath = path.join(targetRoot, 'AGENTS.md');
+    const agentsExisted = fs.existsSync(agentsPath);
+    if (agentsExisted) {
+      const backupAgentsPath = path.join(targetRoot, '.dev-coach', 'backups', 'AGENTS.md.orig');
+      if (!fs.existsSync(backupAgentsPath)) {
+        const currentAgents = fs.readFileSync(agentsPath, 'utf8');
+        if (!hasAgentsKitMarkers(currentAgents)) {
+          fs.mkdirSync(path.dirname(backupAgentsPath), { recursive: true });
+          fs.copyFileSync(agentsPath, backupAgentsPath);
+        }
+      }
+    }
+    injectAgentsBlock(
+      targetRoot,
+      DEV_START_MARKER,
+      DEV_END_MARKER,
+      devEntry,
+      'AGENTS.md#dev-coach',
+      manifest
+    );
+    if (!agentsExisted) {
+      createdFiles.add('AGENTS.md');
+    }
+  }
 
-  if (opts.agents.includes('cursor')) {
+  if (agents.includes('cursor')) {
     copyManagedFile(
       path.join(KIT_DIR, 'rules', 'cursor-rule.mdc'),
       targetRoot,
       path.join('.cursor', 'rules', 'dev-coach.mdc'),
-      manifest
+      manifest,
+      trackOpts
     );
-    deploySkills(path.join(KIT_DIR, 'skills'), targetRoot, path.join('.cursor', 'skills'), manifest);
+    deployCommands(path.join(KIT_DIR, 'commands'), targetRoot, path.join('.cursor', 'commands'), manifest, trackOpts);
+    deploySkills(path.join(KIT_DIR, 'skills'), targetRoot, path.join('.cursor', 'skills'), manifest, trackOpts);
+    deploySubagents(
+      path.join(KIT_DIR, 'agents', 'cursor'),
+      targetRoot,
+      path.join('.cursor', 'agents'),
+      '.md',
+      manifest,
+      trackOpts
+    );
   }
 
-  if (opts.agents.includes('codex')) {
-    deploySkills(path.join(KIT_DIR, 'skills'), targetRoot, path.join('.codex', 'skills'), manifest);
+  if (agents.includes('codex')) {
+    deploySkills(path.join(KIT_DIR, 'skills'), targetRoot, path.join('.codex', 'skills'), manifest, trackOpts);
+    deploySubagents(
+      path.join(KIT_DIR, 'agents', 'codex'),
+      targetRoot,
+      path.join('.codex', 'agents'),
+      '.toml',
+      manifest,
+      trackOpts
+    );
     copyIfMissing(
       path.join(KIT_DIR, 'adapters', 'codex-config.toml'),
-      path.join(targetRoot, '.codex', 'config.toml')
+      targetRoot,
+      path.join('.codex', 'config.toml'),
+      null,
+      trackOpts
     );
   }
 
@@ -301,102 +547,194 @@ function main() {
 
   copyIfMissing(
     path.join(KIT_DIR, 'specs-init', 'project.md'),
-    path.join(targetRoot, 'specs', 'project.md'),
-    (raw) => raw.replace(/\{\{PROJECT_NAME\}\}/g, projectName)
+    targetRoot,
+    path.join('specs', 'project.md'),
+    (raw) => raw.replace(/\{\{PROJECT_NAME\}\}/g, projectName),
+    trackOpts
   );
   copyIfMissing(
     path.join(KIT_DIR, 'specs-init', 'current-readme.md'),
-    path.join(targetRoot, 'specs', 'current', 'README.md')
+    targetRoot,
+    path.join('specs', 'current', 'README.md'),
+    null,
+    trackOpts
   );
   copyIfMissing(
     path.join(KIT_DIR, 'specs-init', 'active-readme.md'),
-    path.join(targetRoot, 'specs', 'active', 'README.md')
+    targetRoot,
+    path.join('specs', 'active', 'README.md'),
+    null,
+    trackOpts
   );
   copyIfMissing(
     path.join(KIT_DIR, 'specs-init', 'archive-readme.md'),
-    path.join(targetRoot, 'specs', 'archive', 'README.md')
+    targetRoot,
+    path.join('specs', 'archive', 'README.md'),
+    null,
+    trackOpts
   );
 
-  deployTools(path.join(KIT_DIR, 'tools'), targetRoot, manifest);
+  deployTools(path.join(KIT_DIR, 'tools'), targetRoot, manifest, trackOpts);
 
   // 2. 部署配套交付测试助手模块 (qa)
-  const qaEntry = fs.readFileSync(path.join(QA_KIT_DIR, 'rules', 'qa-agents-entry.md'), 'utf8');
-  injectAgentsBlock(
+  if (mode === 'managed') {
+    const agentsExisted = fs.existsSync(path.join(targetRoot, 'AGENTS.md'));
+    injectAgentsBlock(
+      targetRoot,
+      QA_START_MARKER,
+      QA_END_MARKER,
+      qaEntry,
+      'AGENTS.md#qa-coach',
+      manifest
+    );
+    if (!agentsExisted) {
+      createdFiles.add('AGENTS.md');
+    }
+  }
+  writeManagedFile(
     targetRoot,
-    QA_START_MARKER,
-    QA_END_MARKER,
-    qaEntry,
-    'AGENTS.md#qa-coach',
-    manifest
+    path.join('.dev-coach', 'AGENTS.dev-coach.md'),
+    buildAgentsDevCoachContent(devEntry, qaEntry),
+    manifest,
+    trackOpts
   );
 
-  if (opts.agents.includes('cursor')) {
+  if (agents.includes('cursor')) {
     copyManagedFile(
       path.join(QA_KIT_DIR, 'rules', 'qa-cursor-rule.mdc'),
       targetRoot,
       path.join('.cursor', 'rules', 'qa-coach.mdc'),
-      manifest
+      manifest,
+      trackOpts
     );
-    deployCommands(path.join(QA_KIT_DIR, 'commands'), targetRoot, path.join('.cursor', 'commands'), manifest);
-    deploySkills(path.join(QA_KIT_DIR, 'skills'), targetRoot, path.join('.cursor', 'skills'), manifest);
+    deployCommands(path.join(QA_KIT_DIR, 'commands'), targetRoot, path.join('.cursor', 'commands'), manifest, trackOpts);
+    deploySkills(path.join(QA_KIT_DIR, 'skills'), targetRoot, path.join('.cursor', 'skills'), manifest, trackOpts);
   }
 
-  if (opts.agents.includes('codex')) {
-    deploySkills(path.join(QA_KIT_DIR, 'skills'), targetRoot, path.join('.codex', 'skills'), manifest);
+  if (agents.includes('codex')) {
+    deploySkills(path.join(QA_KIT_DIR, 'skills'), targetRoot, path.join('.codex', 'skills'), manifest, trackOpts);
   }
 
   fs.mkdirSync(path.join(targetRoot, 'qa', 'reports'), { recursive: true });
   copyIfMissing(
     path.join(QA_KIT_DIR, 'qa-init', 'reports-readme.md'),
-    path.join(targetRoot, 'qa', 'reports', 'README.md')
+    targetRoot,
+    path.join('qa', 'reports', 'README.md'),
+    null,
+    trackOpts
   );
 
-  deployTools(path.join(QA_KIT_DIR, 'tools'), targetRoot, manifest);
+  deployTools(path.join(QA_KIT_DIR, 'tools'), targetRoot, manifest, trackOpts);
 
   // 3. 写入状态与文件清单
   const devCoachDir = path.join(targetRoot, '.dev-coach');
   fs.mkdirSync(devCoachDir, { recursive: true });
 
+  const nowIso = new Date().toISOString();
+  const resolveMetaStr = (val) => (typeof val === 'string' && val.trim() ? val.trim() : null);
   const statePayload = {
-    version: '1.1.0',
+    version: readKitVersion(),
     projectName,
     projectType,
-    adapters: opts.agents,
+    mode,
+    adapters: agents,
     modules: [...PAIRED_MODULES],
-    deployedAt: new Date().toISOString(),
+    sourceRepo:
+      resolveMetaStr(rawOptions.sourceRepo) ||
+      gitMeta.sourceRepo ||
+      resolveMetaStr(existingState && existingState.sourceRepo) ||
+      null,
+    sourceBranch:
+      resolveMetaStr(rawOptions.sourceBranch) ||
+      gitMeta.sourceBranch ||
+      resolveMetaStr(existingState && existingState.sourceBranch) ||
+      null,
+    sourceCommit: resolveMetaStr(rawOptions.sourceCommit) || gitMeta.sourceCommit || null,
+    deployedAt:
+      resolveMetaStr(existingState && existingState.deployedAt) || nowIso,
+    updatedAt: nowIso,
   };
   writeManagedFile(
     targetRoot,
     path.join('.dev-coach', 'state.json'),
     JSON.stringify(statePayload, null, 2) + '\n',
-    manifest
+    manifest,
+    trackOpts
   );
+  const manifestPath = path.join(devCoachDir, 'manifest.json');
+  const manifestExisted = fs.existsSync(manifestPath);
   fs.writeFileSync(
-    path.join(devCoachDir, 'manifest.json'),
+    manifestPath,
     JSON.stringify({ generatedAt: statePayload.deployedAt, files: manifest }, null, 2) + '\n',
     'utf8'
   );
+  if (!manifestExisted) {
+    createdFiles.add('.dev-coach/manifest.json');
+  }
 
   // 4. 自动执行体检
-  console.log('');
-  execFileSync(process.execPath, [path.join(devCoachDir, 'scripts', 'doctor.mjs')], {
-    cwd: targetRoot,
-    stdio: 'inherit',
-  });
+  if (!skipDoctor) {
+    if (!quiet) console.log('');
+    execFileSync(process.execPath, [path.join(devCoachDir, 'scripts', 'doctor.mjs')], {
+      cwd: targetRoot,
+      stdio: quiet ? 'ignore' : 'inherit',
+    });
+  }
 
-  console.log('\n👉 下一步引导建议：');
-  if (projectType === 'existing') {
-    console.log('   这是一个已有代码的项目，请先按 05-understand-first 只读摸底并更新 specs/project.md，再用白话向用户汇报现状。');
-    console.log('   后续开发完成准备交付时，可直接输入 /ceshijiaofu（Codex 也可用 $ceshijiaofu）开启交付整体测试。');
-  } else {
-    console.log('   这是一个全新项目，请立即按 01-grill-beginner 用最多 3 道带推荐项的白话选择题开始需求澄清。');
-    console.log('   后续开发完成准备交付时，可直接输入 /ceshijiaofu（Codex 也可用 $ceshijiaofu）开启交付整体测试。');
+  if (!quiet) {
+    console.log('\n👉 下一步引导建议：');
+    if (projectType === 'existing') {
+      console.log('   这是一个已有代码的项目，请先按 05-understand-first 只读摸底并更新 specs/project.md，再用白话向用户汇报现状。');
+      console.log('   后续开发完成准备交付时，可直接输入 /ceshijiaofu（Codex 也可用 $ceshijiaofu）开启交付整体测试。');
+    } else {
+      console.log('   这是一个全新项目，请立即按 01-grill-beginner 用最多 3 道带推荐项的白话选择题开始需求澄清。');
+      console.log('   后续开发完成准备交付时，可直接输入 /ceshijiaofu（Codex 也可用 $ceshijiaofu）开启交付整体测试。');
+    }
+  }
+
+  return {
+    targetRoot,
+    projectName,
+    projectType,
+    mode,
+    adapters: agents,
+    modules: [...PAIRED_MODULES],
+    state: statePayload,
+    manifest,
+    createdFiles: [...createdFiles].sort(),
+  };
+}
+
+function main() {
+  const opts = parseArgs(process.argv.slice(2));
+  deployKit({
+    target: opts.target,
+    agents: opts.agents,
+    projectName: opts.projectName,
+    sourceRepo: opts.source,
+    sourceBranch: opts.branch,
+    mode: 'managed',
+  });
+}
+
+function isMainModule() {
+  if (!process.argv[1]) return false;
+  try {
+    const entry = fs.realpathSync(path.resolve(process.argv[1]));
+    const self = fs.realpathSync(__filename);
+    return process.platform === 'win32'
+      ? entry.toLowerCase() === self.toLowerCase()
+      : entry === self;
+  } catch {
+    return false;
   }
 }
 
-try {
-  main();
-} catch (err) {
-  console.error(`❌ 部署失败：${err.message}`);
-  process.exit(1);
+if (isMainModule()) {
+  try {
+    main();
+  } catch (err) {
+    console.error(`❌ 部署失败：${err.message}`);
+    process.exit(1);
+  }
 }

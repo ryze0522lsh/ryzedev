@@ -12,6 +12,7 @@ description: 存量项目先懂后改技能。面对已有代码的项目或初�
 1. **全景扫描**：
    - 查看项目根目录文件列表与目录结构（跳过 `node_modules`、`.git`、产物目录）。
    - 读取构建配置（如 `package.json`、`pyproject.toml`、`requirements.txt` 等）、入口文件、路由/核心模块及现有测试。
+   - 如目录较大或分层明显，可按 `08-subagent-dispatch` 并行派发 1~2 个只读 `coach-explorer` 子分身分别排查前端、后端或数据层，再汇总结论。
    - 如已有 `specs/current/` 文档，一并读取。
 2. **补充项目基线文档**（若为空白模板状态）：
    - 更新 `specs/project.md`：填入真实的“一句话目标”“当前技术栈”“实际启动命令”“实际测试/构建命令”。

@@ -29,6 +29,7 @@
    面对存量代码或未摸清的模块，必须先执行 `05-understand-first` 只读摸底；编码修改严格限定在 `plan.md` 声明的“影响范围”内，禁止顺手重构无关文件。
 4. **垂直切片 TDD + 反垃圾代码**  
    按 `plan.md` 逐个切片推进，每个切片严格遵循 **红（先写最小失败验证）→ 绿（最少干净代码跑通）→ 精简整理**。禁止用假数据/硬编码敷衍完成、禁止无意义大段注释、禁止过度抽象和盲目加装重依赖。
+   若当前任务存在多个互不依赖的模块调研、文件完全不重叠的并行切片或收尾独立审查，按 `08-subagent-dispatch` 派发内置子分身（`coach-explorer` / `coach-worker` / `coach-verifier`）提效，并由主助手统一集成验证与存档（若宿主未开放子分身能力则静默退回顺序执行）。
 5. **3 轮熔断 + 每切片自动检查点**  
    每完成 1 个切片并验证通过后，立即运行：
    `node .dev-coach/scripts/checkpoint.mjs save "<切片白话描述>"`  
@@ -47,8 +48,14 @@
   - `05-understand-first`：存量项目只读摸底建档
   - `06-bug-fix`：复现优先 + 最小改动修复 + 回归验证
   - `07-time-machine`：人类可读版本存档与一键安全回退
+  - `08-subagent-dispatch`：子分身并行派发提效（`coach-explorer` / `coach-worker` / `coach-verifier`）
+  - `jiexufenxi`（`/jiexufenxi` / `$jiexufenxi`）：接续开发第 1 阶段，只读分析 GitHub 仓库或本机老项目现状并讨论方向，零污染不改源码
+  - `jiexukaifa`（`/jiexukaifa` / `$jiexukaifa`）：接续开发第 2 阶段，默认本机隐身托管接管（规则存于 `.dev-coach/AGENTS.dev-coach.md`，不改动原 `.gitignore` 与已跟踪 `AGENTS.md`）、创建原始底片快照与独立工作分支、输出《接盘交底报告》与 `specs/`
+  - `gengxin`（`/gengxin` / `$gengxin`）：从 GitHub 源仓库一键检查并同步更新已安装项目的规则、技能与本地工具（保留业务代码、`specs/`、`qa/reports/` 与既有托管模式）
 - **本地零依赖脚本（`.dev-coach/scripts/`）**：
   - `node .dev-coach/scripts/doctor.mjs` — 一键检查环境与适配完整性
   - `node .dev-coach/scripts/spec-check.mjs [slug] [--require-approved]` — 检查文档规范与确认门禁
   - `node .dev-coach/scripts/checkpoint.mjs <save|list|restore> ...` — 人类可读检查点时光机
   - `node .dev-coach/scripts/board.mjs` — 启动本地浏览器可视化进度与时光机面板（`127.0.0.1`）
+  - `node .dev-coach/scripts/continue.mjs <analyze|takeover|mode|clean-check|shell-off> ...` — 两阶段接续开发引擎（只读分析 / 隐身接管 / 切换 `stealth` 与 `managed` 模式 / 交差零污染检查 / 一键脱壳清理）
+  - `node .dev-coach/scripts/update.mjs [check|apply] [--check] [--source <仓库地址>] [--force]` — 检查并同步 GitHub 最新版套件（自动记住来源仓库并执行更新后体检）

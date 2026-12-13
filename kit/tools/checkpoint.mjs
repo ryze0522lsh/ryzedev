@@ -42,6 +42,25 @@ function tryGit(args) {
   }
 }
 
+function isStealthMode() {
+  for (const rel of ['continue-state.json', 'state.json']) {
+    const filePath = path.join(DEV_COACH_DIR, rel);
+    if (!fs.existsSync(filePath)) continue;
+    try {
+      const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+      if (parsed && (parsed.mode === 'stealth' || parsed.hostingMode === 'stealth')) {
+        return true;
+      }
+      if (rel === 'continue-state.json' && parsed && parsed.mode) {
+        return false;
+      }
+    } catch {
+      // ignore malformed state file
+    }
+  }
+  return false;
+}
+
 function ensureStoreExcluded() {
   const excludeRelRes = tryGit(['rev-parse', '--git-path', 'info/exclude']);
   if (excludeRelRes.ok && excludeRelRes.out) {
@@ -52,7 +71,7 @@ function ensureStoreExcluded() {
     const existing = fs.existsSync(excludePath) ? fs.readFileSync(excludePath, 'utf8') : '';
     const lines = existing.split(/\r?\n/).map((line) => line.trim());
     const storeRule = '.dev-coach/checkpoints.json';
-    if (!lines.includes(storeRule)) {
+    if (!lines.includes(storeRule) && !lines.includes('.dev-coach/')) {
       const prefix = existing && !existing.endsWith('\n') ? '\n' : '';
       fs.writeFileSync(excludePath, `${existing}${prefix}${storeRule}\n`, 'utf8');
     }
@@ -241,8 +260,19 @@ function cmdRestore(targetIdRaw) {
   runGit(['read-tree', '--reset', '-u', targetId]);
   ensureStoreExcluded();
 
-  // Remove any leftover untracked non-ignored files outside .dev-coach
-  const cleanRes = tryGit(['clean', '-fd', '--exclude=.dev-coach']);
+  // Remove any leftover untracked non-ignored files outside .dev-coach (and stealth paths)
+  const cleanArgs = ['clean', '-fd', '--exclude=.dev-coach'];
+  if (isStealthMode()) {
+    cleanArgs.push(
+      '--exclude=.cursor',
+      '--exclude=.codex',
+      '--exclude=specs',
+      '--exclude=qa',
+      '--exclude=.dev-coach-tmp',
+      '--exclude=AGENTS.md'
+    );
+  }
+  const cleanRes = tryGit(cleanArgs);
   if (!cleanRes.ok) {
     throw new Error(`清理临时文件失败: ${cleanRes.out}`);
   }

@@ -20,6 +20,10 @@ Dev Coach 解决的核心问题是：**让不熟悉软件工程或 AI 编码规�
    │
    ▼
 [00-auto-router] 意图分流
+   ├─ 接续分析（/jiexufenxi、$jiexufenxi） ──▶ [jiexufenxi] 只读摸底 GitHub/本机老项目 → ≤3 个推荐题对齐方向
+   ├─ 接续接管（/jiexukaifa、$jiexukaifa） ──▶ [jiexukaifa] 底片快照 + 独立分支 + 隐身托管 + 基线试跑 + specs/ + 《接盘交底报告》
+   │                                            └─▶ 确认 specs/active/<slug>/brief.md 后进入 [03-spec-apply]
+   ├─ 套件更新（/gengxin、$gengxin）       ──▶ [gengxin] 调用 update.mjs 检查 GitHub 新版 → 增量同步并保留模式与业务数据
    ├─ 已有项目初探 ──▶ [05-understand-first] 只读摸底 → 更新 specs/project.md & current/
    ├─ 明确故障修复 ──▶ [06-bug-fix] 先复现验证 → 最小根因修复 → 3轮熔断
    ├─ 版本回退/存档 ──▶ [07-time-machine] 调用 checkpoint.mjs 无损切换版本
@@ -77,11 +81,21 @@ specs/
 - **共享规则**：根目录 `AGENTS.md` 使用各自独立的标记区块（`<!-- dev-coach:start/end -->` 与 `<!-- qa-coach:start/end -->`）增量注入，重复部署完全幂等，互不覆盖。
 - **Cursor**：
   - `.cursor/rules/dev-coach.mdc` 与 `.cursor/rules/qa-coach.mdc`（`alwaysApply: true`；`qa-coach.mdc` 仅在触发 `/ceshijiaofu` 时激活测试流程，平时保持静默）
-  - `.cursor/commands/ceshijiaofu.md`（原生 `/` 弹窗命令入口）
-  - `.cursor/skills/<skill-name>/SKILL.md`（8 个开发技能 + `ceshijiaofu` 交付测试技能）
+  - `.cursor/agents/{coach-explorer,coach-worker,coach-verifier}.md`（原生子分身定义：只读侦察、文件隔离并行开发、独立只读审查）
+  - `.cursor/commands/jiexufenxi.md`、`.cursor/commands/jiexukaifa.md`、`.cursor/commands/gengxin.md`、`.cursor/commands/ceshijiaofu.md`（原生 `/` 弹窗命令入口）
+  - `.cursor/skills/<skill-name>/SKILL.md`（12 个开发/接续/更新/子分身派发技能 + `ceshijiaofu` 交付测试技能，共 13 个技能）
 - **Codex**：
-  - `.codex/skills/<skill-name>/SKILL.md`（8 个开发技能 + `ceshijiaofu` 交付测试技能，支持 `$ceshijiaofu` 与 `AGENTS.md` 声明的 `/ceshijiaofu` 触发）
-  - `.codex/config.toml`（仅当目标项目尚无该文件时写入默认安全配置）
+  - `.codex/skills/<skill-name>/SKILL.md`（12 个开发/接续/更新/子分身派发技能 + `ceshijiaofu` 交付测试技能，共 13 个技能，支持 `$jiexufenxi`、`$jiexukaifa`、`$gengxin`、`$ceshijiaofu` 与 `AGENTS.md` 声明的 `/` 命令触发）
+  - `.codex/agents/{coach-explorer,coach-worker,coach-verifier}.toml`（与 `.codex/config.toml` 中的 `[features] multi_agent = true` 与 `[agents.*]` 注册配套）
+  - `.codex/config.toml`（仅当目标项目尚无该文件时写入默认安全与多 Agent 配置）
+
+### 隐身托管（`stealth`）与完整纳管（`managed`）双模式架构
+
+- **本机隐身托管模式（`stealth`，接续开发默认）**：
+  - 通过 `.git/info/exclude` 内的 `# dev-coach-stealth:start` ... `# dev-coach-stealth:end` 区块屏蔽 `.dev-coach/`、`.cursor/`、`.codex/`、`specs/`、`qa/`、`.dev-coach-tmp/`（以及按需屏蔽新建的 `AGENTS.md`），**绝不修改原项目 `.gitignore`**，保持 `git status --porcelain` 干净。
+  - 若原仓库已跟踪（或存在未跟踪的）`AGENTS.md`，绝不破坏或改写原文件，而是将开发与测试守则写入 `.dev-coach/AGENTS.dev-coach.md`，并在 `.dev-coach/backups/AGENTS.md.orig` 与 `.dev-coach/continue-state.json` 记录托管状态。
+- **完整纳管模式（`managed`）**：
+  - 移除 `.git/info/exclude` 隐身排除区块，在根目录 `AGENTS.md` 幂等注入 `<!-- dev-coach:start/end -->` 与 `<!-- qa-coach:start/end -->` 标记区块（保留原内容），适合决定长期将辅助配置提交到团队仓库时使用。
 
 ---
 
@@ -101,12 +115,19 @@ specs/
 1. **`checkpoint.mjs`**：封装 Git 提交与标签（`devcoach-cp-001` 起递增），使用参数数组调用 `execFileSync`，支持自动初始化仓库、无全局 Git 用户配置时兜底本地作者信息、回退前自动创建备份点，且通过 `read-tree` + 新建回退提交保证 **永不进入 detached HEAD 状态**。
 2. **`spec-check.mjs`**：校验 `specs/` 骨架与 `specs/active/<slug>/` 三件套完整性、确认状态及 `plan.md` 切片完成进度。
 3. **`qa-check.mjs`**：校验 `qa/reports/` 目录、交付测试报告必备章节与 `结论` 行一致性（存在未关闭 `P0` 时必须为 `暂不建议交付`，存在未关闭 `P1` 时不得为 `建议交付`），自动忽略 `*-defects*.md` 缺陷单文件，支持 `--require-pass` 与 `--json`。
-4. **`doctor.mjs`**：校验 `.dev-coach/state.json` 中配套 `modules`（`dev` + `qa`）和 `adapters`，一键检查 Node/Git 环境、双端适配文件、目录骨架及工具脚本完备性。
+4. **`doctor.mjs`**：校验 `.dev-coach/state.json` 中配套 `modules`（`dev` + `qa`）和 `adapters`，一键检查 Node/Git 环境、双端适配文件、接续命令/技能（`jiexufenxi` / `jiexukaifa`）、更新命令/技能（`gengxin`）、隐身托管规则副本（`.dev-coach/AGENTS.dev-coach.md`）、目录骨架及工具脚本完备性（含 `continue.mjs` 与 `update.mjs`）。
 5. **`board.mjs`**：仅监听 `127.0.0.1` 的纯离线单页本地看板服务，可直观查看开发阶段、活跃方案、文档预览及一键保存/恢复检查点。
+6. **`continue.mjs`**：零外部依赖两阶段接续开发引擎，提供 5 个子命令：
+   - `analyze`：只读探测远程仓库（系统临时目录浅克隆并在 `finally` 清理）或本地项目，输出结构化现状与外部缓存（不写入目标仓库）；
+   - `takeover`：从套件源仓库调用 `scripts/bootstrap.mjs` 完成远程拉取或本地接入（兼容无 Git、0 提交、脏工作区、detached HEAD 与已跟踪 `AGENTS.md`），打上 `devcoach-orig-snapshot` 快照并创建 `devcoach/continue-*` 独立分支，执行带超时与常驻命令保护的基线试跑，生成可用 `specs/` 与 `.dev-coach/reports/takeover-report.md`（《接盘交底报告》）；
+   - `mode`：在 `stealth` 与 `managed` 模式间无损切换；
+   - `clean-check`：严格扫描残留与 Git 污染（干净退出 `0`，存在残留退出 `1`）；
+   - `shell-off`：将过程资产外部归档后一键清理外壳、恢复原 `AGENTS.md` 与 `.git/info/exclude` 并自动复验 `clean-check`。
+7. **`update.mjs`**：零外部依赖套件更新工具，支持 `check`/`--check` 远端版本检测与 `apply` 安全同步；在系统临时目录浅克隆远端 `dev-coach-kit` 后委托新版 `bootstrap.mjs` 更新受管文件，严格保留业务代码、`specs/`、`qa/reports/`、`.codex/config.toml`、`stealth`/`managed` 托管模式与用户修改过的旧文件，同步 `continue-state.json` 并自动执行 `doctor.mjs` 体检。
 
 ---
 
 ## 7. 套件源仓库自检与 E2E 验证（`scripts/`）
 
-- **`scripts/repo-check.mjs`**：校验 `kit/` 与 `qa-kit/` 全部必需文件、`.mjs` 语法（`node --check`）、8 个开发技能与 `ceshijiaofu` 测试技能 frontmatter、`ceshijiaofu` R1/R2/R3 红线约束、零外部依赖、零禁用词及所有工具 `--help` 可用性（对应 `npm run check` / `npm run audit` / `npm run doctor`）。
-- **`scripts/e2e-test.mjs`**：在隔离临时目录中执行本地克隆与 `BOOTSTRAP.md` 自动部署，覆盖新项目、已有项目幂等接管、单端 `--agents`、配套 `dev + qa` 部署与 `--modules` 参数拦截、`spec-check.mjs`、`qa-check.mjs` 门禁全分支、`doctor.mjs` 负向校验、`checkpoint.mjs` 时光机及 `board.mjs` HTTP 接口冒烟测试（对应 `npm run e2e` / `npm test`）。
+- **`scripts/repo-check.mjs`**：校验 `kit/` 与 `qa-kit/` 全部必需文件（含 `kit/agents/{cursor,codex}/`、`kit/commands/{jiexufenxi,jiexukaifa,gengxin}.md`、`kit/tools/continue.mjs` 与 `kit/tools/update.mjs`）、`.mjs` 语法（`node --check`）、12 个开发/接续/更新/子分身派发技能 + `ceshijiaofu` 测试技能 frontmatter、`ceshijiaofu` R1/R2/R3 红线约束、零外部依赖、零禁用词及所有工具 `--help` 可用性（对应 `npm run check` / `npm run audit` / `npm run doctor`）。
+- **`scripts/e2e-test.mjs` & `scripts/e2e-continue.mjs`**：支持 `--suite=all|existing|continue` 与 `--existing-only`，在隔离临时目录中执行既有 Dev+QA 与更新全链路回归（Steps 0–8）以及基于本地模拟裸仓库与多类老项目夹具的接续开发端到端回归测试（对应 `npm run e2e` / `npm test`）。

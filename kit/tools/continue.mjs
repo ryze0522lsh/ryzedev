@@ -1,0 +1,2932 @@
+#!/usr/bin/env node
+import fs from 'node:fs';
+import path from 'node:path';
+import os from 'node:os';
+import crypto from 'node:crypto';
+import { execFileSync, spawn } from 'node:child_process';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const KIT_ROOT_CANDIDATE = path.resolve(__dirname, '../..');
+
+const DEV_START_MARKER = '<!-- dev-coach:start -->';
+const DEV_END_MARKER = '<!-- dev-coach:end -->';
+const QA_START_MARKER = '<!-- qa-coach:start -->';
+const QA_END_MARKER = '<!-- qa-coach:end -->';
+
+const STEALTH_START_MARKER = '# dev-coach-stealth:start';
+const STEALTH_END_MARKER = '# dev-coach-stealth:end';
+const STEALTH_EXCLUDE_RULES = [
+  '.dev-coach/',
+  '.cursor/',
+  '.codex/',
+  'specs/',
+  'qa/',
+  '.dev-coach-tmp/',
+];
+
+const SNAPSHOT_TAG = 'devcoach-orig-snapshot';
+const SUPPORTED_MODES = new Set(['stealth', 'managed']);
+const SUPPORTED_AGENTS = new Set(['cursor', 'codex']);
+const SKIP_WALK_DIRS = new Set([
+  '.git',
+  'node_modules',
+  '.venv',
+  'venv',
+  '__pycache__',
+  'dist',
+  'build',
+  '.next',
+  'target',
+]);
+
+const KNOWN_CLI_FLAGS = new Set([
+  '--source',
+  '--target',
+  '--base-dir',
+  '--direction',
+  '--mode',
+  '--set',
+  '--agents',
+  '--archive-dir',
+  '--skip-probe',
+  '--json',
+  '--help',
+  '-h',
+]);
+
+const KNOWN_KIT_FILES = [
+  '.cursor/rules/dev-coach.mdc',
+  '.cursor/rules/qa-coach.mdc',
+  '.cursor/commands/ceshijiaofu.md',
+  '.cursor/commands/gengxin.md',
+  '.cursor/commands/jiexufenxi.md',
+  '.cursor/commands/jiexukaifa.md',
+  '.cursor/skills/00-auto-router/SKILL.md',
+  '.cursor/skills/01-grill-beginner/SKILL.md',
+  '.cursor/skills/02-spec-propose/SKILL.md',
+  '.cursor/skills/03-spec-apply/SKILL.md',
+  '.cursor/skills/04-spec-archive/SKILL.md',
+  '.cursor/skills/05-understand-first/SKILL.md',
+  '.cursor/skills/06-bug-fix/SKILL.md',
+  '.cursor/skills/07-time-machine/SKILL.md',
+  '.cursor/skills/08-subagent-dispatch/SKILL.md',
+  '.cursor/skills/ceshijiaofu/SKILL.md',
+  '.cursor/skills/gengxin/SKILL.md',
+  '.cursor/skills/jiexufenxi/SKILL.md',
+  '.cursor/skills/jiexukaifa/SKILL.md',
+  '.cursor/agents/coach-explorer.md',
+  '.cursor/agents/coach-worker.md',
+  '.cursor/agents/coach-verifier.md',
+  '.codex/skills/00-auto-router/SKILL.md',
+  '.codex/skills/01-grill-beginner/SKILL.md',
+  '.codex/skills/02-spec-propose/SKILL.md',
+  '.codex/skills/03-spec-apply/SKILL.md',
+  '.codex/skills/04-spec-archive/SKILL.md',
+  '.codex/skills/05-understand-first/SKILL.md',
+  '.codex/skills/06-bug-fix/SKILL.md',
+  '.codex/skills/07-time-machine/SKILL.md',
+  '.codex/skills/08-subagent-dispatch/SKILL.md',
+  '.codex/skills/ceshijiaofu/SKILL.md',
+  '.codex/skills/gengxin/SKILL.md',
+  '.codex/skills/jiexufenxi/SKILL.md',
+  '.codex/skills/jiexukaifa/SKILL.md',
+  '.codex/agents/coach-explorer.toml',
+  '.codex/agents/coach-worker.toml',
+  '.codex/agents/coach-verifier.toml',
+  'specs/current/baseline.md',
+  'specs/current/README.md',
+  'specs/active/README.md',
+  'specs/archive/README.md',
+  'qa/reports/README.md',
+];
+
+function normalizePathSlashes(p) {
+  return p.replace(/\\/g, '/');
+}
+
+function normalizeDir(p) {
+  const resolved = fs.existsSync(p) ? fs.realpathSync(p) : path.resolve(p);
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+}
+
+function isSameDir(a, b) {
+  return normalizeDir(a) === normalizeDir(b);
+}
+
+function isSubDir(targetPath, parentPath) {
+  const targetNorm = normalizeDir(targetPath);
+  const parentNorm = normalizeDir(parentPath);
+  const rel = path.relative(parentNorm, targetNorm);
+  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+}
+
+function isKitSourceRepo(dir) {
+  const pkgPath = path.join(dir, 'package.json');
+  const bootstrapPath = path.join(dir, 'scripts', 'bootstrap.mjs');
+  const doctorSrcPath = path.join(dir, 'kit', 'tools', 'doctor.mjs');
+  const entrySrcPath = path.join(dir, 'kit', 'rules', 'agents-entry.md');
+  if (
+    !fs.existsSync(pkgPath) ||
+    !fs.existsSync(bootstrapPath) ||
+    !fs.existsSync(doctorSrcPath) ||
+    !fs.existsSync(entrySrcPath)
+  ) {
+    return false;
+  }
+  try {
+    const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
+    return Boolean(pkg && pkg.name === 'dev-coach-kit');
+  } catch {
+    return false;
+  }
+}
+
+function assertNotKitRepo(dir) {
+  if (
+    isKitSourceRepo(dir) ||
+    (isKitSourceRepo(KIT_ROOT_CANDIDATE) &&
+      (isSameDir(dir, KIT_ROOT_CANDIDATE) || isSubDir(dir, KIT_ROOT_CANDIDATE)))
+  ) {
+    throw new Error(`禁止对 dev-coach-kit 源套件仓库执行修改操作（${dir}）`);
+  }
+}
+
+function buildGitEnv(extraEnv = {}) {
+  return {
+    ...process.env,
+    GIT_TERMINAL_PROMPT: '0',
+    GCM_INTERACTIVE: 'never',
+    ...extraEnv,
+  };
+}
+
+function runGit(cwd, args, options = {}) {
+  try {
+    return execFileSync('git', ['-c', 'core.quotepath=false', ...args], {
+      cwd,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+      ...options,
+      env: buildGitEnv(options.env),
+    }).trimEnd();
+  } catch (err) {
+    const stderr = err.stderr ? String(err.stderr).trim() : '';
+    const stdout = err.stdout ? String(err.stdout).trim() : '';
+    const detail = stderr || stdout || err.message;
+    throw new Error(`Git 执行失败 (${args.join(' ')}): ${detail}`);
+  }
+}
+
+function tryGit(cwd, args, options = {}) {
+  try {
+    return {
+      ok: true,
+      out: execFileSync('git', ['-c', 'core.quotepath=false', ...args], {
+        cwd,
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'pipe'],
+        ...options,
+        env: buildGitEnv(options.env),
+      }).trimEnd(),
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      out: err.stderr ? String(err.stderr).trim() : err.message || '',
+    };
+  }
+}
+
+function tryGitRaw(cwd, args, options = {}) {
+  try {
+    return {
+      ok: true,
+      out: execFileSync('git', ['-c', 'core.quotepath=false', ...args], {
+        cwd,
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'pipe'],
+        ...options,
+        env: buildGitEnv(options.env),
+      }),
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      out: err.stderr ? String(err.stderr).trim() : err.message || '',
+    };
+  }
+}
+
+function isGitRepoRoot(dir) {
+  const inside = tryGit(dir, ['rev-parse', '--is-inside-work-tree']);
+  if (!inside.ok || inside.out !== 'true') return false;
+  const top = tryGit(dir, ['rev-parse', '--show-toplevel']);
+  return top.ok && isSameDir(top.out, dir);
+}
+
+function hasHeadCommit(dir) {
+  return tryGit(dir, ['rev-parse', '--verify', 'HEAD']).ok;
+}
+
+function getDefaultBranch(dir) {
+  const sym = tryGit(dir, ['symbolic-ref', '--short', 'HEAD']);
+  if (sym.ok && sym.out) return sym.out;
+  const remoteHead = tryGit(dir, ['symbolic-ref', '--short', 'refs/remotes/origin/HEAD']);
+  if (remoteHead.ok && remoteHead.out) {
+    return remoteHead.out.replace(/^origin\//, '');
+  }
+  const abbrev = tryGit(dir, ['rev-parse', '--abbrev-ref', 'HEAD']);
+  if (abbrev.ok && abbrev.out && abbrev.out !== 'HEAD') {
+    return abbrev.out;
+  }
+  return null;
+}
+
+function parseStatusPorcelain(dir) {
+  const res = tryGitRaw(dir, ['status', '--porcelain', '-uall', '-z']);
+  if (!res.ok || !res.out) return [];
+  const tokens = res.out.split('\0');
+  const entries = [];
+  for (let i = 0; i < tokens.length; i += 1) {
+    const token = tokens[i];
+    if (!token || token.length < 4) continue;
+    const status = token.slice(0, 2);
+    const filePath = normalizePathSlashes(token.slice(3));
+    entries.push({ status, path: filePath });
+    if (status[0] === 'R' || status[0] === 'C') {
+      i += 1;
+      const origPath = tokens[i] ? normalizePathSlashes(tokens[i]) : '';
+      if (origPath) {
+        entries.push({ status, path: origPath });
+      }
+    }
+  }
+  return entries;
+}
+
+function isPathTracked(dir, relPath) {
+  return tryGit(dir, ['ls-files', '--error-unmatch', '--', normalizePathSlashes(relPath)]).ok;
+}
+
+function isPathInHead(dir, relPath) {
+  if (!hasHeadCommit(dir)) return false;
+  return tryGit(dir, ['cat-file', '-e', `HEAD:${normalizePathSlashes(relPath)}`]).ok;
+}
+
+function hasAgentsKitMarkers(content) {
+  if (!content || typeof content !== 'string') return false;
+  return (
+    content.includes(DEV_START_MARKER) ||
+    content.includes(DEV_END_MARKER) ||
+    content.includes(QA_START_MARKER) ||
+    content.includes(QA_END_MARKER)
+  );
+}
+
+function getStagedFileContent(dir, relPath) {
+  const res = tryGitRaw(dir, ['show', `:${normalizePathSlashes(relPath)}`]);
+  return res.ok ? res.out : null;
+}
+
+function getCommitIdentityArgs(dir) {
+  const nameRes = tryGit(dir, ['config', 'user.name']);
+  const emailRes = tryGit(dir, ['config', 'user.email']);
+  const args = [];
+  if (!nameRes.ok || !nameRes.out) {
+    args.push('-c', 'user.name=Dev Coach');
+  }
+  if (!emailRes.ok || !emailRes.out) {
+    args.push('-c', 'user.email=dev-coach@local');
+  }
+  return args;
+}
+
+function getExcludeFilePath(dir) {
+  const res = tryGit(dir, ['rev-parse', '--git-path', 'info/exclude']);
+  if (!res.ok || !res.out) return null;
+  return path.isAbsolute(res.out) ? res.out : path.join(dir, res.out);
+}
+
+function upsertStealthExclude(dir) {
+  const excludePath = getExcludeFilePath(dir);
+  if (!excludePath) return;
+  fs.mkdirSync(path.dirname(excludePath), { recursive: true });
+  const existing = fs.existsSync(excludePath) ? fs.readFileSync(excludePath, 'utf8') : '';
+  const cleaned = removeStealthExcludeFromText(existing);
+  const block = [STEALTH_START_MARKER, ...STEALTH_EXCLUDE_RULES, STEALTH_END_MARKER].join('\n');
+  const next = cleaned ? `${cleaned.trimEnd()}\n\n${block}\n` : `${block}\n`;
+  fs.writeFileSync(excludePath, next, 'utf8');
+}
+
+function removeStealthExcludeFromText(content) {
+  let out = content;
+  while (true) {
+    const startIdx = out.indexOf(STEALTH_START_MARKER);
+    if (startIdx === -1) break;
+    const endIdx = out.indexOf(STEALTH_END_MARKER, startIdx + STEALTH_START_MARKER.length);
+    if (endIdx === -1) break;
+    const before = out.slice(0, startIdx).trimEnd();
+    const after = out.slice(endIdx + STEALTH_END_MARKER.length).trimStart();
+    if (before && after) {
+      out = `${before}\n\n${after}`;
+    } else if (before) {
+      out = before;
+    } else if (after) {
+      out = after;
+    } else {
+      out = '';
+    }
+  }
+  const filteredLines = out
+    .split(/\r?\n/)
+    .filter((line) => line.trim() !== '.dev-coach/checkpoints.json');
+  const joined = filteredLines.join('\n').trim();
+  return joined ? `${joined}\n` : '';
+}
+
+function cleanStealthExclude(dir) {
+  const excludePath = getExcludeFilePath(dir);
+  if (!excludePath || !fs.existsSync(excludePath)) return;
+  const existing = fs.readFileSync(excludePath, 'utf8');
+  const cleaned = removeStealthExcludeFromText(existing);
+  fs.writeFileSync(excludePath, cleaned, 'utf8');
+}
+
+function stripAgentsBlocks(content) {
+  let out = content;
+  for (const [startMarker, endMarker] of [
+    [DEV_START_MARKER, DEV_END_MARKER],
+    [QA_START_MARKER, QA_END_MARKER],
+  ]) {
+    while (true) {
+      const startIdx = out.indexOf(startMarker);
+      if (startIdx === -1) break;
+      const endIdx = out.indexOf(endMarker, startIdx + startMarker.length);
+      if (endIdx === -1) break;
+      const before = out.slice(0, startIdx).trimEnd();
+      const after = out.slice(endIdx + endMarker.length).trimStart();
+      if (before && after) {
+        out = `${before}\n\n${after}`;
+      } else if (before) {
+        out = before;
+      } else if (after) {
+        out = after;
+      } else {
+        out = '';
+      }
+    }
+  }
+  return out.trim() ? `${out.trimEnd()}\n` : '';
+}
+
+function injectAgentsBlock(targetRoot, startMarker, endMarker, entryContent) {
+  const agentsPath = path.join(targetRoot, 'AGENTS.md');
+  const block = `${startMarker}\n${entryContent.trimEnd()}\n${endMarker}`;
+  let nextContent = '';
+  if (!fs.existsSync(agentsPath)) {
+    nextContent = `${block}\n`;
+  } else {
+    const existing = fs.readFileSync(agentsPath, 'utf8');
+    const startIdx = existing.indexOf(startMarker);
+    const endIdx = existing.indexOf(endMarker);
+    if (startIdx !== -1 && endIdx !== -1 && endIdx > startIdx) {
+      const before = existing.slice(0, startIdx).trimEnd();
+      const after = existing.slice(endIdx + endMarker.length).trimStart();
+      const parts = [];
+      if (before) parts.push(before);
+      parts.push(block);
+      if (after) parts.push(after);
+      nextContent = parts.join('\n\n') + '\n';
+    } else {
+      const trimmed = existing.trimEnd();
+      nextContent = trimmed ? `${trimmed}\n\n${block}\n` : `${block}\n`;
+    }
+  }
+  fs.writeFileSync(agentsPath, nextContent, 'utf8');
+}
+
+function extractMarkerBlock(content, startMarker, endMarker) {
+  const startIdx = content.indexOf(startMarker);
+  if (startIdx === -1) return null;
+  const endIdx = content.indexOf(endMarker, startIdx + startMarker.length);
+  if (endIdx === -1) return null;
+  return content.slice(startIdx + startMarker.length, endIdx).trim();
+}
+
+function isRemoteUrlPattern(raw) {
+  if (/^[a-zA-Z]:[\\/]/.test(raw)) return false;
+  if (/^(https?|ssh|git|file):\/\//i.test(raw)) return true;
+  if (/^[a-zA-Z0-9._-]+@[a-zA-Z0-9._-]+:.+/.test(raw)) return true;
+  return false;
+}
+
+function classifySource(rawSource) {
+  const raw = String(rawSource || '').trim();
+  if (!raw) {
+    throw new Error('--source 不能为空');
+  }
+  if (isRemoteUrlPattern(raw)) {
+    return {
+      raw,
+      sourceType: 'remote',
+      isBareLocal: false,
+      absPath: null,
+      canonicalSource: raw.replace(/[\\/]+$/, ''),
+      repoName: deriveRepoName(raw),
+    };
+  }
+  const abs = path.resolve(raw);
+  if (!fs.existsSync(abs)) {
+    throw new Error(`源路径不存在: ${rawSource}`);
+  }
+  if (!fs.statSync(abs).isDirectory()) {
+    throw new Error(`源路径不是目录: ${rawSource}`);
+  }
+  const real = fs.realpathSync(abs);
+  const canonical = process.platform === 'win32' ? real.toLowerCase() : real;
+  const isBare = tryGit(abs, ['rev-parse', '--is-bare-repository']);
+  const isInside = tryGit(abs, ['rev-parse', '--is-inside-work-tree']);
+  const bareRepo = isBare.ok && isBare.out === 'true' && (!isInside.ok || isInside.out !== 'true');
+  return {
+    raw,
+    sourceType: bareRepo ? 'remote' : 'local',
+    isBareLocal: bareRepo,
+    absPath: abs,
+    canonicalSource: canonical,
+    repoName: deriveRepoName(abs),
+  };
+}
+
+function deriveRepoName(rawSource) {
+  const trimmed = String(rawSource || '').trim().replace(/[\\/]+$/, '');
+  let seg = '';
+  if (/^(https?|ssh|git|file):\/\//i.test(trimmed)) {
+    try {
+      const url = new URL(trimmed);
+      const parts = url.pathname.split('/').filter(Boolean);
+      seg = parts[parts.length - 1] || '';
+    } catch {
+      const parts = trimmed.split('/').filter(Boolean);
+      seg = parts[parts.length - 1] || '';
+    }
+    try {
+      seg = decodeURIComponent(seg);
+    } catch {
+      // 保留原始片段（非法百分号编码回退）
+    }
+    seg = seg.replace(/[\\/]+/g, '-');
+  } else if (/^[a-zA-Z0-9._-]+@[a-zA-Z0-9._-]+:.+/.test(trimmed) && !/^[a-zA-Z]:[\\/]/.test(trimmed)) {
+    const afterColon = trimmed.split(':').slice(1).join(':');
+    const parts = afterColon.split('/').filter(Boolean);
+    seg = parts[parts.length - 1] || '';
+    try {
+      seg = decodeURIComponent(seg);
+    } catch {
+      // 保留原始片段
+    }
+    seg = seg.replace(/[\\/]+/g, '-');
+  } else {
+    seg = path.basename(path.resolve(trimmed));
+  }
+  seg = seg.replace(/\.git$/i, '').trim();
+  if (!seg || seg === '.' || seg === '..') {
+    return 'project';
+  }
+  return seg;
+}
+
+function getCacheFilePath(canonicalSource) {
+  const cacheKey = crypto.createHash('sha256').update(canonicalSource).digest('hex').slice(0, 16);
+  const cacheDir = path.join(os.tmpdir(), 'dev-coach-continue-cache');
+  return {
+    cacheKey,
+    cacheDir,
+    cachePath: path.join(cacheDir, `${cacheKey}.json`),
+  };
+}
+
+function hasCommandOnPath(cmd) {
+  const probe = process.platform === 'win32' ? 'where' : 'which';
+  try {
+    execFileSync(probe, [cmd], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+      timeout: 3000,
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function readJsonFileSafe(filePath) {
+  if (!fs.existsSync(filePath)) return null;
+  try {
+    return JSON.parse(fs.readFileSync(filePath, 'utf8'));
+  } catch {
+    return null;
+  }
+}
+
+function detectPackageManager(dir) {
+  if (fs.existsSync(path.join(dir, 'pnpm-lock.yaml'))) return 'pnpm';
+  if (fs.existsSync(path.join(dir, 'yarn.lock'))) return 'yarn';
+  if (fs.existsSync(path.join(dir, 'bun.lockb')) || fs.existsSync(path.join(dir, 'bun.lock'))) {
+    return 'bun';
+  }
+  return 'npm';
+}
+
+function formatCommandArg(arg) {
+  const str = String(arg);
+  if (!/[\s"']/.test(str)) return str;
+  return `"${str.replace(/"/g, '\\"')}"`;
+}
+
+function tokenizeCommandArgs(cmdStr) {
+  const tokens = [];
+  let current = '';
+  let quote = null;
+  let hasToken = false;
+  const text = String(cmdStr || '');
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i];
+    if (quote) {
+      if (ch === '\\' && quote === '"' && i + 1 < text.length && text[i + 1] === '"') {
+        current += '"';
+        i += 1;
+      } else if (ch === quote) {
+        quote = null;
+      } else {
+        current += ch;
+      }
+    } else if (ch === '"' || ch === "'") {
+      quote = ch;
+      hasToken = true;
+    } else if (/\s/.test(ch)) {
+      if (hasToken) {
+        tokens.push(current);
+        current = '';
+        hasToken = false;
+      }
+    } else {
+      current += ch;
+      hasToken = true;
+    }
+  }
+  if (hasToken) {
+    tokens.push(current);
+  }
+  return tokens;
+}
+
+function formatPmScript(pm, scriptName) {
+  if (scriptName === 'start' || scriptName === 'test') {
+    return pm === 'yarn' ? `yarn ${scriptName}` : `${pm} ${scriptName}`;
+  }
+  return pm === 'yarn' ? `yarn ${scriptName}` : `${pm} run ${scriptName}`;
+}
+
+function findMatchingFiles(dir, maxDepth = 2) {
+  const results = [];
+  function walk(current, depth) {
+    if (depth > maxDepth) return;
+    let entries;
+    try {
+      entries = fs.readdirSync(current, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      if (SKIP_WALK_DIRS.has(entry.name)) continue;
+      const full = path.join(current, entry.name);
+      const rel = normalizePathSlashes(path.relative(dir, full));
+      if (entry.isFile()) {
+        results.push(rel);
+      } else if (entry.isDirectory()) {
+        walk(full, depth + 1);
+      }
+    }
+  }
+  walk(dir, 0);
+  return results;
+}
+
+function extractReadmePurpose(dir) {
+  const candidates = ['README.md', 'readme.md', 'README.zh-CN.md', 'README.txt'];
+  for (const name of candidates) {
+    const p = path.join(dir, name);
+    if (!fs.existsSync(p)) continue;
+    const raw = fs.readFileSync(p, 'utf8');
+    const lines = raw.split(/\r?\n/);
+    const para = [];
+    for (const line of lines) {
+      const trimmed = line.trim();
+      if (!trimmed) {
+        if (para.length > 0) break;
+        continue;
+      }
+      if (
+        trimmed.startsWith('#') ||
+        trimmed.startsWith('![') ||
+        trimmed.startsWith('[![') ||
+        trimmed.startsWith('<img') ||
+        trimmed.startsWith('---')
+      ) {
+        continue;
+      }
+      para.push(trimmed);
+    }
+    if (para.length > 0) {
+      return para.join(' ').slice(0, 200);
+    }
+  }
+  return '';
+}
+
+function inspectDirectory(inspectDir, rawSource, sourceType, repoName, direction) {
+  const isGit = isGitRepoRoot(inspectDir);
+  const hasCommits = isGit && hasHeadCommit(inspectDir);
+  const defaultBranch = isGit ? getDefaultBranch(inspectDir) : null;
+  const dirtyFiles = isGit ? parseStatusPorcelain(inspectDir) : [];
+  const hasDirtyChanges = dirtyFiles.length > 0;
+  const hasTrackedAgents =
+    isGit && (hasCommits ? isPathInHead(inspectDir, 'AGENTS.md') : isPathTracked(inspectDir, 'AGENTS.md'));
+
+  const topEntries = fs
+    .readdirSync(inspectDir, { withFileTypes: true })
+    .filter((d) => !SKIP_WALK_DIRS.has(d.name))
+    .sort((a, b) => {
+      if (a.isDirectory() !== b.isDirectory()) return a.isDirectory() ? -1 : 1;
+      return a.name.localeCompare(b.name);
+    })
+    .slice(0, 30)
+    .map((d) => (d.isDirectory() ? `${d.name}/` : d.name));
+
+  const pkg = readJsonFileSafe(path.join(inspectDir, 'package.json'));
+  const pyprojectPath = path.join(inspectDir, 'pyproject.toml');
+  const pyprojectRaw = fs.existsSync(pyprojectPath) ? fs.readFileSync(pyprojectPath, 'utf8') : '';
+  const hasRequirements = fs.existsSync(path.join(inspectDir, 'requirements.txt'));
+  const hasGoMod = fs.existsSync(path.join(inspectDir, 'go.mod'));
+  const hasCargoToml = fs.existsSync(path.join(inspectDir, 'Cargo.toml'));
+  const hasTsConfig = fs.existsSync(path.join(inspectDir, 'tsconfig.json'));
+  const hasIndexHtml = fs.existsSync(path.join(inspectDir, 'index.html'));
+  const allFiles = findMatchingFiles(inspectDir, 2);
+
+  const techStack = [];
+  if (pkg) {
+    techStack.push('Node.js');
+    const allDeps = {
+      ...(pkg.dependencies || {}),
+      ...(pkg.devDependencies || {}),
+    };
+    if (hasTsConfig || allDeps.typescript) techStack.push('TypeScript');
+    if (allDeps.next) techStack.push('Next.js');
+    if (allDeps.react) techStack.push('React');
+    if (allDeps.vue) techStack.push('Vue');
+    if (allDeps.vite) techStack.push('Vite');
+    if (allDeps.express) techStack.push('Express');
+    if (allDeps.fastify) techStack.push('Fastify');
+    if (allDeps.tailwindcss) techStack.push('Tailwind CSS');
+  }
+  if (pyprojectRaw || hasRequirements || allFiles.some((f) => f.endsWith('.py'))) {
+    techStack.push('Python');
+  }
+  if (hasGoMod || allFiles.some((f) => f.endsWith('.go'))) {
+    techStack.push('Go');
+  }
+  if (hasCargoToml || allFiles.some((f) => f.endsWith('.rs'))) {
+    techStack.push('Rust');
+  }
+  if (hasIndexHtml && !pkg) {
+    techStack.push('HTML/CSS/JS');
+  }
+  if (techStack.length === 0) {
+    techStack.push('待进一步识别（通用代码仓库）');
+  }
+
+  let purpose = '';
+  if (pkg && typeof pkg.description === 'string' && pkg.description.trim()) {
+    purpose = pkg.description.trim();
+  } else if (pyprojectRaw) {
+    const descMatch = /^\s*description\s*=\s*["']([^"']+)["']/m.exec(pyprojectRaw);
+    if (descMatch) purpose = descMatch[1].trim();
+  }
+  if (!purpose) {
+    purpose = extractReadmePurpose(inspectDir);
+  }
+  if (!purpose) {
+    purpose = `${repoName} 项目（主要技术栈：${techStack.join(' + ')}）`;
+  }
+
+  const commands = { install: null, dev: null, build: null, test: null };
+  const pm = detectPackageManager(inspectDir);
+  const pkgHasDeps = Boolean(
+    pkg &&
+      ((pkg.dependencies && Object.keys(pkg.dependencies).length > 0) ||
+        (pkg.devDependencies && Object.keys(pkg.devDependencies).length > 0))
+  );
+
+  if (pkg) {
+    const scripts = pkg.scripts && typeof pkg.scripts === 'object' ? pkg.scripts : {};
+    if (pkgHasDeps) {
+      commands.install = `${pm} install`;
+    }
+    if (typeof scripts.dev === 'string' && scripts.dev.trim()) {
+      commands.dev = formatPmScript(pm, 'dev');
+    } else if (typeof scripts.start === 'string' && scripts.start.trim()) {
+      commands.dev = formatPmScript(pm, 'start');
+    } else {
+      const nodeEntry = ['server.js', 'server.mjs', 'index.js', 'index.mjs', 'app.js', 'src/index.js'].find(
+        (f) => fs.existsSync(path.join(inspectDir, f))
+      );
+      if (nodeEntry) commands.dev = `node ${nodeEntry}`;
+    }
+
+    if (typeof scripts.build === 'string' && scripts.build.trim()) {
+      commands.build = formatPmScript(pm, 'build');
+    } else if (hasTsConfig) {
+      commands.build = 'npx tsc --noEmit';
+    }
+
+    if (
+      typeof scripts.test === 'string' &&
+      scripts.test.trim() &&
+      !/no test specified/i.test(scripts.test)
+    ) {
+      commands.test = formatPmScript(pm, 'test');
+    } else {
+      const jsTestFiles = allFiles.filter(
+        (f) => /\.(test|spec)\.(js|mjs|cjs)$/i.test(f)
+      );
+      if (jsTestFiles.length > 0) {
+        commands.test = `node --test ${jsTestFiles.slice(0, 5).map(formatCommandArg).join(' ')}`;
+      }
+    }
+  } else if (hasRequirements || pyprojectRaw || techStack.includes('Python')) {
+    if (hasRequirements) commands.install = 'pip install -r requirements.txt';
+    else if (pyprojectRaw) commands.install = 'pip install -e .';
+    const pyEntry = ['app.py', 'main.py', 'manage.py', 'src/main.py'].find((f) =>
+      fs.existsSync(path.join(inspectDir, f))
+    );
+    if (pyEntry) commands.dev = `python ${pyEntry}`;
+    if (allFiles.some((f) => /(?:^|\/)test_.*\.py$|_test\.py$/i.test(f))) {
+      commands.test = hasCommandOnPath('pytest') ? 'pytest' : 'python -m unittest';
+    }
+  } else if (hasGoMod) {
+    commands.build = 'go build ./...';
+    commands.test = 'go test ./...';
+  } else if (hasCargoToml) {
+    commands.build = 'cargo build';
+    commands.test = 'cargo test';
+  }
+
+  const envGaps = [];
+  if (pkgHasDeps && !fs.existsSync(path.join(inspectDir, 'node_modules'))) {
+    envGaps.push('缺少 node_modules 依赖目录（需先安装项目依赖）');
+  }
+  const envTemplates = ['.env.example', '.env.sample', '.env.template'];
+  const foundEnvTemplate = envTemplates.find((f) => fs.existsSync(path.join(inspectDir, f)));
+  if (foundEnvTemplate && !fs.existsSync(path.join(inspectDir, '.env'))) {
+    envGaps.push(`存在环境变量模板 ${foundEnvTemplate}，但尚未创建本地 .env 配置文件`);
+  }
+  if (
+    (hasRequirements || pyprojectRaw) &&
+    !fs.existsSync(path.join(inspectDir, '.venv')) &&
+    !fs.existsSync(path.join(inspectDir, 'venv'))
+  ) {
+    envGaps.push('未检测到本地 Python 虚拟环境（.venv / venv）');
+  }
+  if (techStack.includes('Node.js') && !hasCommandOnPath('node')) {
+    envGaps.push('系统 PATH 中未检测到 node 运行时');
+  }
+  if (techStack.includes('Python') && !hasCommandOnPath('python') && !hasCommandOnPath('python3')) {
+    envGaps.push('系统 PATH 中未检测到 python / python3 运行时');
+  }
+  if (hasGoMod && !hasCommandOnPath('go')) {
+    envGaps.push('系统 PATH 中未检测到 go 编译工具链');
+  }
+  if (hasCargoToml && !hasCommandOnPath('cargo')) {
+    envGaps.push('系统 PATH 中未检测到 cargo / Rust 工具链');
+  }
+
+  const existingIssues = [];
+  if (!isGit) {
+    existingIssues.push('当前目录尚未初始化 Git 版本控制');
+  } else if (!hasCommits) {
+    existingIssues.push('当前 Git 仓库为 0 提交空仓库');
+  }
+  if (hasDirtyChanges) {
+    existingIssues.push(`原仓库工作区存在 ${dirtyFiles.length} 项未提交修改`);
+  }
+  if (hasTrackedAgents) {
+    existingIssues.push('原仓库已跟踪 AGENTS.md，默认隐身托管模式将保持原文件不变');
+  }
+  if (!commands.test) {
+    existingIssues.push('项目暂无明确的自动化测试脚本或测试用例');
+  }
+  if (
+    !fs.existsSync(path.join(inspectDir, 'README.md')) &&
+    !fs.existsSync(path.join(inspectDir, 'readme.md'))
+  ) {
+    existingIssues.push('项目根目录缺少 README.md 说明文档');
+  }
+
+  const suggestedDirections = [];
+  if (direction && direction.trim()) {
+    suggestedDirections.push(`按既定方向推进：${direction.trim()}`);
+  }
+  if (envGaps.length > 0 || !commands.test) {
+    suggestedDirections.push('先补齐运行环境缺口并跑通基础功能，再补充核心回归测试');
+  } else {
+    suggestedDirections.push('先巩固现有核心功能与测试覆盖，再按需求增量扩展新特性');
+  }
+  suggestedDirections.push('保持原仓库代码结构与外部约定不变，通过轻量规格逐步切片迭代');
+
+  return {
+    source: rawSource,
+    sourceType,
+    repoName,
+    defaultBranch,
+    isGit,
+    hasCommits,
+    hasDirtyChanges,
+    dirtyFiles,
+    hasTrackedAgents,
+    purpose,
+    techStack,
+    layout: {
+      topLevel: topEntries,
+      hasPackageJson: Boolean(pkg),
+      hasReadme:
+        fs.existsSync(path.join(inspectDir, 'README.md')) ||
+        fs.existsSync(path.join(inspectDir, 'readme.md')),
+      hasTestsDir:
+        fs.existsSync(path.join(inspectDir, 'test')) ||
+        fs.existsSync(path.join(inspectDir, 'tests')),
+      hasSrcDir: fs.existsSync(path.join(inspectDir, 'src')),
+    },
+    commands,
+    scriptBodies:
+      pkg && pkg.scripts && typeof pkg.scripts === 'object'
+        ? {
+            test: typeof pkg.scripts.test === 'string' ? pkg.scripts.test : '',
+            build: typeof pkg.scripts.build === 'string' ? pkg.scripts.build : '',
+          }
+        : { test: '', build: '' },
+    envGaps,
+    existingIssues,
+    suggestedDirections,
+  };
+}
+
+function runAnalyze(opts) {
+  const src = classifySource(opts.source);
+  let analysis;
+  if (src.sourceType === 'remote') {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dev-coach-analyze-'));
+    const cloneSource = src.isBareLocal ? src.absPath : src.raw;
+    try {
+      const cloneTarget = path.join(tmpDir, 'repo');
+      const shallow = tryGit(tmpDir, ['clone', '--depth', '1', cloneSource, cloneTarget], {
+        timeout: 60000,
+      });
+      if (!shallow.ok) {
+        runGit(tmpDir, ['clone', cloneSource, cloneTarget], { timeout: 60000 });
+      }
+      analysis = inspectDirectory(
+        cloneTarget,
+        opts.source,
+        src.sourceType,
+        src.repoName,
+        opts.direction
+      );
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
+    }
+  } else {
+    analysis = inspectDirectory(
+      src.absPath,
+      opts.source,
+      src.sourceType,
+      src.repoName,
+      opts.direction
+    );
+  }
+
+  const { cacheKey, cacheDir, cachePath } = getCacheFilePath(src.canonicalSource);
+  fs.mkdirSync(cacheDir, { recursive: true });
+  const cachePayload = {
+    cacheKey,
+    source: opts.source,
+    canonicalSource: src.canonicalSource,
+    direction: opts.direction || '',
+    analyzedAt: new Date().toISOString(),
+    analysis,
+  };
+  fs.writeFileSync(cachePath, JSON.stringify(cachePayload, null, 2) + '\n', 'utf8');
+
+  return {
+    ok: true,
+    source: analysis.source,
+    sourceType: analysis.sourceType,
+    repoName: analysis.repoName,
+    defaultBranch: analysis.defaultBranch,
+    isGit: analysis.isGit,
+    hasCommits: analysis.hasCommits,
+    hasDirtyChanges: analysis.hasDirtyChanges,
+    hasTrackedAgents: analysis.hasTrackedAgents,
+    purpose: analysis.purpose,
+    techStack: analysis.techStack,
+    layout: analysis.layout,
+    commands: analysis.commands,
+    envGaps: analysis.envGaps,
+    existingIssues: analysis.existingIssues,
+    suggestedDirections: analysis.suggestedDirections,
+    cacheKey,
+  };
+}
+
+const UNBOUNDED_SCRIPT_NAME_RE = /(?:^|[:\-_])(?:dev|serve|start|watch|preview)(?:$|[:\-_])/i;
+
+function isSingleSegmentUnbounded(segment) {
+  const tokens = tokenizeCommandArgs(segment.trim());
+  if (tokens.length === 0) return false;
+  if (tokens.some((t) => /^(?:--watch|-w|--watchall|--serve)(?:=.*)?$/i.test(t))) {
+    return true;
+  }
+  let idx = 0;
+  while (
+    idx < tokens.length &&
+    (/^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[idx]) ||
+      /^(?:cross-env|env|npx|pnpx|bunx)$/i.test(tokens[idx]))
+  ) {
+    idx += 1;
+  }
+  const cmd = (tokens[idx] || '').toLowerCase();
+  const arg1 = (tokens[idx + 1] || '').toLowerCase();
+  if (!cmd) return false;
+
+  if (/^(?:nodemon|ts-node-dev|webpack-dev-server|live-server|http-server)$/i.test(cmd)) {
+    return true;
+  }
+  if (cmd === 'vite') {
+    return arg1 !== 'build';
+  }
+  if (cmd === 'next' && (arg1 === 'dev' || arg1 === 'start')) {
+    return true;
+  }
+  if (/^(?:dev|serve|start|watch|preview)$/i.test(cmd)) {
+    return true;
+  }
+  if (/^(?:npm|pnpm|yarn|bun)$/i.test(cmd)) {
+    const subArgs = tokens.slice(idx + 1).map((t) => t.toLowerCase());
+    const nonFlagArgs = subArgs.filter((a) => !a.startsWith('-'));
+    const firstNonFlag = nonFlagArgs[0] || '';
+    if (UNBOUNDED_SCRIPT_NAME_RE.test(firstNonFlag)) {
+      return true;
+    }
+    if (firstNonFlag === 'run' || firstNonFlag === 'run-script') {
+      const scriptArg = nonFlagArgs[1] || '';
+      if (UNBOUNDED_SCRIPT_NAME_RE.test(scriptArg)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function isUnboundedDevCommand(cmd, rawScript = '') {
+  const checkText = (text) => {
+    if (!text || typeof text !== 'string') return false;
+    return text.split(/(?:&&|\|\||;|\|)/).some((seg) => isSingleSegmentUnbounded(seg));
+  };
+  return checkText(cmd) || checkText(rawScript);
+}
+
+function killProcessTree(child) {
+  if (!child || !child.pid) return;
+  if (process.platform === 'win32') {
+    try {
+      execFileSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], {
+        stdio: 'ignore',
+        windowsHide: true,
+      });
+    } catch {
+      // 进程可能已自行退出
+    }
+  } else {
+    try {
+      process.kill(-child.pid, 'SIGKILL');
+    } catch {
+      try {
+        child.kill('SIGKILL');
+      } catch {
+        // 进程可能已自行退出
+      }
+    }
+  }
+}
+
+async function runBoundedCommand(cmdStr, cwd, timeoutMs = 15000) {
+  const start = Date.now();
+  const trimmed = cmdStr.trim();
+  const tokens = tokenizeCommandArgs(trimmed);
+  if (tokens.length === 0) {
+    return {
+      command: trimmed,
+      ok: false,
+      exitCode: 1,
+      timedOut: false,
+      durationMs: 0,
+      stdoutSnippet: '',
+      stderrSnippet: '空命令',
+    };
+  }
+  const bin = tokens[0].toLowerCase();
+  const env = { ...process.env, CI: 'true', NO_COLOR: '1' };
+  const isJsPkgManager = ['npm', 'pnpm', 'yarn', 'bun', 'npx'].includes(bin);
+  const useWinShell = isJsPkgManager && process.platform === 'win32';
+
+  return new Promise((resolve) => {
+    let stdout = '';
+    let stderr = '';
+    let timedOut = false;
+    let spawnError = null;
+    let settled = false;
+    let timeoutTimer = null;
+    let safetyTimer = null;
+
+    let child;
+    try {
+      const spawnOpts = {
+        cwd,
+        env,
+        stdio: ['ignore', 'pipe', 'pipe'],
+        windowsHide: true,
+      };
+      if (useWinShell) {
+        child = spawn(trimmed, {
+          ...spawnOpts,
+          shell: true,
+        });
+      } else {
+        child = spawn(tokens[0], tokens.slice(1), {
+          ...spawnOpts,
+          shell: false,
+          detached: process.platform !== 'win32',
+        });
+      }
+    } catch (err) {
+      resolve({
+        command: trimmed,
+        ok: false,
+        exitCode: 1,
+        timedOut: false,
+        durationMs: Date.now() - start,
+        stdoutSnippet: '',
+        stderrSnippet: err && err.message ? err.message.slice(0, 1000) : String(err).slice(0, 1000),
+      });
+      return;
+    }
+
+    const finish = (code) => {
+      if (settled) return;
+      settled = true;
+      if (timeoutTimer) clearTimeout(timeoutTimer);
+      if (safetyTimer) clearTimeout(safetyTimer);
+      if (spawnError && !stderr) {
+        stderr = spawnError.message || String(spawnError);
+      }
+      const rawCode = typeof code === 'number' ? code : 1;
+      const exitCode = timedOut && rawCode === 0 ? 1 : rawCode;
+      const ok = !timedOut && !spawnError && exitCode === 0;
+      resolve({
+        command: trimmed,
+        ok,
+        exitCode,
+        timedOut,
+        durationMs: Date.now() - start,
+        stdoutSnippet: stdout.trim().slice(0, 1000),
+        stderrSnippet: stderr.trim().slice(0, 1000),
+      });
+    };
+
+    const appendCap = (current, chunk) => {
+      if (current.length >= 65536) return current;
+      return current + chunk;
+    };
+
+    if (child.stdout) {
+      child.stdout.setEncoding('utf8');
+      child.stdout.on('data', (chunk) => {
+        stdout = appendCap(stdout, chunk);
+      });
+      child.stdout.on('error', () => {});
+    }
+    if (child.stderr) {
+      child.stderr.setEncoding('utf8');
+      child.stderr.on('data', (chunk) => {
+        stderr = appendCap(stderr, chunk);
+      });
+      child.stderr.on('error', () => {});
+    }
+
+    child.on('error', (err) => {
+      spawnError = err;
+      if (!child.pid) {
+        finish(1);
+      }
+    });
+
+    child.on('close', (code) => {
+      finish(code);
+    });
+
+    timeoutTimer = setTimeout(() => {
+      timedOut = true;
+      killProcessTree(child);
+      try {
+        child.stdout?.destroy();
+      } catch {
+        // ignore
+      }
+      try {
+        child.stderr?.destroy();
+      } catch {
+        // ignore
+      }
+      safetyTimer = setTimeout(() => {
+        finish(1);
+      }, 2000);
+      if (typeof safetyTimer.unref === 'function') {
+        safetyTimer.unref();
+      }
+    }, timeoutMs);
+  });
+}
+
+async function runBaselineProbe(targetDir, analysis, skipProbe) {
+  if (skipProbe) {
+    return {
+      skipped: true,
+      status: 'skipped',
+      reason: '已按 --skip-probe 跳过原版基线试跑',
+      executed: [],
+    };
+  }
+
+  const hasMissingNodeModules = analysis.envGaps.some((g) => g.includes('node_modules'));
+  const hasMissingRuntime = analysis.envGaps.some((g) => g.includes('PATH 中未检测到'));
+  if (hasMissingNodeModules || hasMissingRuntime) {
+    return {
+      skipped: false,
+      status: 'blocked_env_gap',
+      reason: `存在环境缺口导致无法直接试跑：${analysis.envGaps.join('；')}`,
+      executed: [],
+    };
+  }
+
+  const candidates = [];
+  const scriptBodies = analysis.scriptBodies || {};
+  if (analysis.commands.test && !isUnboundedDevCommand(analysis.commands.test, scriptBodies.test)) {
+    candidates.push(analysis.commands.test);
+  }
+  if (analysis.commands.build && !isUnboundedDevCommand(analysis.commands.build, scriptBodies.build)) {
+    candidates.push(analysis.commands.build);
+  }
+
+  if (candidates.length === 0) {
+    const jsEntry = ['server.js', 'server.mjs', 'index.js', 'index.mjs', 'app.js', 'src/index.js'].find(
+      (f) => fs.existsSync(path.join(targetDir, f))
+    );
+    if (jsEntry) {
+      candidates.push(`node --check ${jsEntry}`);
+    }
+  }
+
+  if (candidates.length === 0) {
+    return {
+      skipped: false,
+      status: 'no_command',
+      reason: '未检测到可安全自动试跑的测试或构建命令（已跳过可能常驻阻塞的启动命令）',
+      executed: [],
+    };
+  }
+
+  const executed = [];
+  for (const cmd of candidates) {
+    executed.push(await runBoundedCommand(cmd, targetDir));
+  }
+  const allOk = executed.every((item) => item.ok);
+  return {
+    skipped: false,
+    status: allOk ? 'passed' : 'failed',
+    reason: allOk
+      ? `已完成 ${executed.length} 项安全基线探测，全部通过`
+      : '原版基线试跑存在失败项（属接盘前已有问题，详见执行记录）',
+    executed,
+  };
+}
+
+function deriveAsciiSlug(direction, repoName) {
+  const pickTokens = (input) =>
+    String(input || '')
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 36);
+
+  const dirTokens = pickTokens(direction);
+  if (dirTokens.length >= 3) {
+    return `continue-${dirTokens}`;
+  }
+  const repoTokens = pickTokens(repoName);
+  if (repoTokens.length >= 2) {
+    return `continue-${repoTokens}`;
+  }
+  return 'continuation-plan';
+}
+
+function makeTimestampSlug() {
+  const now = new Date();
+  const pad = (n) => String(n).padStart(2, '0');
+  return [
+    now.getUTCFullYear(),
+    pad(now.getUTCMonth() + 1),
+    pad(now.getUTCDate()),
+    '-',
+    pad(now.getUTCHours()),
+    pad(now.getUTCMinutes()),
+    pad(now.getUTCSeconds()),
+  ].join('');
+}
+
+function pickWorkingBranch(dir) {
+  const cur = tryGit(dir, ['symbolic-ref', '--short', 'HEAD']);
+  if (cur.ok && cur.out && cur.out.startsWith('devcoach/continue-')) {
+    return { branch: cur.out, reused: true };
+  }
+  const base = `devcoach/continue-${makeTimestampSlug()}`;
+  let candidate = base;
+  let seq = 2;
+  while (tryGit(dir, ['show-ref', '--verify', '--quiet', `refs/heads/${candidate}`]).ok) {
+    candidate = `${base}-${seq}`;
+    seq += 1;
+  }
+  runGit(dir, ['checkout', '-b', candidate]);
+  return { branch: candidate, reused: false };
+}
+
+function buildTakeoverReportContent({
+  analysis,
+  direction,
+  mode,
+  snapshotTag,
+  snapshotCommit,
+  originalBranch,
+  workingBranch,
+  trackedAgents,
+  preExistingDirtyFiles,
+  baselineProbe,
+  specsSlug,
+}) {
+  const cmdLines = [
+    `- **安装依赖**：${analysis.commands.install ? `\`${analysis.commands.install}\`` : '未检测到独立依赖安装命令'}`,
+    `- **启动开发**：${analysis.commands.dev ? `\`${analysis.commands.dev}\`` : '未检测到启动脚本（待接续梳理补充）'}`,
+    `- **构建命令**：${analysis.commands.build ? `\`${analysis.commands.build}\`` : '无需单独构建或未配置'}`,
+    `- **测试命令**：${analysis.commands.test ? `\`${analysis.commands.test}\`` : '暂无自动化测试脚本'}`,
+  ];
+
+  const envGapLines =
+    analysis.envGaps.length > 0
+      ? analysis.envGaps.map((g) => `- ${g}`)
+      : ['- 暂未发现阻断性本地环境缺口'];
+
+  const probeDetails = [];
+  probeDetails.push(`- **探测状态**：\`${baselineProbe.status}\`（${baselineProbe.reason}）`);
+  for (const item of baselineProbe.executed || []) {
+    probeDetails.push(
+      `- **执行命令** \`${item.command}\`：${item.ok ? '通过' : `失败（退出码 ${item.exitCode}${item.timedOut ? '，超时' : ''}）`}，耗时 ${item.durationMs}ms`
+    );
+  }
+
+  const preExistingLines = [];
+  for (const issue of analysis.existingIssues) {
+    preExistingLines.push(`- [原项目已有] ${issue}`);
+  }
+  if (preExistingDirtyFiles.length > 0) {
+    preExistingLines.push(
+      `- [原项目已有] 接盘前工作区保留未提交文件：${preExistingDirtyFiles.slice(0, 10).join(', ')}`
+    );
+  }
+  if (baselineProbe.status === 'failed') {
+    preExistingLines.push('- [原项目已有] 原版基线自动化试跑未完全通过（接续开发需先修复或隔离）');
+  }
+  if (preExistingLines.length === 0) {
+    preExistingLines.push('- [原项目已有] 暂未发现明显阻断性历史问题');
+  }
+
+  return [
+    `# 接盘交底报告（${analysis.repoName}）`,
+    '',
+    `- **托管模式**：${mode === 'stealth' ? '本机隐身托管（不修改 .gitignore，不污染原仓库状态）' : '完整纳管模式'}`,
+    `- **约定接续方向**：${direction ? direction : '待与用户确认具体接续切片'}`,
+    '',
+    '## 项目用途',
+    '',
+    analysis.purpose,
+    '',
+    '## 技术栈与目录',
+    '',
+    `- **识别技术栈**：${analysis.techStack.join('、')}`,
+    `- **根目录结构**：${analysis.layout.topLevel.length > 0 ? analysis.layout.topLevel.join(', ') : '（空目录）'}`,
+    '',
+    '## 启动与测试方式',
+    '',
+    ...cmdLines,
+    '',
+    '## 环境缺口',
+    '',
+    ...envGapLines,
+    '',
+    '## 原版基线试跑状态',
+    '',
+    ...probeDetails,
+    '',
+    '## 原项目已有问题 vs 后续接续改动',
+    '',
+    '### 原项目已有问题（接盘前基线）',
+    ...preExistingLines,
+    '',
+    '### 后续接续改动（接盘后范围）',
+    `- [后续接续] 接续工作统一在独立分支 \`${workingBranch}\` 上按 \`specs/active/${specsSlug}/\` 切片推进，不直接污染原主干。`,
+    `- [后续接续] 所有后续业务代码修改与新增验证均需与上述原版基线问题明确区分。`,
+    '',
+    '## 快照与独立分支说明',
+    '',
+    `- **原始底片快照标签**：\`${snapshotTag}\`（提交哈希：\`${snapshotCommit}\`）`,
+    `- **原默认主干分支**：${originalBranch ? `\`${originalBranch}\`（保持原样未修改）` : '无（游离 HEAD 或新建仓库）'}`,
+    `- **当前接续工作分支**：\`${workingBranch}\``,
+    `- **原仓库 AGENTS.md 保护**：${trackedAgents ? '原仓库已跟踪 AGENTS.md，已完整保留原文件未改动（守则写入 .dev-coach/AGENTS.dev-coach.md）' : '未修改或未污染原仓库 AGENTS.md'}`,
+    '',
+    '## 下一步操作',
+    '',
+    `1. 检查本报告与 \`specs/current/baseline.md\`，确认原版现状与环境缺口是否符合预期。`,
+    `2. 打开 \`specs/active/${specsSlug}/brief.md\` 确认接续开发范围并将状态标记为 \`状态: 已确认\` 后再开始编码。`,
+    `3. 如需切换完整纳管或交付前零污染脱壳清理，可使用 \`.dev-coach/scripts/continue.mjs mode|clean-check|shell-off\`。`,
+    '',
+  ].join('\n');
+}
+
+function writeSpecFileIfAllowed(targetDir, relPath, content, protectedSet, createdFilesSet) {
+  const norm = normalizePathSlashes(relPath);
+  if (protectedSet.has(norm)) {
+    return false;
+  }
+  const full = path.join(targetDir, relPath);
+  const existed = fs.existsSync(full);
+  fs.mkdirSync(path.dirname(full), { recursive: true });
+  fs.writeFileSync(full, content, 'utf8');
+  if (!existed) {
+    createdFilesSet.add(norm);
+  }
+  return true;
+}
+
+async function runTakeover(opts) {
+  const bootstrapPath = path.join(KIT_ROOT_CANDIDATE, 'scripts', 'bootstrap.mjs');
+  if (!fs.existsSync(bootstrapPath)) {
+    throw new Error(`未找到 scripts/bootstrap.mjs（请在 dev-coach-kit 源仓库运行 takeover）`);
+  }
+
+  const src = classifySource(opts.source);
+  const { cachePath } = getCacheFilePath(src.canonicalSource);
+  const cached = readJsonFileSafe(cachePath);
+  const direction = opts.direction || (cached && cached.direction ? cached.direction : '');
+
+  let targetDir;
+  let createdTargetByClone = false;
+
+  if (src.sourceType === 'remote') {
+    const cloneSource = src.isBareLocal ? src.absPath : src.raw;
+    targetDir = opts.target
+      ? path.resolve(opts.target)
+      : path.join(path.resolve(opts.baseDir), src.repoName);
+    assertNotKitRepo(targetDir);
+    if (fs.existsSync(targetDir) && fs.readdirSync(targetDir).length > 0) {
+      throw new Error(`目标目录已存在且非空: ${targetDir}（请指定新的 --target 目录）`);
+    }
+    createdTargetByClone = !fs.existsSync(targetDir);
+    fs.mkdirSync(path.dirname(targetDir), { recursive: true });
+    try {
+      runGit(path.dirname(targetDir), ['clone', cloneSource, targetDir], { timeout: 60000 });
+    } catch (err) {
+      if (createdTargetByClone && fs.existsSync(targetDir)) {
+        fs.rmSync(targetDir, { recursive: true, force: true });
+      }
+      throw err;
+    }
+  } else {
+    const sourceDir = src.absPath;
+    targetDir = opts.target ? path.resolve(opts.target) : sourceDir;
+    assertNotKitRepo(targetDir);
+    if (!isSameDir(sourceDir, targetDir)) {
+      if (isSubDir(targetDir, sourceDir)) {
+        throw new Error(`目标目录不能位于源目录内部: ${targetDir}`);
+      }
+      if (fs.existsSync(targetDir) && fs.readdirSync(targetDir).length > 0) {
+        throw new Error(`目标目录已存在且非空: ${targetDir}（请指定新的 --target 目录）`);
+      }
+      fs.mkdirSync(targetDir, { recursive: true });
+      fs.cpSync(sourceDir, targetDir, { recursive: true });
+    }
+  }
+
+  const existingState = readJsonFileSafe(path.join(targetDir, '.dev-coach', 'continue-state.json'));
+  const hasExistingState = Boolean(existingState && typeof existingState === 'object');
+
+  // 1. Snapshot & Working Branch across all 4 Git states
+  const wasGit = isGitRepoRoot(targetDir);
+  const hadCommits = wasGit && hasHeadCommit(targetDir);
+  const initialDirty = wasGit ? parseStatusPorcelain(targetDir) : [];
+
+  let originalBranch = null;
+  let snapshotCommit = null;
+  let preExistingDirtyFiles =
+    hasExistingState && Array.isArray(existingState.preExistingDirtyFiles)
+      ? existingState.preExistingDirtyFiles
+      : [];
+  let initializedGit = hasExistingState ? Boolean(existingState.initializedGit) : false;
+  let initializedFromZeroCommits = hasExistingState
+    ? Boolean(existingState.initializedFromZeroCommits)
+    : false;
+
+  if (!wasGit) {
+    runGit(targetDir, ['init']);
+    originalBranch = tryGit(targetDir, ['symbolic-ref', '--short', 'HEAD']).out || 'main';
+    const idArgs = getCommitIdentityArgs(targetDir);
+    runGit(targetDir, ['add', '-A']);
+    runGit(targetDir, [...idArgs, 'commit', '--allow-empty', '-m', 'dev-coach: original snapshot baseline']);
+    snapshotCommit = runGit(targetDir, ['rev-parse', 'HEAD']);
+    runGit(targetDir, ['tag', SNAPSHOT_TAG, snapshotCommit]);
+    initializedGit = true;
+  } else if (!hadCommits) {
+    originalBranch = tryGit(targetDir, ['symbolic-ref', '--short', 'HEAD']).out || 'main';
+    if (!hasExistingState) {
+      preExistingDirtyFiles = initialDirty.map((d) => d.path);
+    }
+    const idArgs = getCommitIdentityArgs(targetDir);
+    runGit(targetDir, ['add', '-A']);
+    runGit(targetDir, [
+      ...idArgs,
+      'commit',
+      '--allow-empty',
+      '-m',
+      'dev-coach: initial baseline snapshot from 0-commit repo',
+    ]);
+    snapshotCommit = runGit(targetDir, ['rev-parse', 'HEAD']);
+    runGit(targetDir, ['tag', SNAPSHOT_TAG, snapshotCommit]);
+    initializedFromZeroCommits = true;
+  } else {
+    const detectedBranch = getDefaultBranch(targetDir);
+    if (hasExistingState && Object.prototype.hasOwnProperty.call(existingState, 'originalBranch')) {
+      const prevOrig = existingState.originalBranch;
+      originalBranch =
+        prevOrig && !String(prevOrig).startsWith('devcoach/continue-') ? prevOrig : null;
+    } else {
+      originalBranch =
+        detectedBranch && !detectedBranch.startsWith('devcoach/continue-') ? detectedBranch : null;
+    }
+    if (!hasExistingState) {
+      preExistingDirtyFiles = initialDirty.map((d) => d.path);
+    }
+    const existingSnap = tryGit(targetDir, ['rev-parse', '--verify', `refs/tags/${SNAPSHOT_TAG}`]);
+    if (existingSnap.ok && existingSnap.out) {
+      snapshotCommit = existingSnap.out.trim();
+    } else {
+      snapshotCommit = runGit(targetDir, ['rev-parse', 'HEAD']);
+      runGit(targetDir, ['tag', SNAPSHOT_TAG, snapshotCommit]);
+    }
+  }
+
+  const { branch: workingBranch } = pickWorkingBranch(targetDir);
+
+  // 2. Inventory pre-existing files & tracked kit paths BEFORE deploying
+  const agentsPath = path.join(targetDir, 'AGENTS.md');
+  const backupAgentsPath = path.join(targetDir, '.dev-coach', 'backups', 'AGENTS.md.orig');
+  const trackedAgents =
+    hasExistingState && typeof existingState.trackedAgents === 'boolean'
+      ? existingState.trackedAgents
+      : isPathInHead(targetDir, 'AGENTS.md');
+  const preExistingAgents =
+    hasExistingState && typeof existingState.preExistingAgents === 'boolean'
+      ? existingState.preExistingAgents
+      : fs.existsSync(agentsPath);
+  let createdAgentsMd = hasExistingState
+    ? Boolean(existingState.createdAgentsMd) ||
+      (opts.mode === 'managed' && !preExistingAgents && !fs.existsSync(agentsPath))
+    : opts.mode === 'managed' && !preExistingAgents;
+
+  const preExistingTrackedKitFiles = new Set();
+  if (hasExistingState && Array.isArray(existingState.preExistingTrackedKitFiles)) {
+    for (const p of existingState.preExistingTrackedKitFiles) {
+      if (p) preExistingTrackedKitFiles.add(normalizePathSlashes(p));
+    }
+  } else {
+    const trackedKitRaw = tryGitRaw(targetDir, ['ls-files', '-z', '--', '.cursor', '.codex', 'specs', 'qa']);
+    if (trackedKitRaw.ok && trackedKitRaw.out) {
+      for (const p of trackedKitRaw.out.split('\0')) {
+        if (p) preExistingTrackedKitFiles.add(normalizePathSlashes(p));
+      }
+    }
+  }
+  const preExistingUntrackedKitDirFiles = new Set();
+  if (hasExistingState && Array.isArray(existingState.preExistingUntrackedKitDirFiles)) {
+    for (const p of existingState.preExistingUntrackedKitDirFiles) {
+      if (p) preExistingUntrackedKitDirFiles.add(normalizePathSlashes(p));
+    }
+  } else {
+    for (const subDir of ['.cursor', '.codex', 'specs', 'qa']) {
+      for (const rel of collectFilesInSubdir(targetDir, subDir)) {
+        if (!preExistingTrackedKitFiles.has(rel)) {
+          preExistingUntrackedKitDirFiles.add(rel);
+        }
+      }
+    }
+  }
+  const protectedKitDirFiles = new Set([...preExistingTrackedKitFiles, ...preExistingUntrackedKitDirFiles]);
+  const preExistingSpecsProject = fs.existsSync(path.join(targetDir, 'specs', 'project.md'));
+
+  if (
+    opts.mode === 'managed' &&
+    preExistingAgents &&
+    !createdAgentsMd &&
+    fs.existsSync(agentsPath) &&
+    !fs.existsSync(backupAgentsPath)
+  ) {
+    const currentAgentsContent = fs.readFileSync(agentsPath, 'utf8');
+    if (!hasAgentsKitMarkers(currentAgentsContent)) {
+      fs.mkdirSync(path.dirname(backupAgentsPath), { recursive: true });
+      fs.copyFileSync(agentsPath, backupAgentsPath);
+    }
+  }
+
+  if (opts.mode === 'stealth' && hasExistingState) {
+    const hadBackupBeforeRestore = fs.existsSync(backupAgentsPath);
+    const hadCreatedBeforeRestore = createdAgentsMd;
+    if (hadBackupBeforeRestore) {
+      fs.copyFileSync(backupAgentsPath, agentsPath);
+    } else if (createdAgentsMd && fs.existsSync(agentsPath)) {
+      const stripped = stripAgentsBlocks(fs.readFileSync(agentsPath, 'utf8'));
+      if (!stripped && !trackedAgents && !preExistingAgents) {
+        fs.rmSync(agentsPath, { force: true });
+        createdAgentsMd = false;
+      } else {
+        fs.writeFileSync(agentsPath, stripped, 'utf8');
+      }
+    }
+    if (isGitRepoRoot(targetDir)) {
+      unstageKitFiles(targetDir, preExistingTrackedKitFiles, {
+        createdAgentsMd: hadCreatedBeforeRestore,
+        hasAgentsBackup: hadBackupBeforeRestore,
+        wasUserTrackedAgents: trackedAgents,
+      });
+    }
+  }
+
+  // 3. Deploy kit via bootstrap.mjs
+  const bootstrapMod = await import(pathToFileURL(bootstrapPath).href);
+  const deployResult = bootstrapMod.deployKit({
+    target: targetDir,
+    agents: opts.agents,
+    projectName: src.repoName,
+    mode: opts.mode,
+    skipDoctor: true,
+    quiet: true,
+    protectedPaths: protectedKitDirFiles,
+  });
+
+  const createdFilesSet = new Set([
+    ...(hasExistingState && Array.isArray(existingState.createdFiles)
+      ? existingState.createdFiles.map(normalizePathSlashes)
+      : []),
+    ...(deployResult.createdFiles || []).map(normalizePathSlashes),
+  ]);
+  if (opts.mode === 'stealth' && !createdAgentsMd) {
+    createdFilesSet.delete('AGENTS.md');
+  }
+
+  // Always ensure .dev-coach/AGENTS.dev-coach.md exists (supports seamless mode switching)
+  const devCoachAgentsPath = path.join(targetDir, '.dev-coach', 'AGENTS.dev-coach.md');
+  if (!fs.existsSync(devCoachAgentsPath)) {
+    const { devEntry, qaEntry } = bootstrapMod.readEntryTemplates();
+    fs.mkdirSync(path.dirname(devCoachAgentsPath), { recursive: true });
+    fs.writeFileSync(devCoachAgentsPath, bootstrapMod.buildAgentsDevCoachContent(devEntry, qaEntry), 'utf8');
+    createdFilesSet.add('.dev-coach/AGENTS.dev-coach.md');
+  }
+
+  // 4. Analyze target & run safe baseline probe
+  const analysis = inspectDirectory(
+    targetDir,
+    opts.source,
+    src.sourceType,
+    src.repoName,
+    direction
+  );
+  const baselineProbe = await runBaselineProbe(targetDir, analysis, opts.skipProbe);
+
+  // 5. Generate spec-check.mjs compatible specs/
+  const specsSlug = deriveAsciiSlug(direction, src.repoName);
+  if (!protectedKitDirFiles.has('specs/project.md') && !preExistingSpecsProject) {
+    const projectSpecContent = [
+      `# 项目总览（Project Spec）`,
+      '',
+      `- **项目名称**：${analysis.repoName}`,
+      `- **一句话目标**：${analysis.purpose}`,
+      `- **锁定技术栈**：${analysis.techStack.join(' + ')}`,
+      `- **启动 / 运行命令**：${analysis.commands.dev || '（待接续梳理补充）'}`,
+      `- **验证 / 测试命令**：${analysis.commands.test || '（待补充自动化测试命令）'}`,
+      '',
+      '## 全局约定',
+      '',
+      '- 所有功能需求与变更均通过 `specs/active/<feature-slug>/` 提案确认后再编码。',
+      '- 已上线并验收通过的能力真相统一沉淀在 `specs/current/`。',
+      '- 每完成一个可验证小切片，自动通过 `.dev-coach/scripts/checkpoint.mjs` 记录人类可读检查点。',
+      '',
+    ].join('\n');
+    fs.writeFileSync(path.join(targetDir, 'specs', 'project.md'), projectSpecContent, 'utf8');
+    createdFilesSet.add('specs/project.md');
+  }
+
+  const baselineContent = [
+    `# 原版基线现状（${analysis.repoName}）`,
+    '',
+    `- **原始快照标签**：\`${SNAPSHOT_TAG}\` (\`${snapshotCommit}\`)`,
+    `- **接续工作分支**：\`${workingBranch}\``,
+    `- **原主干分支**：${originalBranch || '无'}`,
+    `- **核心用途**：${analysis.purpose}`,
+    `- **识别技术栈**：${analysis.techStack.join('、')}`,
+    `- **基线试跑状态**：${baselineProbe.status}（${baselineProbe.reason}）`,
+    '',
+    '## 环境缺口',
+    ...(analysis.envGaps.length > 0 ? analysis.envGaps.map((g) => `- ${g}`) : ['- 无阻断性缺口']),
+    '',
+    '## 原项目已有问题',
+    ...(analysis.existingIssues.length > 0
+      ? analysis.existingIssues.map((i) => `- ${i}`)
+      : ['- 暂无明显历史阻断问题']),
+    '',
+  ].join('\n');
+  writeSpecFileIfAllowed(
+    targetDir,
+    'specs/current/baseline.md',
+    baselineContent,
+    protectedKitDirFiles,
+    createdFilesSet
+  );
+
+  const briefContent = [
+    `# 接续开发提案（${analysis.repoName}）`,
+    '',
+    '- 状态: 待确认',
+    `- 目标分支: \`${workingBranch}\``,
+    `- 原始快照: \`${SNAPSHOT_TAG}\``,
+    '',
+    '## 接续方向',
+    direction || '补齐基础环境与核心测试保护，在原版稳定基线上稳步推进新需求。',
+    '',
+    '## 原项目现状摘要',
+    `- 技术栈：${analysis.techStack.join('、')}`,
+    `- 基线探测：${baselineProbe.status}（${baselineProbe.reason}）`,
+    '',
+    '## 验收标准',
+    '- [ ] 保持原版已有功能不受破坏',
+    '- [ ] 明确区分原项目已有问题与本次接续改动',
+    '',
+  ].join('\n');
+
+  const planContent = [
+    `# 接续实施计划（${specsSlug}）`,
+    '',
+    '## 锁定技术栈',
+    `- ${analysis.techStack.join(' + ')}`,
+    '',
+    '## 影响范围',
+    `- 基于独立分支 \`${workingBranch}\` 增量推进，优先补齐环境缺口与基线验证。`,
+    '',
+    '## 切片任务清单',
+    `- [ ] 切片 1: 补齐本地运行环境与原版基线验证${analysis.envGaps.length > 0 ? `（解决：${analysis.envGaps[0]}）` : ''}`,
+    `- [ ] 切片 2: ${direction ? direction : '实现既定接续目标并补充回归测试'}`,
+    '',
+  ].join('\n');
+
+  const changesContent = [
+    `# 变更记录（${specsSlug}）`,
+    '',
+    '## 新增',
+    `- 接续开发规格提案与交底基线文档（待确认后开始源码修改）`,
+    '',
+    '## 修改',
+    '- 暂未修改业务源码',
+    '',
+    '## 移除',
+    '- 无',
+    '',
+  ].join('\n');
+
+  writeSpecFileIfAllowed(
+    targetDir,
+    `specs/active/${specsSlug}/brief.md`,
+    briefContent,
+    protectedKitDirFiles,
+    createdFilesSet
+  );
+  writeSpecFileIfAllowed(
+    targetDir,
+    `specs/active/${specsSlug}/plan.md`,
+    planContent,
+    protectedKitDirFiles,
+    createdFilesSet
+  );
+  writeSpecFileIfAllowed(
+    targetDir,
+    `specs/active/${specsSlug}/changes.md`,
+    changesContent,
+    protectedKitDirFiles,
+    createdFilesSet
+  );
+
+  // 6. Generate plain-Chinese 《接盘交底报告》
+  const reportRelPath = '.dev-coach/reports/takeover-report.md';
+  const reportContent = buildTakeoverReportContent({
+    analysis,
+    direction,
+    mode: opts.mode,
+    snapshotTag: SNAPSHOT_TAG,
+    snapshotCommit,
+    originalBranch,
+    workingBranch,
+    trackedAgents,
+    preExistingDirtyFiles,
+    baselineProbe,
+    specsSlug,
+  });
+  const reportFullPath = path.join(targetDir, reportRelPath);
+  fs.mkdirSync(path.dirname(reportFullPath), { recursive: true });
+  fs.writeFileSync(reportFullPath, reportContent, 'utf8');
+  createdFilesSet.add(reportRelPath);
+
+  // 7. Stealth exclude block & state file
+  if (opts.mode === 'stealth') {
+    upsertStealthExclude(targetDir);
+  } else {
+    cleanStealthExclude(targetDir);
+  }
+
+  createdFilesSet.add('.dev-coach/continue-state.json');
+  const continueState = {
+    version: '1.0.0',
+    source: opts.source,
+    sourceType: src.sourceType,
+    repoName: src.repoName,
+    mode: opts.mode,
+    agents: opts.agents,
+    direction,
+    snapshotTag: SNAPSHOT_TAG,
+    snapshotCommit,
+    originalBranch,
+    workingBranch,
+    initializedGit,
+    initializedFromZeroCommits,
+    trackedAgents,
+    preExistingAgents,
+    createdAgentsMd,
+    preExistingTrackedKitFiles: [...preExistingTrackedKitFiles].sort(),
+    preExistingUntrackedKitDirFiles: [...preExistingUntrackedKitDirFiles].sort(),
+    preExistingDirtyFiles,
+    createdFiles: [...createdFilesSet].sort(),
+    specsSlug,
+    reportPath: reportRelPath,
+    updatedAt: new Date().toISOString(),
+  };
+  fs.writeFileSync(
+    path.join(targetDir, '.dev-coach', 'continue-state.json'),
+    JSON.stringify(continueState, null, 2) + '\n',
+    'utf8'
+  );
+
+  // 8. Verify git status cleanliness
+  const dirtyAfter = parseStatusPorcelain(targetDir);
+  const gitStatusClean = dirtyAfter.length === 0;
+  const preExistingDirtySet = new Set(preExistingDirtyFiles);
+  const kitDirtyEntries = dirtyAfter.filter((entry) => {
+    if (preExistingDirtySet.has(entry.path) && !createdFilesSet.has(entry.path)) {
+      return false;
+    }
+    return (
+      createdFilesSet.has(entry.path) ||
+      entry.path.startsWith('.dev-coach/') ||
+      entry.path.startsWith('.dev-coach-tmp/') ||
+      (entry.path === 'AGENTS.md' && opts.mode === 'stealth')
+    );
+  });
+  const kitStatusClean = kitDirtyEntries.length === 0;
+
+  return {
+    ok: true,
+    targetDir,
+    mode: opts.mode,
+    snapshotTag: SNAPSHOT_TAG,
+    snapshotCommit,
+    originalBranch,
+    workingBranch,
+    trackedAgentsPreserved: trackedAgents,
+    gitStatusClean,
+    kitStatusClean,
+    reportPath: reportRelPath,
+    specsDir: 'specs',
+    specsSlug,
+    baselineProbe,
+  };
+}
+
+function readEntryRulesFallback(targetDir) {
+  let devEntry = null;
+  let qaEntry = null;
+
+  const tryFillFromMarkedFile = (filePath) => {
+    if (!fs.existsSync(filePath)) return;
+    const raw = fs.readFileSync(filePath, 'utf8');
+    if (!devEntry) devEntry = extractMarkerBlock(raw, DEV_START_MARKER, DEV_END_MARKER);
+    if (!qaEntry) qaEntry = extractMarkerBlock(raw, QA_START_MARKER, QA_END_MARKER);
+  };
+
+  tryFillFromMarkedFile(path.join(targetDir, '.dev-coach', 'AGENTS.dev-coach.md'));
+  if (!devEntry || !qaEntry) {
+    tryFillFromMarkedFile(path.join(targetDir, 'AGENTS.md'));
+  }
+  if (!devEntry) {
+    const kitDevPath = path.join(KIT_ROOT_CANDIDATE, 'kit', 'rules', 'agents-entry.md');
+    if (fs.existsSync(kitDevPath)) {
+      devEntry = fs.readFileSync(kitDevPath, 'utf8');
+    }
+  }
+  if (!qaEntry) {
+    const kitQaPath = path.join(KIT_ROOT_CANDIDATE, 'qa-kit', 'rules', 'qa-agents-entry.md');
+    if (fs.existsSync(kitQaPath)) {
+      qaEntry = fs.readFileSync(kitQaPath, 'utf8');
+    }
+  }
+  if (devEntry || qaEntry) {
+    return {
+      devEntry: devEntry || '',
+      qaEntry: qaEntry || '',
+    };
+  }
+  throw new Error('缺少 .dev-coach/AGENTS.dev-coach.md，无法恢复或注入守则区块');
+}
+
+function unstageKitFiles(targetDir, preExistingTrackedSet, agentsContext = {}) {
+  const cachedRes = tryGitRaw(targetDir, ['diff', '--cached', '--name-only', '-z']);
+  if (!cachedRes.ok || !cachedRes.out) return;
+  const staged = cachedRes.out.split('\0').filter(Boolean).map(normalizePathSlashes);
+  const {
+    createdAgentsMd = false,
+    hasAgentsBackup = false,
+    wasUserTrackedAgents = isPathInHead(targetDir, 'AGENTS.md'),
+    hasKitMarkersInAgents = false,
+  } = agentsContext;
+
+  let shouldUnstageAgents = false;
+  if (staged.includes('AGENTS.md')) {
+    const stagedAgentsContent = getStagedFileContent(targetDir, 'AGENTS.md');
+    const diskAgentsPath = path.join(targetDir, 'AGENTS.md');
+    const diskAgentsContent = fs.existsSync(diskAgentsPath)
+      ? fs.readFileSync(diskAgentsPath, 'utf8')
+      : null;
+    shouldUnstageAgents =
+      createdAgentsMd ||
+      hasAgentsBackup ||
+      !wasUserTrackedAgents ||
+      hasKitMarkersInAgents ||
+      hasAgentsKitMarkers(stagedAgentsContent) ||
+      hasAgentsKitMarkers(diskAgentsContent);
+  }
+
+  const toUnstage = staged.filter((p) => {
+    if (preExistingTrackedSet.has(p)) return false;
+    if (p === 'AGENTS.md') {
+      return shouldUnstageAgents;
+    }
+    return (
+      p.startsWith('.dev-coach/') ||
+      p.startsWith('.dev-coach-tmp/') ||
+      p.startsWith('.cursor/') ||
+      p.startsWith('.codex/') ||
+      p.startsWith('specs/') ||
+      p.startsWith('qa/')
+    );
+  });
+  if (toUnstage.length > 0) {
+    if (hasHeadCommit(targetDir)) {
+      tryGit(targetDir, ['reset', 'HEAD', '--', ...toUnstage]);
+    } else {
+      tryGit(targetDir, ['rm', '--cached', '-f', '-r', '--ignore-unmatch', '--', ...toUnstage]);
+    }
+  }
+}
+
+function computeStealthKitStatusClean(
+  targetDir,
+  continueState,
+  agentsPath,
+  { deletedAgentsInStealth = false, nextCreatedAgentsMd = false } = {}
+) {
+  const createdSet = new Set(
+    (continueState && Array.isArray(continueState.createdFiles) ? continueState.createdFiles : []).map(
+      normalizePathSlashes
+    )
+  );
+  const preExistingDirtySet = new Set(
+    (continueState && Array.isArray(continueState.preExistingDirtyFiles)
+      ? continueState.preExistingDirtyFiles
+      : []
+    ).map(normalizePathSlashes)
+  );
+  const dirty = parseStatusPorcelain(targetDir);
+  return !dirty.some((d) => {
+    if (d.path === 'AGENTS.md') {
+      const diskDirtyMarkers =
+        fs.existsSync(agentsPath) && hasAgentsKitMarkers(fs.readFileSync(agentsPath, 'utf8'));
+      const stagedDirtyMarkers = hasAgentsKitMarkers(getStagedFileContent(targetDir, 'AGENTS.md'));
+      return (
+        diskDirtyMarkers ||
+        stagedDirtyMarkers ||
+        deletedAgentsInStealth ||
+        nextCreatedAgentsMd ||
+        (d.status !== '??' && !preExistingDirtySet.has('AGENTS.md'))
+      );
+    }
+    if (preExistingDirtySet.has(d.path) && !createdSet.has(d.path)) {
+      return false;
+    }
+    return (
+      createdSet.has(d.path) ||
+      d.path.startsWith('.dev-coach/') ||
+      d.path.startsWith('.dev-coach-tmp/')
+    );
+  });
+}
+
+function runMode(opts) {
+  const targetDir = path.resolve(opts.target);
+  if (!fs.existsSync(targetDir)) {
+    throw new Error(`目标目录不存在: ${targetDir}`);
+  }
+  assertNotKitRepo(targetDir);
+
+  const continueStatePath = path.join(targetDir, '.dev-coach', 'continue-state.json');
+  const statePath = path.join(targetDir, '.dev-coach', 'state.json');
+  const continueState = readJsonFileSafe(continueStatePath);
+  const stateObj = readJsonFileSafe(statePath);
+  if (!continueState && !stateObj) {
+    throw new Error('当前目录尚未接管托管（未找到 .dev-coach/continue-state.json 或 state.json）');
+  }
+
+  const previousMode =
+    (continueState && continueState.mode) ||
+    (stateObj && (stateObj.mode || stateObj.hostingMode)) ||
+    'managed';
+  const targetMode = opts.mode;
+  const isGit = isGitRepoRoot(targetDir);
+  const preExistingTrackedSet = new Set(
+    (continueState && Array.isArray(continueState.preExistingTrackedKitFiles)
+      ? continueState.preExistingTrackedKitFiles
+      : []
+    ).map(normalizePathSlashes)
+  );
+
+  const agentsPath = path.join(targetDir, 'AGENTS.md');
+  const backupAgentsPath = path.join(targetDir, '.dev-coach', 'backups', 'AGENTS.md.orig');
+  const hasAgentsBackup = fs.existsSync(backupAgentsPath);
+  const diskHasAgentsMarkers =
+    fs.existsSync(agentsPath) && hasAgentsKitMarkers(fs.readFileSync(agentsPath, 'utf8'));
+  const stagedHasAgentsMarkers =
+    isGit && hasAgentsKitMarkers(getStagedFileContent(targetDir, 'AGENTS.md'));
+  const stateModeDrifted = Boolean(stateObj && stateObj.mode && stateObj.mode !== targetMode);
+  const hasStealthDrift =
+    targetMode === 'stealth' && (stateModeDrifted || diskHasAgentsMarkers || stagedHasAgentsMarkers);
+  const hasManagedDrift =
+    targetMode === 'managed' &&
+    (stateModeDrifted || !fs.existsSync(agentsPath) || !diskHasAgentsMarkers);
+
+  if (previousMode === targetMode && !hasStealthDrift && !hasManagedDrift) {
+    if (targetMode === 'stealth' && isGit) {
+      upsertStealthExclude(targetDir);
+    }
+    const kitStatusClean =
+      isGit && targetMode === 'stealth'
+        ? computeStealthKitStatusClean(targetDir, continueState, agentsPath, {
+            nextCreatedAgentsMd: Boolean(continueState && continueState.createdAgentsMd),
+          })
+        : true;
+    return {
+      ok: true,
+      targetDir,
+      previousMode,
+      mode: targetMode,
+      changed: false,
+      kitStatusClean,
+    };
+  }
+
+  const wasUserTrackedAgents =
+    continueState && typeof continueState.trackedAgents === 'boolean'
+      ? continueState.trackedAgents
+      : isGit && isPathInHead(targetDir, 'AGENTS.md');
+  const preExistingAgents = Boolean((continueState && continueState.preExistingAgents) || hasAgentsBackup);
+  let nextCreatedAgentsMd = Boolean(continueState && continueState.createdAgentsMd);
+  let deletedAgentsInStealth = false;
+
+  if (targetMode === 'managed') {
+    if (isGit) {
+      cleanStealthExclude(targetDir);
+    }
+    const agentsExistedBefore = fs.existsSync(agentsPath);
+    if (
+      agentsExistedBefore &&
+      !nextCreatedAgentsMd &&
+      !hasAgentsBackup
+    ) {
+      const currentAgents = fs.readFileSync(agentsPath, 'utf8');
+      if (!hasAgentsKitMarkers(currentAgents)) {
+        fs.mkdirSync(path.dirname(backupAgentsPath), { recursive: true });
+        fs.copyFileSync(agentsPath, backupAgentsPath);
+      }
+    }
+    if (!agentsExistedBefore && !preExistingAgents) {
+      nextCreatedAgentsMd = true;
+    }
+    const { devEntry, qaEntry } = readEntryRulesFallback(targetDir);
+    injectAgentsBlock(targetDir, DEV_START_MARKER, DEV_END_MARKER, devEntry);
+    injectAgentsBlock(targetDir, QA_START_MARKER, QA_END_MARKER, qaEntry);
+  } else {
+    const hadCreatedAgentsMd = nextCreatedAgentsMd;
+    const diskHadMarkers =
+      fs.existsSync(agentsPath) && hasAgentsKitMarkers(fs.readFileSync(agentsPath, 'utf8'));
+    const devCoachAgentsPath = path.join(targetDir, '.dev-coach', 'AGENTS.dev-coach.md');
+    if (!fs.existsSync(devCoachAgentsPath)) {
+      const { devEntry, qaEntry } = readEntryRulesFallback(targetDir);
+      const content = [
+        '# Dev Coach & QA Coach 接续运行守则（隐身托管副本）',
+        '',
+        DEV_START_MARKER,
+        devEntry.trimEnd(),
+        DEV_END_MARKER,
+        '',
+        QA_START_MARKER,
+        qaEntry.trimEnd(),
+        QA_END_MARKER,
+        '',
+      ].join('\n');
+      fs.mkdirSync(path.dirname(devCoachAgentsPath), { recursive: true });
+      fs.writeFileSync(devCoachAgentsPath, content, 'utf8');
+    }
+
+    if (hasAgentsBackup) {
+      fs.copyFileSync(backupAgentsPath, agentsPath);
+    } else if (diskHadMarkers && fs.existsSync(agentsPath)) {
+      const stripped = stripAgentsBlocks(fs.readFileSync(agentsPath, 'utf8'));
+      if (!stripped && (hadCreatedAgentsMd || (!wasUserTrackedAgents && !preExistingAgents))) {
+        fs.rmSync(agentsPath, { force: true });
+        nextCreatedAgentsMd = false;
+        deletedAgentsInStealth = true;
+      } else {
+        fs.writeFileSync(agentsPath, stripped, 'utf8');
+      }
+    }
+
+    if (isGit) {
+      unstageKitFiles(targetDir, preExistingTrackedSet, {
+        createdAgentsMd: hadCreatedAgentsMd,
+        hasAgentsBackup,
+        wasUserTrackedAgents,
+        hasKitMarkersInAgents: diskHadMarkers,
+      });
+      upsertStealthExclude(targetDir);
+    }
+  }
+
+  const now = new Date().toISOString();
+  if (continueState) {
+    continueState.mode = targetMode;
+    continueState.createdAgentsMd = nextCreatedAgentsMd;
+    if (Array.isArray(continueState.createdFiles)) {
+      const cfSet = new Set(continueState.createdFiles.map(normalizePathSlashes));
+      if (targetMode === 'managed' && nextCreatedAgentsMd) {
+        cfSet.add('AGENTS.md');
+      } else if (deletedAgentsInStealth) {
+        cfSet.delete('AGENTS.md');
+      }
+      continueState.createdFiles = [...cfSet].sort();
+    }
+    continueState.updatedAt = now;
+    fs.writeFileSync(continueStatePath, JSON.stringify(continueState, null, 2) + '\n', 'utf8');
+  }
+  if (stateObj) {
+    stateObj.mode = targetMode;
+    fs.writeFileSync(statePath, JSON.stringify(stateObj, null, 2) + '\n', 'utf8');
+  }
+
+  const kitStatusClean =
+    isGit && targetMode === 'stealth'
+      ? computeStealthKitStatusClean(targetDir, continueState, agentsPath, {
+          deletedAgentsInStealth,
+          nextCreatedAgentsMd,
+        })
+      : true;
+
+  return {
+    ok: true,
+    targetDir,
+    previousMode,
+    mode: targetMode,
+    changed: true,
+    kitStatusClean,
+  };
+}
+
+function collectFilesInSubdir(targetDir, subDirName) {
+  const fullSub = path.join(targetDir, subDirName);
+  if (!fs.existsSync(fullSub)) return [];
+  const files = [];
+  function walk(cur) {
+    for (const entry of fs.readdirSync(cur, { withFileTypes: true })) {
+      const full = path.join(cur, entry.name);
+      if (entry.isDirectory()) {
+        walk(full);
+      } else if (entry.isFile()) {
+        files.push(normalizePathSlashes(path.relative(targetDir, full)));
+      }
+    }
+  }
+  walk(fullSub);
+  return files;
+}
+
+function isKitSignatureFile(targetDir, relPath) {
+  const norm = normalizePathSlashes(relPath);
+  if (KNOWN_KIT_FILES.includes(norm)) return true;
+  if (/^specs\/active\/[^/]+\/(?:brief|plan|changes)\.md$/.test(norm)) return true;
+  if (norm === 'specs/project.md') {
+    const raw = fs.readFileSync(path.join(targetDir, norm), 'utf8');
+    return raw.includes('.dev-coach/scripts/checkpoint.mjs') || raw.includes('项目总览（Project Spec）');
+  }
+  if (norm === '.codex/config.toml') {
+    const raw = fs.readFileSync(path.join(targetDir, norm), 'utf8');
+    return raw.includes('approval_policy') && raw.includes('sandbox_mode');
+  }
+  return false;
+}
+
+function runCleanCheck(targetDirInput, internalOpts = {}) {
+  const targetDir = path.resolve(targetDirInput);
+  if (!fs.existsSync(targetDir)) {
+    throw new Error(`目标目录不存在: ${targetDir}`);
+  }
+  const isGit = isGitRepoRoot(targetDir);
+  const continueState = readJsonFileSafe(path.join(targetDir, '.dev-coach', 'continue-state.json'));
+  const manifestObj = readJsonFileSafe(path.join(targetDir, '.dev-coach', 'manifest.json'));
+  const preExistingTrackedSet = new Set(
+    (continueState && Array.isArray(continueState.preExistingTrackedKitFiles)
+      ? continueState.preExistingTrackedKitFiles
+      : []
+    ).map(normalizePathSlashes)
+  );
+  const preExistingUntrackedSet = new Set(
+    (continueState && Array.isArray(continueState.preExistingUntrackedKitDirFiles)
+      ? continueState.preExistingUntrackedKitDirFiles
+      : Array.isArray(internalOpts.preExistingUntrackedKitDirFiles)
+        ? internalOpts.preExistingUntrackedKitDirFiles
+        : []
+    ).map(normalizePathSlashes)
+  );
+  const preExistingDirtySet = new Set(
+    (continueState && Array.isArray(continueState.preExistingDirtyFiles)
+      ? continueState.preExistingDirtyFiles
+      : Array.isArray(internalOpts.preExistingDirtyFiles)
+        ? internalOpts.preExistingDirtyFiles
+        : []
+    ).map(normalizePathSlashes)
+  );
+
+  const findings = [];
+  const seen = new Set();
+  const addFinding = (type, relPath, reason) => {
+    const key = `${type}::${relPath}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    findings.push({ type, path: relPath, reason });
+  };
+
+  // A. .dev-coach/ & .dev-coach-tmp/
+  for (const dirName of ['.dev-coach', '.dev-coach-tmp']) {
+    if (fs.existsSync(path.join(targetDir, dirName))) {
+      addFinding('dir', `${dirName}/`, `存在开发助手运行时目录 ${dirName}/`);
+    }
+  }
+
+  // B. Recorded createdFiles / manifest files & kit artifacts in .cursor, .codex, specs, qa
+  if (continueState && Array.isArray(continueState.createdFiles)) {
+    for (const rel of continueState.createdFiles) {
+      const norm = normalizePathSlashes(rel);
+      if (preExistingTrackedSet.has(norm) || preExistingUntrackedSet.has(norm)) continue;
+      if (fs.existsSync(path.join(targetDir, norm))) {
+        addFinding('created_file', norm, `存在接续托管创建的残留文件 ${norm}`);
+      }
+    }
+  }
+  if (manifestObj && manifestObj.files && typeof manifestObj.files === 'object') {
+    for (const rel of Object.keys(manifestObj.files)) {
+      if (rel.includes('#') || rel === 'AGENTS.md') continue;
+      const norm = normalizePathSlashes(rel);
+      if (preExistingTrackedSet.has(norm) || preExistingUntrackedSet.has(norm)) continue;
+      if (fs.existsSync(path.join(targetDir, norm))) {
+        addFinding('manifest_file', norm, `存在清单记录的托管文件 ${norm}`);
+      }
+    }
+  }
+
+  for (const subDir of ['.cursor', '.codex', 'specs', 'qa']) {
+    const files = collectFilesInSubdir(targetDir, subDir);
+    for (const rel of files) {
+      if (preExistingTrackedSet.has(rel) || preExistingUntrackedSet.has(rel)) continue;
+      if (isGit) {
+        if (continueState) {
+          if (!isPathTracked(targetDir, rel) || (!isPathInHead(targetDir, rel) && isKitSignatureFile(targetDir, rel))) {
+            addFinding('untracked_kit_artifact', rel, `存在未跟踪的辅助目录文件 ${rel}`);
+          }
+        } else if (isKitSignatureFile(targetDir, rel)) {
+          addFinding('kit_artifact', rel, `存在开发助手残留文件 ${rel}`);
+        }
+      } else if (isKitSignatureFile(targetDir, rel)) {
+        addFinding('kit_artifact', rel, `存在开发助手残留文件 ${rel}`);
+      }
+    }
+  }
+
+  // C. AGENTS.md markers
+  const agentsPath = path.join(targetDir, 'AGENTS.md');
+  if (fs.existsSync(agentsPath)) {
+    const content = fs.readFileSync(agentsPath, 'utf8');
+    if (
+      content.includes(DEV_START_MARKER) ||
+      content.includes(DEV_END_MARKER) ||
+      content.includes(QA_START_MARKER) ||
+      content.includes(QA_END_MARKER)
+    ) {
+      addFinding('agents_marker', 'AGENTS.md', 'AGENTS.md 中仍包含 Dev/QA Coach 标记区块');
+    }
+  }
+
+  // D. .git/info/exclude markers
+  if (isGit) {
+    const excludePath = getExcludeFilePath(targetDir);
+    if (excludePath && fs.existsSync(excludePath)) {
+      const exContent = fs.readFileSync(excludePath, 'utf8');
+      if (exContent.includes(STEALTH_START_MARKER) || exContent.includes(STEALTH_END_MARKER)) {
+        addFinding('exclude_marker', '.git/info/exclude', '.git/info/exclude 仍包含 # dev-coach-stealth 区块');
+      }
+      if (exContent.split(/\r?\n/).some((line) => line.trim() === '.dev-coach/checkpoints.json')) {
+        addFinding('exclude_rule', '.git/info/exclude', '.git/info/exclude 仍包含 .dev-coach/checkpoints.json 规则');
+      }
+    }
+
+    // E. git status --porcelain kit artifacts
+    const dirty = parseStatusPorcelain(targetDir);
+    const hasBackupAgents = fs.existsSync(path.join(targetDir, '.dev-coach', 'backups', 'AGENTS.md.orig'));
+    const manifestManagesAgents = Boolean(
+      manifestObj &&
+        manifestObj.files &&
+        (manifestObj.files['AGENTS.md#dev-coach'] || manifestObj.files['AGENTS.md#qa-coach'])
+    );
+    for (const d of dirty) {
+      if (d.path === 'AGENTS.md') {
+        const diskHasMarkers =
+          fs.existsSync(agentsPath) && hasAgentsKitMarkers(fs.readFileSync(agentsPath, 'utf8'));
+        const stagedHasMarkers = hasAgentsKitMarkers(getStagedFileContent(targetDir, 'AGENTS.md'));
+        const managedByKit = Boolean(
+          (continueState && (continueState.createdAgentsMd || continueState.mode === 'managed')) ||
+            hasBackupAgents ||
+            manifestManagesAgents
+        );
+        const untrackedDirtyAgents = d.status !== '??' && !preExistingDirtySet.has('AGENTS.md');
+        if (diskHasMarkers || stagedHasMarkers || managedByKit || untrackedDirtyAgents) {
+          addFinding(
+            'git_status',
+            'AGENTS.md',
+            `git status 存在未清理的 AGENTS.md 助手状态变动 (${d.status} AGENTS.md)`
+          );
+        }
+        continue;
+      }
+      if (preExistingTrackedSet.has(d.path) || preExistingUntrackedSet.has(d.path)) continue;
+      if (
+        d.path.startsWith('.dev-coach/') ||
+        d.path.startsWith('.dev-coach-tmp/') ||
+        d.path.startsWith('.cursor/') ||
+        d.path.startsWith('.codex/') ||
+        d.path.startsWith('specs/') ||
+        d.path.startsWith('qa/')
+      ) {
+        const isSubKitDir =
+          d.path.startsWith('.cursor/') ||
+          d.path.startsWith('.codex/') ||
+          d.path.startsWith('specs/') ||
+          d.path.startsWith('qa/');
+        if (!continueState && isSubKitDir && d.status === '??' && !isKitSignatureFile(targetDir, d.path)) {
+          continue;
+        }
+        addFinding('git_status', d.path, `git status 存在未清理的助手状态变动 (${d.status} ${d.path})`);
+      }
+    }
+  }
+
+  return {
+    ok: findings.length === 0,
+    clean: findings.length === 0,
+    targetDir,
+    isGit,
+    findings,
+  };
+}
+
+function pruneEmptyDirsBottomUp(rootDir, subDirName) {
+  const start = path.join(rootDir, subDirName);
+  if (!fs.existsSync(start)) return;
+  function prune(dir) {
+    let entries;
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      if (entry.isDirectory()) {
+        prune(path.join(dir, entry.name));
+      }
+    }
+    try {
+      if (fs.readdirSync(dir).length === 0) {
+        fs.rmdirSync(dir);
+      }
+    } catch {
+      // ignore non-empty or permission error
+    }
+  }
+  prune(start);
+}
+
+function runShellOff(opts) {
+  const targetDir = path.resolve(opts.target);
+  if (!fs.existsSync(targetDir)) {
+    throw new Error(`目标目录不存在: ${targetDir}`);
+  }
+  assertNotKitRepo(targetDir);
+
+  const isGit = isGitRepoRoot(targetDir);
+  const hasHead = isGit && hasHeadCommit(targetDir);
+  const continueState = readJsonFileSafe(path.join(targetDir, '.dev-coach', 'continue-state.json'));
+  const manifestObj = readJsonFileSafe(path.join(targetDir, '.dev-coach', 'manifest.json'));
+  const preExistingTrackedSet = new Set(
+    (continueState && Array.isArray(continueState.preExistingTrackedKitFiles)
+      ? continueState.preExistingTrackedKitFiles
+      : []
+    ).map(normalizePathSlashes)
+  );
+  const preExistingUntrackedSet = new Set(
+    (continueState && Array.isArray(continueState.preExistingUntrackedKitDirFiles)
+      ? continueState.preExistingUntrackedKitDirFiles
+      : []
+    ).map(normalizePathSlashes)
+  );
+
+  // Capture HEAD-tracked runtime files before deleting .dev-coach/
+  const headKitFilesToRemove = new Set();
+  if (hasHead) {
+    const headRuntimeRes = tryGitRaw(targetDir, [
+      'ls-tree',
+      '-r',
+      '--name-only',
+      '-z',
+      'HEAD',
+      '--',
+      '.dev-coach',
+      '.dev-coach-tmp',
+    ]);
+    if (headRuntimeRes.ok && headRuntimeRes.out) {
+      for (const p of headRuntimeRes.out.split('\0')) {
+        if (p) headKitFilesToRemove.add(normalizePathSlashes(p));
+      }
+    }
+  }
+
+  // 1. Optional archive
+  let archivedTo = null;
+  if (opts.archiveDir) {
+    const absArchive = path.resolve(opts.archiveDir);
+    if (isSubDir(absArchive, targetDir)) {
+      throw new Error(`归档目录不能位于目标项目目录内部: ${absArchive}`);
+    }
+    fs.mkdirSync(absArchive, { recursive: true });
+    for (const item of ['.dev-coach', 'specs', 'qa', 'AGENTS.md']) {
+      const srcPath = path.join(targetDir, item);
+      if (fs.existsSync(srcPath)) {
+        fs.cpSync(srcPath, path.join(absArchive, item), { recursive: true });
+      }
+    }
+    archivedTo = absArchive;
+  }
+
+  // 2. Restore / strip AGENTS.md (capture context before .dev-coach/ is deleted)
+  const agentsPath = path.join(targetDir, 'AGENTS.md');
+  const backupAgentsPath = path.join(targetDir, '.dev-coach', 'backups', 'AGENTS.md.orig');
+  const hasAgentsBackup = fs.existsSync(backupAgentsPath);
+  const createdAgentsMd = Boolean(continueState && continueState.createdAgentsMd);
+  const wasUserTrackedAgents =
+    continueState && typeof continueState.trackedAgents === 'boolean'
+      ? continueState.trackedAgents
+      : isGit && isPathInHead(targetDir, 'AGENTS.md');
+  const diskHadMarkersBeforeRestore =
+    fs.existsSync(agentsPath) && hasAgentsKitMarkers(fs.readFileSync(agentsPath, 'utf8'));
+  const stagedHadMarkersBeforeRestore =
+    isGit && hasAgentsKitMarkers(getStagedFileContent(targetDir, 'AGENTS.md'));
+
+  if (hasAgentsBackup) {
+    fs.copyFileSync(backupAgentsPath, agentsPath);
+  } else if (diskHadMarkersBeforeRestore && fs.existsSync(agentsPath)) {
+    const stripped = stripAgentsBlocks(fs.readFileSync(agentsPath, 'utf8'));
+    const preExistingAgents = Boolean(continueState && continueState.preExistingAgents);
+    if (!stripped && (createdAgentsMd || (!wasUserTrackedAgents && !preExistingAgents))) {
+      fs.rmSync(agentsPath, { force: true });
+    } else {
+      fs.writeFileSync(agentsPath, stripped, 'utf8');
+    }
+  }
+
+  // 3. Delete kit-created files
+  const filesToDelete = new Set();
+  if (continueState && Array.isArray(continueState.createdFiles)) {
+    for (const rel of continueState.createdFiles) {
+      filesToDelete.add(normalizePathSlashes(rel));
+    }
+  }
+  if (manifestObj && manifestObj.files && typeof manifestObj.files === 'object') {
+    for (const rel of Object.keys(manifestObj.files)) {
+      if (rel.includes('#') || rel === 'AGENTS.md') continue;
+      filesToDelete.add(normalizePathSlashes(rel));
+    }
+  }
+  for (const subDir of ['.cursor', '.codex', 'specs', 'qa']) {
+    for (const rel of collectFilesInSubdir(targetDir, subDir)) {
+      if (preExistingTrackedSet.has(rel) || preExistingUntrackedSet.has(rel)) continue;
+      if (continueState) {
+        if (!isPathTracked(targetDir, rel) || isKitSignatureFile(targetDir, rel) || rel.startsWith('qa/reports/')) {
+          filesToDelete.add(rel);
+        }
+      } else if (isKitSignatureFile(targetDir, rel)) {
+        filesToDelete.add(rel);
+      }
+    }
+  }
+
+  const deletedKitPaths = new Set();
+  for (const rel of filesToDelete) {
+    if (!rel || rel === 'AGENTS.md' || preExistingTrackedSet.has(rel) || preExistingUntrackedSet.has(rel)) continue;
+    const full = path.join(targetDir, rel);
+    if (!isSubDir(full, targetDir)) continue;
+    if (fs.existsSync(full) && fs.statSync(full).isFile()) {
+      fs.rmSync(full, { force: true });
+      deletedKitPaths.add(rel);
+    }
+  }
+
+  for (const dirName of ['.dev-coach', '.dev-coach-tmp']) {
+    const full = path.join(targetDir, dirName);
+    if (fs.existsSync(full)) {
+      fs.rmSync(full, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
+    }
+  }
+
+  for (const subDir of ['.cursor', '.codex', 'specs', 'qa']) {
+    pruneEmptyDirsBottomUp(targetDir, subDir);
+  }
+
+  if (hasHead) {
+    for (const rel of deletedKitPaths) {
+      if (isPathInHead(targetDir, rel)) {
+        headKitFilesToRemove.add(rel);
+      }
+    }
+    if (!fs.existsSync(agentsPath) && isPathInHead(targetDir, 'AGENTS.md')) {
+      if (createdAgentsMd || !wasUserTrackedAgents || diskHadMarkersBeforeRestore || stagedHadMarkersBeforeRestore) {
+        headKitFilesToRemove.add('AGENTS.md');
+      }
+    }
+
+    let shouldUpdateAgentsInHead = false;
+    if (fs.existsSync(agentsPath) && isPathInHead(targetDir, 'AGENTS.md')) {
+      if (hasAgentsBackup || diskHadMarkersBeforeRestore || stagedHadMarkersBeforeRestore || createdAgentsMd) {
+        try {
+          const headAgentsBuf = execFileSync('git', ['show', 'HEAD:AGENTS.md'], {
+            cwd: targetDir,
+            stdio: ['ignore', 'pipe', 'pipe'],
+            env: buildGitEnv(),
+          });
+          const diskAgentsBuf = fs.readFileSync(agentsPath);
+          if (Buffer.compare(headAgentsBuf, diskAgentsBuf) !== 0) {
+            shouldUpdateAgentsInHead = true;
+          }
+        } catch {
+          // ignore
+        }
+      }
+    }
+
+    if (headKitFilesToRemove.size > 0 || shouldUpdateAgentsInHead) {
+      const tmpIndex = path.join(os.tmpdir(), `dev-coach-shelloff-${process.pid}-${Date.now()}.idx`);
+      const indexEnv = { GIT_INDEX_FILE: tmpIndex };
+      try {
+        runGit(targetDir, ['read-tree', 'HEAD'], { env: indexEnv });
+        const removeList = [...headKitFilesToRemove];
+        for (let i = 0; i < removeList.length; i += 100) {
+          runGit(targetDir, ['update-index', '--force-remove', '--', ...removeList.slice(i, i + 100)], {
+            env: indexEnv,
+          });
+        }
+        if (shouldUpdateAgentsInHead) {
+          runGit(targetDir, ['add', '--', 'AGENTS.md'], { env: indexEnv });
+        }
+        const newTree = runGit(targetDir, ['write-tree'], { env: indexEnv }).trim();
+        const headTree = runGit(targetDir, ['rev-parse', 'HEAD^{tree}']).trim();
+        if (newTree !== headTree) {
+          const idArgs = getCommitIdentityArgs(targetDir);
+          const parentHead = runGit(targetDir, ['rev-parse', 'HEAD']).trim();
+          const newCommit = runGit(targetDir, [
+            ...idArgs,
+            'commit-tree',
+            newTree,
+            '-p',
+            parentHead,
+            '-m',
+            'dev-coach: 脱壳清理开发助手托管文件',
+          ]).trim();
+          runGit(targetDir, ['update-ref', 'HEAD', newCommit]);
+          const resetPaths = [...removeList, ...(shouldUpdateAgentsInHead ? ['AGENTS.md'] : [])];
+          for (let i = 0; i < resetPaths.length; i += 100) {
+            tryGit(targetDir, ['reset', 'HEAD', '--', ...resetPaths.slice(i, i + 100)]);
+          }
+        }
+      } finally {
+        fs.rmSync(tmpIndex, { force: true });
+      }
+    }
+  }
+
+  if (isGit) {
+    unstageKitFiles(targetDir, preExistingTrackedSet, {
+      createdAgentsMd,
+      hasAgentsBackup,
+      wasUserTrackedAgents,
+      hasKitMarkersInAgents: diskHadMarkersBeforeRestore || stagedHadMarkersBeforeRestore,
+    });
+    cleanStealthExclude(targetDir);
+  }
+
+  const checkRes = runCleanCheck(targetDir, {
+    preExistingDirtyFiles: continueState && continueState.preExistingDirtyFiles,
+    preExistingUntrackedKitDirFiles: [...preExistingUntrackedSet],
+  });
+  return {
+    ok: checkRes.clean,
+    clean: checkRes.clean,
+    targetDir,
+    archivedTo,
+    findings: checkRes.findings,
+  };
+}
+
+function readFlagValue(argv, index, flag, allowDashPrefix = false) {
+  const val = argv[index + 1];
+  if (val === undefined || val === '') {
+    throw new Error(`${flag} 缺少有效参数值`);
+  }
+  if (!allowDashPrefix && val.startsWith('-')) {
+    throw new Error(`${flag} 缺少有效参数值`);
+  }
+  if (allowDashPrefix && KNOWN_CLI_FLAGS.has(val)) {
+    throw new Error(`${flag} 缺少有效参数值`);
+  }
+  return val;
+}
+
+function expandEqualsArgs(argv) {
+  const out = [];
+  for (const arg of argv) {
+    if (arg.startsWith('--') && arg.includes('=')) {
+      const idx = arg.indexOf('=');
+      out.push(arg.slice(0, idx), arg.slice(idx + 1));
+    } else {
+      out.push(arg);
+    }
+  }
+  return out;
+}
+
+function parseAgentsList(raw) {
+  const parsed = raw
+    .split(',')
+    .map((s) => s.trim().toLowerCase())
+    .filter(Boolean);
+  if (parsed.length === 0) {
+    throw new Error('--agents 不能为空（支持 cursor, codex）');
+  }
+  const unique = [...new Set(parsed)];
+  for (const a of unique) {
+    if (!SUPPORTED_AGENTS.has(a)) {
+      throw new Error(`不支持的 --agents 类型: ${a}（仅支持 cursor, codex）`);
+    }
+  }
+  return unique;
+}
+
+function printHelp(subcommand = null) {
+  if (subcommand === 'analyze') {
+    console.log('用法: node continue.mjs analyze --source <仓库地址或本地目录> [--direction <接续方向>] [--json]');
+    console.log('只读分析远程仓库或本机老项目目录，不向目标仓库写入任何文件。');
+    return;
+  }
+  if (subcommand === 'takeover') {
+    console.log(
+      '用法: node continue.mjs takeover --source <仓库地址或本地目录> [--target <目录>] [--base-dir <目录>] [--direction <方向>] [--mode stealth|managed] [--agents cursor,codex] [--skip-probe] [--json]'
+    );
+    console.log('获取/接入项目并创建原始底片快照、独立工作分支、可用规格与白话《接盘交底报告》。');
+    return;
+  }
+  if (subcommand === 'mode') {
+    console.log('用法: node continue.mjs mode --target <目录> --set <stealth|managed> [--json]');
+    console.log('在“本机隐身托管 (stealth)”与“完整纳管 (managed)”模式之间无损切换。');
+    return;
+  }
+  if (subcommand === 'clean-check') {
+    console.log('用法: node continue.mjs clean-check --target <目录> [--json]');
+    console.log('严格审计目标目录是否存在开发助手残留或 Git 污染（干净返回 0，存在残留返回 1）。');
+    return;
+  }
+  if (subcommand === 'shell-off') {
+    console.log('用法: node continue.mjs shell-off --target <目录> [--archive-dir <归档目录>] [--json]');
+    console.log('一键脱壳清理所有接续托管外壳并自动执行零污染校验。');
+    return;
+  }
+
+  console.log('用法: node continue.mjs <子命令> [选项]');
+  console.log('');
+  console.log('可用子命令:');
+  console.log('  analyze      只读分析远程仓库或本地项目，输出接盘摸底结果');
+  console.log('  takeover     拉取/接管项目，创建底片快照、独立分支、规格与交底报告');
+  console.log('  mode         在 stealth（本机隐身托管）与 managed（完整纳管）之间切换');
+  console.log('  clean-check  交差零污染检查（无残留返回 0，有残留返回 1）');
+  console.log('  shell-off    一键脱壳清理开发助手外壳并验证零污染');
+  console.log('');
+  console.log('通用选项: --json（输出单行合法 JSON） | --help / -h（查看帮助）');
+}
+
+function parseSubcommandArgs(subcommand, rawArgs) {
+  const argv = expandEqualsArgs(rawArgs);
+  const positional = [];
+  const opts = {
+    source: '',
+    target: '',
+    baseDir: process.cwd(),
+    direction: '',
+    mode: subcommand === 'takeover' ? 'stealth' : '',
+    agents: ['cursor', 'codex'],
+    skipProbe: false,
+    archiveDir: '',
+    json: false,
+  };
+
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (arg === '--help' || arg === '-h') {
+      printHelp(subcommand);
+      process.exit(0);
+    } else if (arg === '--json') {
+      opts.json = true;
+    } else if (arg === '--skip-probe' && subcommand === 'takeover') {
+      opts.skipProbe = true;
+    } else if (arg === '--source' && (subcommand === 'analyze' || subcommand === 'takeover')) {
+      opts.source = readFlagValue(argv, i, '--source');
+      i += 1;
+    } else if (arg === '--direction' && (subcommand === 'analyze' || subcommand === 'takeover')) {
+      opts.direction = readFlagValue(argv, i, '--direction', true);
+      i += 1;
+    } else if (
+      arg === '--target' &&
+      (subcommand === 'takeover' || subcommand === 'mode' || subcommand === 'clean-check' || subcommand === 'shell-off')
+    ) {
+      opts.target = readFlagValue(argv, i, '--target');
+      i += 1;
+    } else if (arg === '--base-dir' && subcommand === 'takeover') {
+      opts.baseDir = readFlagValue(argv, i, '--base-dir');
+      i += 1;
+    } else if (arg === '--mode' && subcommand === 'takeover') {
+      const m = readFlagValue(argv, i, '--mode').trim().toLowerCase();
+      if (!SUPPORTED_MODES.has(m)) {
+        throw new Error(`不支持的 --mode 值: ${m}（仅支持 stealth 或 managed）`);
+      }
+      opts.mode = m;
+      i += 1;
+    } else if (arg === '--set' && subcommand === 'mode') {
+      const m = readFlagValue(argv, i, '--set').trim().toLowerCase();
+      if (!SUPPORTED_MODES.has(m)) {
+        throw new Error(`不支持的 --set 值: ${m}（仅支持 stealth 或 managed）`);
+      }
+      opts.mode = m;
+      i += 1;
+    } else if (arg === '--agents' && subcommand === 'takeover') {
+      opts.agents = parseAgentsList(readFlagValue(argv, i, '--agents'));
+      i += 1;
+    } else if (arg === '--archive-dir' && subcommand === 'shell-off') {
+      opts.archiveDir = readFlagValue(argv, i, '--archive-dir');
+      i += 1;
+    } else if (arg.startsWith('-')) {
+      throw new Error(`未知参数: ${arg}（使用 --help 查看用法）`);
+    } else {
+      positional.push(arg);
+    }
+  }
+
+  if (subcommand === 'analyze' || subcommand === 'takeover') {
+    if (!opts.source) {
+      if (positional.length === 1) {
+        opts.source = positional[0];
+      } else if (positional.length > 1) {
+        throw new Error(`多余的位置参数: ${positional.slice(1).join(' ')}`);
+      } else {
+        throw new Error(`缺少必需参数 --source <仓库地址或本地目录>`);
+      }
+    } else if (positional.length > 0) {
+      throw new Error(`多余的位置参数: ${positional.join(' ')}`);
+    }
+  } else if (subcommand === 'mode') {
+    if (!opts.target) {
+      throw new Error('缺少必需参数 --target <目录>');
+    }
+    if (positional.length > 1) {
+      throw new Error(`多余的位置参数: ${positional.slice(1).join(' ')}`);
+    }
+    if (positional.length === 1) {
+      const posMode = positional[0].trim().toLowerCase();
+      if (!SUPPORTED_MODES.has(posMode)) {
+        throw new Error(`不支持的模式值: ${posMode}（仅支持 stealth 或 managed）`);
+      }
+      if (opts.mode && opts.mode !== posMode) {
+        throw new Error(`--set (${opts.mode}) 与位置参数 (${posMode}) 冲突`);
+      }
+      opts.mode = posMode;
+    }
+    if (!opts.mode) {
+      throw new Error('缺少目标模式，请指定 --set stealth 或 --set managed');
+    }
+  } else {
+    if (!opts.target) {
+      throw new Error('缺少必需参数 --target <目录>');
+    }
+    if (positional.length > 0) {
+      throw new Error(`多余的位置参数: ${positional.join(' ')}`);
+    }
+  }
+
+  return opts;
+}
+
+function formatHumanResult(subcommand, res) {
+  if (subcommand === 'analyze') {
+    const topLevel =
+      res.layout && Array.isArray(res.layout.topLevel) ? res.layout.topLevel : [];
+    const layoutMarkers = [];
+    if (res.layout && res.layout.hasSrcDir) layoutMarkers.push('含源码目录 src/');
+    if (res.layout && res.layout.hasTestsDir) layoutMarkers.push('含测试目录');
+    if (res.layout && res.layout.hasPackageJson) layoutMarkers.push('含 package.json');
+    if (res.layout && res.layout.hasReadme) layoutMarkers.push('含 README');
+    const topStr = topLevel.length > 0 ? topLevel.join(', ') : '（空目录）';
+    const layoutText =
+      layoutMarkers.length > 0 ? `${topStr}（${layoutMarkers.join('、')}）` : topStr;
+
+    console.log(`=== 接续分析报告：${res.repoName} ===`);
+    console.log(`- 来源类型：${res.sourceType === 'remote' ? '远程仓库' : '本地目录'}`);
+    console.log(`- 项目用途：${res.purpose}`);
+    console.log(`- 技术栈：${res.techStack.join('、')}`);
+    console.log(`- 目录结构：${layoutText}`);
+    console.log(`- 启动命令：${res.commands.dev || '未检测到'} | 测试命令：${res.commands.test || '未检测到'}`);
+    console.log(`- 环境缺口：${res.envGaps.length > 0 ? res.envGaps.join('；') : '无'}`);
+    console.log(`- 现状问题：${res.existingIssues.length > 0 ? res.existingIssues.join('；') : '无'}`);
+    return;
+  }
+  if (subcommand === 'takeover') {
+    console.log(`✅ 接管完成（${res.mode} 模式）：${res.targetDir}`);
+    console.log(`- 原始快照：${res.snapshotTag} (${res.snapshotCommit})`);
+    console.log(`- 独立分支：${res.workingBranch}（原分支：${res.originalBranch || '无'}）`);
+    console.log(`- 交底报告：${res.reportPath}`);
+    console.log(`- 基线探测：${res.baselineProbe.status} — ${res.baselineProbe.reason}`);
+    return;
+  }
+  if (subcommand === 'mode') {
+    console.log(
+      res.changed
+        ? `✅ 托管模式已切换：${res.previousMode} -> ${res.mode} (${res.targetDir})`
+        : `ℹ️ 当前已处于 ${res.mode} 模式，无需变更 (${res.targetDir})`
+    );
+    return;
+  }
+  if (subcommand === 'clean-check') {
+    if (res.clean) {
+      console.log(`✅ 零污染检查通过：${res.targetDir} 无任何开发助手残留`);
+    } else {
+      console.log(`❌ 零污染检查未通过（发现 ${res.findings.length} 项残留）：`);
+      for (const f of res.findings) {
+        console.log(`  - [${f.type}] ${f.path}: ${f.reason}`);
+      }
+    }
+    return;
+  }
+  if (subcommand === 'shell-off') {
+    if (res.clean) {
+      console.log(`✅ 已完成一键脱壳清理并通过零污染检查：${res.targetDir}`);
+    } else {
+      console.log(`❌ 脱壳后仍存在残留（${res.findings.length} 项）：`);
+      for (const f of res.findings) {
+        console.log(`  - [${f.type}] ${f.path}: ${f.reason}`);
+      }
+    }
+  }
+}
+
+async function main() {
+  const args = process.argv.slice(2);
+  const subcommand = args[0];
+  const wantsJson = args.includes('--json');
+
+  if (!subcommand || subcommand === '--help' || subcommand === '-h') {
+    printHelp(null);
+    process.exit(0);
+  }
+
+  const validSubcommands = new Set(['analyze', 'takeover', 'mode', 'clean-check', 'shell-off']);
+  if (!validSubcommands.has(subcommand)) {
+    const msg = `未知子命令: ${subcommand}（使用 --help 查看用法）`;
+    if (wantsJson) {
+      console.log(JSON.stringify({ ok: false, error: msg }, null, 2));
+    } else {
+      console.error(`❌ ${msg}`);
+    }
+    process.exit(1);
+  }
+
+  let opts;
+  try {
+    opts = parseSubcommandArgs(subcommand, args.slice(1));
+    let result;
+    if (subcommand === 'analyze') {
+      result = runAnalyze(opts);
+    } else if (subcommand === 'takeover') {
+      result = await runTakeover(opts);
+    } else if (subcommand === 'mode') {
+      result = runMode(opts);
+    } else if (subcommand === 'clean-check') {
+      result = runCleanCheck(opts.target);
+    } else if (subcommand === 'shell-off') {
+      result = runShellOff(opts);
+    }
+
+    if (opts.json) {
+      console.log(JSON.stringify(result, null, 2));
+    } else {
+      formatHumanResult(subcommand, result);
+    }
+    process.exit(result.ok ? 0 : 1);
+  } catch (err) {
+    if (wantsJson || (opts && opts.json)) {
+      console.log(JSON.stringify({ ok: false, error: err.message }, null, 2));
+    } else {
+      console.error(`❌ ${err.message}`);
+    }
+    process.exit(1);
+  }
+}
+
+main();
