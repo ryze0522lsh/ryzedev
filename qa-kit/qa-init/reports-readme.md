@@ -1,6 +1,6 @@
 # 交付测试报告与缺陷单目录（`qa/reports/`）
 
-本目录用于存放通过 `/ceshijiaofu`（或 `$ceshijiaofu`）生成的历次交付整体测试报告与缺陷单（测试阶段只测不改，仅允许写入本目录）。
+本目录用于存放通过 `/dc-ceshijiaofu` 或 `/dc-qa`（Codex 用 `$dc-ceshijiaofu` / `$dc-qa`）生成的历次交付整体测试报告与缺陷单（测试阶段只测不改，仅允许写入本目录）。
 
 ## 命名规则
 

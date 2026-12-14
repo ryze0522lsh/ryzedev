@@ -32,10 +32,10 @@ node .dev-coach-tmp/scripts/bootstrap.mjs --target .
 
 该脚本会自动完成以下全部工作（纯文件复制，不修改系统全局环境，不覆盖已有业务代码）：
 - 在项目根目录 `AGENTS.md` 中幂等注入配套守则（`dev-coach` 与 `qa-coach` 独立标记区块，保留原有内容）。
-- 部署 **Cursor** 适配层：`.cursor/rules/`、`.cursor/skills/*/SKILL.md`（14 个技能：13 个开发技能含 `first` + 1 个交付测试技能 `ceshijiaofu`）、`.cursor/agents/*.md`（4 个子分身：`coach-manager`、`coach-explorer`、`coach-worker`、`coach-verifier`）及 `.cursor/commands/{first,jiexufenxi,jiexukaifa,gengxin,ceshijiaofu}.md`。
-- 部署 **Codex** 适配层：`.codex/skills/*/SKILL.md`（14 个技能，同步支持 `$first` 等入口）、`.codex/agents/*.toml`（4 个子分身）与默认 `.codex/config.toml`（仅在不存在时创建，内置 `max_depth = 2` 与 `max_concurrent_threads_per_session = 6`）。
-- 初始化目录骨架：`specs/`（`project.md`、`current/`、`active/`、`archive/`）与 `qa/reports/`。
-- 安装零依赖本地工具脚本到 `.dev-coach/scripts/`（含 `progress.mjs`、`doctor.mjs`、`spec-check.mjs`、`board.mjs`、`checkpoint.mjs`、`continue.mjs`、`update.mjs` 与 `qa-check.mjs`），并在 `.dev-coach/state.json` 中自动记录更新源元数据（`sourceRepo`、`sourceBranch`、`sourceCommit`）。
+- 部署 **Cursor** 适配层：`.cursor/rules/`、`.cursor/skills/*/SKILL.md`（核心 9 个自动路由技能 + `dc-init` + 5 组按 `--command-style` 渲染的 `dc-` 指令技能，默认 `both` 双套并行为 20 个，选定单套后为 15 个）、`.cursor/agents/*.md`（4 个子分身：`coach-manager`、`coach-explorer`、`coach-worker`、`coach-verifier`）及 `.cursor/commands/dc-*.md`（默认 `both` 含 `/dc-init` 与 5 组拼音/英文双套共 11 个，在 `/dc-init` 选定单套后自动精简为 6 个）。
+- 部署 **Codex** 适配层：`.codex/skills/*/SKILL.md`（同步支持 `$dc-init` 等入口，默认 `both` 20 个，选定单套后 15 个）、`.codex/agents/*.toml`（4 个子分身）与默认 `.codex/config.toml`（仅在不存在时创建，内置 `max_depth = 2` 与 `max_concurrent_threads_per_session = 6`）。
+- 初始化目录骨架：`specs/`（`project.md`、`backlog.md`、`current/`、`active/`、`archive/`）与 `qa/reports/`。
+- 安装零依赖本地工具脚本到 `.dev-coach/scripts/`（含 `progress.mjs`、`command-style.mjs`、`doctor.mjs`、`spec-check.mjs`、`doc-sync.mjs`、`worktree.mjs`、`board.mjs`、`checkpoint.mjs`、`continue.mjs`、`update.mjs` 与 `qa-check.mjs`，共 11 个工具），并在 `.dev-coach/state.json` 中自动记录更新源元数据（`sourceRepo`、`sourceBranch`、`sourceCommit`）与当前 `commandStyle`。
 - 自动运行 `node .dev-coach/scripts/doctor.mjs` 完成自检。
 
 ### 第 3 步：清理临时目录
@@ -49,41 +49,42 @@ node .dev-coach-tmp/scripts/bootstrap.mjs --target .
   rm -rf .dev-coach-tmp
   ```
 
-### 第 4 步：核对体检结果并引导 `/first`（或立即开工）
+### 第 4 步：核对体检结果并引导 `/dc-init`（或立即开工）
 
 1. 运行 `node .dev-coach/scripts/doctor.mjs --json` 确认环境与套件校验全部通过（退出码为 `0`）。
-2. 向用户用**通俗、耐心的中文**问好，告知已部署完成，并优先按 **`first` 技能**（也可由用户直接输入 `/first` 或 Codex `$first` 随时重跑）完成首次白话配置：
-   - 确认托管模式（`managed`/`stealth`）、项目形态（`ui` 界面类 / `non-ui` 非界面类）、是否开启 `coach-manager` 里程碑分身管家与波次进度同步，写入 `.dev-coach/config.json` 并同步 `specs/project.md`（若检测到旧版 `.codex/config.toml` 尚未开启两层嵌套，需征得用户同意后再执行 `doctor.mjs --fix-codex`）。
+2. 向用户用**通俗、耐心的中文**问好，告知已部署完成，并优先按 **`dc-init` 技能**（也可由用户直接输入 `/dc-init` 或 Codex `$dc-init` 随时重跑）完成首次白话配置：
+   - 确认托管模式（`managed`/`stealth`）、项目形态（`ui` 界面类 / `non-ui` 非界面类）、**`dc-` 指令风格（`pinyin` 拼音版 / `en` 英文版 / `both` 双套并行）**、是否开启 `coach-manager` 里程碑分身管家与波次进度同步，写入 `.dev-coach/config.json`（自动同步切换并清理未选中的指令风格文件）并同步 `specs/project.md`（若检测到旧版 `.codex/config.toml` 尚未开启两层嵌套，需征得用户同意后再执行 `doctor.mjs --fix-codex`）。
 3. 配置落盘后立刻自然衔接下一步：
    - 如果 `projectType === "new"`（全新项目）：直接按 `01-grill-beginner` 开始第 1 轮需求讨论，后续严格走完“自适应原型 → 白话架构 → 结构化里程碑 → 开发推进 → 验收归档”。
-   - 如果 `projectType === "existing"`（已有项目）：直接按 `05-understand-first` 先只读梳理项目现状，再进入需求与原型/架构/里程碑闭环。
-   - 开发完成准备整体上线交付时，输入 `/ceshijiaofu`（Codex 也可用 `$ceshijiaofu`）即可开启交付整体测试。
+   - 如果 `projectType === "existing"`（已有项目）：直接按 `05-understand-first` 先只读梳理项目现状（运行 `doc-sync.mjs scan-legacy --json`），按 **1A/2A/3A** 原则核真建档（原 `README.md`/`docs/` 默认只读不改，按真实代码拆分为 3~8 份 `specs/current/<模块>.md` + `specs/current/legacy-docs-index.md`，并纳入 OpenAPI/Schema/`.env.example`/`docker-compose`/`Makefile`/依赖清单等准文档真相源）；存量文档较多时可提示使用 `/dc-tongbu` 或 `/dc-sync`（Codex 用 `$dc-tongbu` / `$dc-sync`）完成核真转化。
+   - 多会话并行 / 开发中途提出新需求时，按 `00-auto-router` 仅问 1 个 A/B/C/D 选择题分流（A 仅写入 `specs/active/<新slug>/` 规划 / B 用 `worktree.mjs create --slug <新slug>` 物理隔离并行写码 / C 记入 `specs/backlog.md` 排队 / D 扩充当前里程碑前先改文档）；同一目录严禁并发写多个 `in_progress` 里程碑的业务代码。
+   - 开发完成准备整体上线交付时，输入 `/dc-ceshijiaofu` 或 `/dc-qa`（Codex 也可用 `$dc-ceshijiaofu` / `$dc-qa`）即可开启交付整体测试。
 
 ---
 
-## 场景 B：两阶段接续开发执行指南（`/jiexufenxi` → `/jiexukaifa`）
+## 场景 B：两阶段接续开发执行指南（`/dc-jiexufenxi` / `/dc-analyze` → `/dc-jiexukaifa` / `/dc-takeover`）
 
 当用户提供外部 GitHub 仓库地址或本机老项目目录、要求接续开发时，按以下两阶段执行（**第 1 阶段严禁在目标目录写入 `.dev-coach-tmp` 或修改任何原文件**）：
 
-### 第 1 阶段（`/jiexufenxi` / `$jiexufenxi`）：只读分析
+### 第 1 阶段（`/dc-jiexufenxi` / `/dc-analyze`）：只读分析
 
 1. 若当前工作区尚未安装 `.dev-coach/scripts/continue.mjs`，先在目标目录**外部**的临时目录浅克隆本套件；然后运行只读分析：
    ```bash
    node "<套件目录或外部临时目录>/kit/tools/continue.mjs" analyze --source "<仓库地址或本地目录>" --json
    ```
    （如已部署在当前辅助工作区且不是要分析的无 Git 目标目录，也可调用 `node .dev-coach/scripts/continue.mjs analyze ...`；分析完毕清理外部临时目录。）
-2. 用大白话向用户汇报项目用途、项目形态、技术栈、目录、启动/测试命令、环境缺口与现状问题，并提出不超过 3 个带 `(推荐)` 的选择题确认接续方向，随后引导用户输入 `/jiexukaifa`（或 `$jiexukaifa`）。
+2. 用大白话向用户汇报项目用途、项目形态、技术栈、目录、启动/测试命令、环境缺口与现状问题（含 `legacyDocs` 存量文档与 `truthSources` 准文档真相源的陈旧预警），并提出不超过 3 个带 `(推荐)` 的选择题确认接续方向，随后引导用户输入 `/dc-jiexukaifa` 或 `/dc-takeover`（Codex 用 `$dc-jiexukaifa` / `$dc-takeover`）。
 
-### 第 2 阶段（`/jiexukaifa` / `$jiexukaifa`）：拉取 / 隐身接管与交底
+### 第 2 阶段（`/dc-jiexukaifa` / `/dc-takeover`）：拉取 / 隐身接管与交底
 
 1. 从本套件源目录（或 `--source`/`--target` **外部**的临时克隆目录）执行 `takeover`（切勿在无 Git 目标目录内放置 `.dev-coach-tmp`）：
    ```bash
    node "<套件源目录或外部临时目录>/kit/tools/continue.mjs" takeover --source "<仓库地址或本地目录>" [--target "<指定目录>"] [--base-dir "<默认父目录>"] [--direction "<已讨论方向>"] --mode stealth --agents cursor,codex --json
    ```
    - 远程仓库未传 `--target` 时默认保存至 `<baseDir>/<repoName>`；本机目录未传 `--target` 时就地接管。
-   - 默认 `--mode stealth`：通过 `.git/info/exclude` 隐藏助手文件，不修改原 `.gitignore` 与已跟踪 `AGENTS.md`（规则写入 `.dev-coach/AGENTS.dev-coach.md`），同时创建 `devcoach-orig-snapshot` 快照标签与 `devcoach/continue-*` 独立工作分支。
-2. 清理外部临时套件目录后，在目标目录运行 `node .dev-coach/scripts/doctor.mjs --json` 与 `node .dev-coach/scripts/spec-check.mjs`（可提示用户按需运行 `/first` 完善 `coach-manager` 与进度同步配置）。
-3. 读取 `.dev-coach/reports/takeover-report.md` 向用户汇报白话《接盘交底报告》，并按顺序确认 `brief.md` → `prototype.md` → `architecture.md` → `milestone.md`（`spec-check.mjs <slug> --stage apply --require-approved` 通过）后再开始修改业务代码。
+   - 默认 `--mode stealth`：通过 `.git/info/exclude` 隐藏助手文件，不修改原 `.gitignore` 与已跟踪 `AGENTS.md`（规则写入 `.dev-coach/AGENTS.dev-coach.md`），同时创建 `devcoach-orig-snapshot` 快照标签与 `devcoach/continue-*` 独立工作分支，并自动生成 `specs/current/legacy-docs-index.md` 与 `specs/backlog.md`（原项目 `README.md`、`docs/` 保持只读不改）。
+2. 清理外部临时套件目录后，在目标目录运行 `node .dev-coach/scripts/doctor.mjs --json` 与 `node .dev-coach/scripts/spec-check.mjs`（可提示用户按需运行 `/dc-init` 完善指令风格、`coach-manager` 与进度同步配置）。
+3. 读取 `.dev-coach/reports/takeover-report.md` 向用户汇报白话《接盘交底报告》（含 `legacyDocs`、`truthSources` 与 `specs/current/legacy-docs-index.md` 摘要；若原项目旧文档较多，引导用户运行 `/dc-tongbu` / `/dc-sync` 或 `$dc-tongbu` / `$dc-sync` 按 **1A/2A/3A** 原则完成模块化核真转化），并按顺序确认 `brief.md` → `prototype.md` → `architecture.md` → `milestone.md`（`spec-check.mjs <slug> --stage apply --require-approved` 通过）后再开始修改业务代码。
 4. 接管后可在目标目录直接执行托管模式切换、交差零污染检查与一键脱壳清理：
    ```bash
    node .dev-coach/scripts/continue.mjs mode --target . --set managed
@@ -94,12 +95,12 @@ node .dev-coach-tmp/scripts/bootstrap.mjs --target .
 
 ---
 
-## 场景 C：已安装项目的后续更新（`/gengxin` / `$gengxin`）
+## 场景 C：已安装项目的后续更新（`/dc-gengxin` / `/dc-update`）
 
-1. 当 GitHub 上的开发助手仓库更新后，在已安装项目的对话中直接输入 `/gengxin`（Codex 用 `$gengxin`），或运行：
+1. 当 GitHub 上的开发助手仓库更新后，在已安装项目的对话中直接输入 `/dc-gengxin` 或 `/dc-update`（Codex 用 `$dc-gengxin` / `$dc-update`），或运行：
    ```bash
    node .dev-coach/scripts/update.mjs --check --json
    node .dev-coach/scripts/update.mjs --json
    ```
 2. 若目标项目由早先版本部署、`.dev-coach/state.json` 尚未记录 `sourceRepo`，首次执行时附带 `--source "<GitHub仓库地址>"` 即可自动记住供后续使用。
-3. 更新过程仅在系统临时目录浅克隆源仓库，严禁在目标项目内写入 `.dev-coach-tmp`；更新会自动保留业务代码、`specs/`、`qa/reports/`、`.dev-coach/config.json`、`.dev-coach/milestone-progress.json`、既有 `.codex/config.toml` 及当前 `stealth`/`managed` 托管模式，并在结束后自动执行 `doctor.mjs`（若刚从旧版升级而来，提示用户可运行 `/first` 一键完成新版能力配置）。
+3. 更新过程仅在系统临时目录浅克隆源仓库，严禁在目标项目内写入 `.dev-coach-tmp`；更新会自动保留业务代码、`specs/`、`qa/reports/`、`.dev-coach/config.json`、`.dev-coach/milestone-progress.json`、既有 `.codex/config.toml`、当前 `commandStyle` 及 `stealth`/`managed` 托管模式，并在结束后自动执行 `doctor.mjs`（若刚从旧版升级而来，提示用户可运行 `/dc-init` 一键完成新版能力与指令风格配置）。

@@ -376,6 +376,34 @@ function getStatusSnapshot() {
     ? activeChange.gates
     : { brief: false, prototype: false, architecture: false, milestone: false, apply: false };
 
+  const milestones = [];
+  const milestonesDir = path.join(PROJECT_ROOT, '.dev-coach', 'milestones');
+  if (fs.existsSync(milestonesDir)) {
+    try {
+      for (const entry of fs.readdirSync(milestonesDir, { withFileTypes: true })) {
+        if (!entry.isFile() || !entry.name.endsWith('.json')) continue;
+        try {
+          const parsed = JSON.parse(fs.readFileSync(path.join(milestonesDir, entry.name), 'utf8'));
+          if (parsed && typeof parsed === 'object' && parsed.slug) {
+            milestones.push({
+              slug: parsed.slug,
+              milestoneId: parsed.milestoneId || '',
+              milestoneTitle: parsed.milestoneTitle || '',
+              status: parsed.status || 'planned',
+              completionPercent: Number.isFinite(parsed.completionPercent) ? parsed.completionPercent : 0,
+              isCurrent: Boolean(milestoneProgress && milestoneProgress.slug === parsed.slug),
+            });
+          }
+        } catch {
+          // ignore invalid milestone json
+        }
+      }
+      milestones.sort((a, b) => a.slug.localeCompare(b.slug));
+    } catch {
+      // ignore
+    }
+  }
+
   return {
     projectName: config.projectName,
     projectType: config.projectType,
@@ -390,6 +418,7 @@ function getStatusSnapshot() {
     archive,
     checkpoints,
     milestoneProgress,
+    milestones,
     config,
   };
 }
@@ -819,7 +848,7 @@ const DASHBOARD_HTML = `<!doctype html>
           if (pollingEnabled) startPolling();
         }
         document.getElementById('configSummary').textContent =
-          (cfg.initialized ? '已配置' : '待 /first 初始化') +
+          (cfg.initialized ? '已配置' : '待 /dc-init 初始化') +
           ' · ' + (cfg.mode || 'managed') +
           ' · ' + (cfg.projectCategory === 'ui' ? '界面类' : '非界面类') +
           ' · 管理分身:' + (cfg.managerEnabled === false ? '关' : '开');
@@ -840,7 +869,7 @@ const DASHBOARD_HTML = `<!doctype html>
 
         const activeEl = document.getElementById('activeList');
         if (!data.active.length) {
-          activeEl.innerHTML = '<p class="muted">暂无进行中的提案，可在 Cursor 或 Codex 中直接用大白话提出新想法（新项目先输入 /first 或 $first 完成环境初始化）。</p>';
+          activeEl.innerHTML = '<p class="muted">暂无进行中的提案，可在 Cursor 或 Codex 中直接用大白话提出新想法（新项目先输入 /dc-init 或 $dc-init 完成环境初始化）。</p>';
         } else {
           activeEl.innerHTML = data.active.map((f) => {
             const pct = f.tasks.total ? Math.round((f.tasks.done / f.tasks.total) * 100) : 0;

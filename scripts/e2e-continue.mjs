@@ -212,10 +212,14 @@ function getContinueKitPaths(repoRoot) {
     continueScript: path.join(repoRoot, 'kit', 'tools', 'continue.mjs'),
     bootstrapScript: path.join(repoRoot, 'scripts', 'bootstrap.mjs'),
     repoCheckScript: path.join(repoRoot, 'scripts', 'repo-check.mjs'),
-    cmdFenxi: path.join(repoRoot, 'kit', 'commands', 'jiexufenxi.md'),
-    cmdKaifa: path.join(repoRoot, 'kit', 'commands', 'jiexukaifa.md'),
-    skillFenxi: path.join(repoRoot, 'kit', 'skills', 'jiexufenxi', 'SKILL.md'),
-    skillKaifa: path.join(repoRoot, 'kit', 'skills', 'jiexukaifa', 'SKILL.md'),
+    cmdFenxi: path.join(repoRoot, 'kit', 'commands', 'dc-jiexufenxi.md'),
+    cmdKaifa: path.join(repoRoot, 'kit', 'commands', 'dc-jiexukaifa.md'),
+    cmdTongbu: path.join(repoRoot, 'kit', 'commands', 'dc-tongbu.md'),
+    skillFenxi: path.join(repoRoot, 'kit', 'skills', 'dc-jiexufenxi', 'SKILL.md'),
+    skillKaifa: path.join(repoRoot, 'kit', 'skills', 'dc-jiexukaifa', 'SKILL.md'),
+    skillTongbu: path.join(repoRoot, 'kit', 'skills', 'dc-tongbu', 'SKILL.md'),
+    docSyncScript: path.join(repoRoot, 'kit', 'tools', 'doc-sync.mjs'),
+    worktreeScript: path.join(repoRoot, 'kit', 'tools', 'worktree.mjs'),
   };
 }
 
@@ -288,7 +292,7 @@ function makeEmptyGitConfigEnv(baseDir) {
 }
 
 // ============================================================================
-// Tier 1: Feature Coverage (Isolated Happy-Path Tests across Groups A-J)
+// Tier 1: Feature Coverage (Isolated Happy-Path Tests across Groups A-K)
 // ============================================================================
 export async function runTier1FeatureCoverage(ctx) {
   const { cloneSource, tmpRoot, run, rmDirRobust, httpRequest, stopProcess, startBoardServer, reserveConsecutivePorts, closeServers } = ctx;
@@ -304,28 +308,51 @@ export async function runTier1FeatureCoverage(ctx) {
       fs.mkdirSync(p, { recursive: true });
       run(process.execPath, [kitPaths.bootstrapScript, '--target', p], t1Root);
 
-      assert.ok(fs.existsSync(path.join(p, '.cursor/commands/first.md')), 'T1-F2-01: 缺少 /first');
-      assert.ok(fs.existsSync(path.join(p, '.cursor/commands/jiexufenxi.md')), 'T1-F2-01: 缺少 /jiexufenxi');
-      assert.ok(fs.existsSync(path.join(p, '.cursor/commands/jiexukaifa.md')), 'T1-F2-01: 缺少 /jiexukaifa');
+      assert.ok(fs.existsSync(path.join(p, '.cursor/commands/dc-init.md')), 'T1-F2-01: 缺少 /dc-init');
+      assert.ok(fs.existsSync(path.join(p, '.cursor/commands/dc-jiexufenxi.md')), 'T1-F2-01: 缺少 /dc-jiexufenxi');
+      assert.ok(fs.existsSync(path.join(p, '.cursor/commands/dc-analyze.md')), 'T1-F2-01: 缺少 /dc-analyze');
+      assert.ok(fs.existsSync(path.join(p, '.cursor/commands/dc-jiexukaifa.md')), 'T1-F2-01: 缺少 /dc-jiexukaifa');
+      assert.ok(fs.existsSync(path.join(p, '.cursor/commands/dc-takeover.md')), 'T1-F2-01: 缺少 /dc-takeover');
+      assert.ok(fs.existsSync(path.join(p, '.cursor/commands/dc-tongbu.md')), 'T1-F2-01: 缺少 /dc-tongbu');
+      assert.ok(fs.existsSync(path.join(p, '.cursor/commands/dc-sync.md')), 'T1-F2-01: 缺少 /dc-sync');
+      assert.ok(fs.existsSync(path.join(p, '.cursor/commands/dc-gengxin.md')), 'T1-F2-01: 缺少 /dc-gengxin');
+      assert.ok(fs.existsSync(path.join(p, '.cursor/commands/dc-update.md')), 'T1-F2-01: 缺少 /dc-update');
+      assert.ok(fs.existsSync(path.join(p, '.cursor/commands/dc-ceshijiaofu.md')), 'T1-F2-01: 缺少 /dc-ceshijiaofu');
+      assert.ok(fs.existsSync(path.join(p, '.cursor/commands/dc-qa.md')), 'T1-F2-01: 缺少 /dc-qa');
+      assert.equal(fs.readdirSync(path.join(p, '.cursor/commands')).length, 11, 'T1-F2-01: both 模式 Cursor 命令数量必须为 11');
       assert.ok(fs.existsSync(path.join(p, '.cursor/agents/coach-manager.md')), 'T1-F2-01: 缺少 Cursor coach-manager');
       assert.ok(fs.existsSync(path.join(p, '.codex/agents/coach-manager.toml')), 'T1-F2-01: 缺少 Codex coach-manager');
       assert.ok(fs.existsSync(path.join(p, '.dev-coach/scripts/progress.mjs')), 'T1-F2-01: 缺少 progress.mjs');
+      assert.ok(fs.existsSync(path.join(p, '.dev-coach/scripts/command-style.mjs')), 'T1-F2-01: 缺少 command-style.mjs');
       assert.ok(fs.existsSync(path.join(p, '.dev-coach/scripts/continue.mjs')), 'T1-F2-01: 缺少 continue.mjs');
+      assert.ok(fs.existsSync(path.join(p, '.dev-coach/scripts/doc-sync.mjs')), 'T1-F2-01: 缺少 doc-sync.mjs');
+      assert.ok(fs.existsSync(path.join(p, '.dev-coach/scripts/worktree.mjs')), 'T1-F2-01: 缺少 worktree.mjs');
+      assert.ok(fs.existsSync(path.join(p, 'specs/backlog.md')), 'T1-F2-01: 缺少 specs/backlog.md');
       const manifest = JSON.parse(fs.readFileSync(path.join(p, '.dev-coach/manifest.json'), 'utf8'));
       assert.ok(manifest.files['.dev-coach/scripts/progress.mjs'], 'T1-F2-01: manifest 未记录 progress.mjs');
+      assert.ok(manifest.files['.dev-coach/scripts/command-style.mjs'], 'T1-F2-01: manifest 未记录 command-style.mjs');
       assert.ok(manifest.files['.dev-coach/scripts/continue.mjs'], 'T1-F2-01: manifest 未记录 continue.mjs');
-      assert.ok(manifest.files['.cursor/commands/first.md'], 'T1-F2-01: manifest 未记录 first.md');
-      assert.ok(manifest.files['.cursor/commands/jiexufenxi.md'], 'T1-F2-01: manifest 未记录 jiexufenxi.md');
-      assert.ok(manifest.files['.cursor/commands/jiexukaifa.md'], 'T1-F2-01: manifest 未记录 jiexukaifa.md');
+      assert.ok(manifest.files['.dev-coach/scripts/doc-sync.mjs'], 'T1-F2-01: manifest 未记录 doc-sync.mjs');
+      assert.ok(manifest.files['.dev-coach/scripts/worktree.mjs'], 'T1-F2-01: manifest 未记录 worktree.mjs');
+      assert.ok(manifest.files['.cursor/commands/dc-init.md'], 'T1-F2-01: manifest 未记录 dc-init.md');
+      assert.ok(manifest.files['.cursor/commands/dc-jiexufenxi.md'], 'T1-F2-01: manifest 未记录 dc-jiexufenxi.md');
+      assert.ok(manifest.files['.cursor/commands/dc-analyze.md'], 'T1-F2-01: manifest 未记录 dc-analyze.md');
+      assert.ok(manifest.files['.cursor/commands/dc-jiexukaifa.md'], 'T1-F2-01: manifest 未记录 dc-jiexukaifa.md');
+      assert.ok(manifest.files['.cursor/commands/dc-takeover.md'], 'T1-F2-01: manifest 未记录 dc-takeover.md');
+      assert.ok(manifest.files['.cursor/commands/dc-tongbu.md'], 'T1-F2-01: manifest 未记录 dc-tongbu.md');
+      assert.ok(manifest.files['.cursor/commands/dc-sync.md'], 'T1-F2-01: manifest 未记录 dc-sync.md');
+      assert.ok(manifest.files['.cursor/skills/dc-tongbu/SKILL.md'], 'T1-F2-01: manifest 未记录 cursor dc-tongbu');
+      assert.ok(manifest.files['.codex/skills/dc-sync/SKILL.md'], 'T1-F2-01: manifest 未记录 codex dc-sync');
       assert.ok(manifest.files['.cursor/agents/coach-manager.md'], 'T1-F2-01: manifest 未记录 cursor coach-manager.md');
       assert.ok(manifest.files['.codex/agents/coach-manager.toml'], 'T1-F2-01: manifest 未记录 codex coach-manager.toml');
-      const cFirst = parseSkillFrontmatter(path.join(p, '.cursor/skills/first/SKILL.md'));
-      const xFirst = parseSkillFrontmatter(path.join(p, '.codex/skills/first/SKILL.md'));
-      assert.equal(cFirst.raw, xFirst.raw, 'T1-F2-01: Cursor/Codex first SKILL.md 必须完全一致');
-      assert.equal(cFirst.name, 'first', 'T1-F2-01: name 必须为 first');
+      const cFirst = parseSkillFrontmatter(path.join(p, '.cursor/skills/dc-init/SKILL.md'));
+      const xFirst = parseSkillFrontmatter(path.join(p, '.codex/skills/dc-init/SKILL.md'));
+      assert.equal(cFirst.raw, xFirst.raw, 'T1-F2-01: Cursor/Codex dc-init SKILL.md 必须完全一致');
+      assert.equal(cFirst.name, 'dc-init', 'T1-F2-01: name 必须为 dc-init');
       const expectedSkillCount =
         fs.readdirSync(path.join(cloneSource, 'kit/skills'), { withFileTypes: true }).filter((d) => d.isDirectory()).length +
-        fs.readdirSync(path.join(cloneSource, 'qa-kit/skills'), { withFileTypes: true }).filter((d) => d.isDirectory()).length;
+        fs.readdirSync(path.join(cloneSource, 'qa-kit/skills'), { withFileTypes: true }).filter((d) => d.isDirectory()).length +
+        5;
       assert.equal(
         fs.readdirSync(path.join(p, '.cursor/skills')).length,
         expectedSkillCount,
@@ -337,47 +364,56 @@ export async function runTier1FeatureCoverage(ctx) {
         `T1-F2-01: Codex 技能数量必须为 ${expectedSkillCount}`
       );
 
-      // T1-F2-02: jiexufenxi skill parity & frontmatter
-      const cFenxi = parseSkillFrontmatter(path.join(p, '.cursor/skills/jiexufenxi/SKILL.md'));
-      const xFenxi = parseSkillFrontmatter(path.join(p, '.codex/skills/jiexufenxi/SKILL.md'));
-      assert.equal(cFenxi.raw, xFenxi.raw, 'T1-F2-02: Cursor/Codex jiexufenxi SKILL.md 必须完全一致');
-      assert.equal(cFenxi.name, 'jiexufenxi', 'T1-F2-02: name 必须为 jiexufenxi');
-      assert.ok(cFenxi.description.includes('/jiexufenxi') && cFenxi.description.includes('$jiexufenxi'));
+      // T1-F2-02: dc-jiexufenxi & dc-analyze skill parity & frontmatter
+      const cFenxi = parseSkillFrontmatter(path.join(p, '.cursor/skills/dc-jiexufenxi/SKILL.md'));
+      const xFenxi = parseSkillFrontmatter(path.join(p, '.codex/skills/dc-jiexufenxi/SKILL.md'));
+      assert.equal(cFenxi.raw, xFenxi.raw, 'T1-F2-02: Cursor/Codex dc-jiexufenxi SKILL.md 必须完全一致');
+      assert.equal(cFenxi.name, 'dc-jiexufenxi', 'T1-F2-02: name 必须为 dc-jiexufenxi');
+      assert.ok(cFenxi.description.includes('/dc-jiexufenxi') && cFenxi.description.includes('$dc-jiexufenxi'));
       assert.ok(cFenxi.body.includes('continue.mjs') && cFenxi.body.includes('analyze'));
       assert.ok(cFenxi.body.includes('推荐') && (cFenxi.body.includes('只读') || cFenxi.body.includes('不改')));
+      const cAnalyze = parseSkillFrontmatter(path.join(p, '.cursor/skills/dc-analyze/SKILL.md'));
+      assert.equal(cAnalyze.name, 'dc-analyze', 'T1-F2-02: 英文变体 name 必须为 dc-analyze');
 
-      // T1-F2-03: jiexukaifa skill parity & frontmatter
-      const cKaifa = parseSkillFrontmatter(path.join(p, '.cursor/skills/jiexukaifa/SKILL.md'));
-      const xKaifa = parseSkillFrontmatter(path.join(p, '.codex/skills/jiexukaifa/SKILL.md'));
-      assert.equal(cKaifa.raw, xKaifa.raw, 'T1-F2-03: Cursor/Codex jiexukaifa SKILL.md 必须完全一致');
-      assert.equal(cKaifa.name, 'jiexukaifa', 'T1-F2-03: name 必须为 jiexukaifa');
-      assert.ok(cKaifa.description.includes('/jiexukaifa') && cKaifa.description.includes('$jiexukaifa'));
+      // T1-F2-03: dc-jiexukaifa & dc-takeover skill parity & frontmatter
+      const cKaifa = parseSkillFrontmatter(path.join(p, '.cursor/skills/dc-jiexukaifa/SKILL.md'));
+      const xKaifa = parseSkillFrontmatter(path.join(p, '.codex/skills/dc-jiexukaifa/SKILL.md'));
+      assert.equal(cKaifa.raw, xKaifa.raw, 'T1-F2-03: Cursor/Codex dc-jiexukaifa SKILL.md 必须完全一致');
+      assert.equal(cKaifa.name, 'dc-jiexukaifa', 'T1-F2-03: name 必须为 dc-jiexukaifa');
+      assert.ok(cKaifa.description.includes('/dc-jiexukaifa') && cKaifa.description.includes('$dc-jiexukaifa'));
       assert.ok(cKaifa.body.includes('continue.mjs') && cKaifa.body.includes('takeover'));
       assert.ok(cKaifa.body.includes('接盘交底报告') && cKaifa.body.includes('specs/'));
+      const cTakeover = parseSkillFrontmatter(path.join(p, '.cursor/skills/dc-takeover/SKILL.md'));
+      assert.equal(cTakeover.name, 'dc-takeover', 'T1-F2-03: 英文变体 name 必须为 dc-takeover');
 
       // T1-F2-05: AGENTS.md, 00-auto-router, dev-coach.mdc
       const agentsMd = fs.readFileSync(path.join(p, 'AGENTS.md'), 'utf8');
-      assert.ok(agentsMd.includes('jiexufenxi') && agentsMd.includes('jiexukaifa') && agentsMd.includes('continue.mjs'));
+      assert.ok(agentsMd.includes('dc-jiexufenxi') && agentsMd.includes('dc-jiexukaifa') && agentsMd.includes('continue.mjs'));
       const routerMd = fs.readFileSync(path.join(p, '.cursor/skills/00-auto-router/SKILL.md'), 'utf8');
-      assert.ok(routerMd.includes('jiexufenxi') && routerMd.includes('jiexukaifa'));
+      assert.ok(
+        routerMd.includes('dc-jiexufenxi') &&
+          routerMd.includes('dc-jiexukaifa') &&
+          routerMd.includes('dc-tongbu') &&
+          routerMd.includes('dc-sync')
+      );
       const cursorRule = fs.readFileSync(path.join(p, '.cursor/rules/dev-coach.mdc'), 'utf8');
       assert.ok(/alwaysApply:\s*true/.test(cursorRule));
 
       // T1-F4-01: Cursor command files
-      const cmdFenxiText = fs.readFileSync(path.join(p, '.cursor/commands/jiexufenxi.md'), 'utf8');
-      const cmdKaifaText = fs.readFileSync(path.join(p, '.cursor/commands/jiexukaifa.md'), 'utf8');
-      assert.ok(cmdFenxiText.includes('.cursor/skills/jiexufenxi/SKILL.md'));
+      const cmdFenxiText = fs.readFileSync(path.join(p, '.cursor/commands/dc-jiexufenxi.md'), 'utf8');
+      const cmdKaifaText = fs.readFileSync(path.join(p, '.cursor/commands/dc-jiexukaifa.md'), 'utf8');
+      assert.ok(cmdFenxiText.includes('.cursor/skills/dc-jiexufenxi/SKILL.md'));
       assert.ok(cmdFenxiText.includes('严禁') || cmdFenxiText.includes('禁止'));
-      assert.ok(cmdKaifaText.includes('.cursor/skills/jiexukaifa/SKILL.md'));
+      assert.ok(cmdKaifaText.includes('.cursor/skills/dc-jiexukaifa/SKILL.md'));
       assert.ok(cmdKaifaText.includes('接盘交底报告') && cmdKaifaText.includes('隐身'));
 
       // T1-F4-02: SHA-256 parity vs source templates & qa-kit intact
-      assert.equal(sha256File(kitPaths.cmdFenxi), sha256File(path.join(p, '.cursor/commands/jiexufenxi.md')));
-      assert.equal(sha256File(kitPaths.cmdKaifa), sha256File(path.join(p, '.cursor/commands/jiexukaifa.md')));
-      assert.equal(sha256File(kitPaths.skillFenxi), sha256File(path.join(p, '.cursor/skills/jiexufenxi/SKILL.md')));
-      assert.equal(sha256File(kitPaths.skillKaifa), sha256File(path.join(p, '.cursor/skills/jiexukaifa/SKILL.md')));
-      assert.ok(fs.existsSync(path.join(cloneSource, 'qa-kit/commands/ceshijiaofu.md')));
-      assert.ok(fs.existsSync(path.join(cloneSource, 'qa-kit/skills/ceshijiaofu/SKILL.md')));
+      assert.equal(sha256File(kitPaths.cmdFenxi), sha256File(path.join(p, '.cursor/commands/dc-jiexufenxi.md')));
+      assert.equal(sha256File(kitPaths.cmdKaifa), sha256File(path.join(p, '.cursor/commands/dc-jiexukaifa.md')));
+      assert.equal(sha256File(kitPaths.skillFenxi), sha256File(path.join(p, '.cursor/skills/dc-jiexufenxi/SKILL.md')));
+      assert.equal(sha256File(kitPaths.skillKaifa), sha256File(path.join(p, '.cursor/skills/dc-jiexukaifa/SKILL.md')));
+      assert.ok(fs.existsSync(path.join(cloneSource, 'qa-kit/commands/dc-ceshijiaofu.md')));
+      assert.ok(fs.existsSync(path.join(cloneSource, 'qa-kit/skills/dc-ceshijiaofu/SKILL.md')));
 
       // T1-F4-04: installed continue.mjs --help
       const helpOut = runContinue(path.join(p, '.dev-coach/scripts/continue.mjs'), ['--help'], p);
@@ -386,22 +422,22 @@ export async function runTier1FeatureCoverage(ctx) {
       }
 
       // T1-F4-03: doctor.mjs detects missing continuation command/skill
-      const savedCmd = fs.readFileSync(path.join(p, '.cursor/commands/jiexufenxi.md'));
-      fs.rmSync(path.join(p, '.cursor/commands/jiexufenxi.md'));
+      const savedCmd = fs.readFileSync(path.join(p, '.cursor/commands/dc-jiexufenxi.md'));
+      fs.rmSync(path.join(p, '.cursor/commands/dc-jiexufenxi.md'));
       run(process.execPath, ['.dev-coach/scripts/doctor.mjs'], p, true);
-      fs.writeFileSync(path.join(p, '.cursor/commands/jiexufenxi.md'), savedCmd);
+      fs.writeFileSync(path.join(p, '.cursor/commands/dc-jiexufenxi.md'), savedCmd);
       run(process.execPath, ['.dev-coach/scripts/doctor.mjs'], p);
 
-      const savedCodexSkill = fs.readFileSync(path.join(p, '.codex/skills/jiexukaifa/SKILL.md'));
-      fs.rmSync(path.join(p, '.codex/skills/jiexukaifa/SKILL.md'));
+      const savedCodexSkill = fs.readFileSync(path.join(p, '.codex/skills/dc-jiexukaifa/SKILL.md'));
+      fs.rmSync(path.join(p, '.codex/skills/dc-jiexukaifa/SKILL.md'));
       run(process.execPath, ['.dev-coach/scripts/doctor.mjs'], p, true);
-      fs.writeFileSync(path.join(p, '.codex/skills/jiexukaifa/SKILL.md'), savedCodexSkill);
+      fs.writeFileSync(path.join(p, '.codex/skills/dc-jiexukaifa/SKILL.md'), savedCodexSkill);
       run(process.execPath, ['.dev-coach/scripts/doctor.mjs'], p);
 
-      const savedFirstCmd = fs.readFileSync(path.join(p, '.cursor/commands/first.md'));
-      fs.rmSync(path.join(p, '.cursor/commands/first.md'));
+      const savedFirstCmd = fs.readFileSync(path.join(p, '.cursor/commands/dc-init.md'));
+      fs.rmSync(path.join(p, '.cursor/commands/dc-init.md'));
       run(process.execPath, ['.dev-coach/scripts/doctor.mjs'], p, true);
-      fs.writeFileSync(path.join(p, '.cursor/commands/first.md'), savedFirstCmd);
+      fs.writeFileSync(path.join(p, '.cursor/commands/dc-init.md'), savedFirstCmd);
 
       const savedCodexManager = fs.readFileSync(path.join(p, '.codex/agents/coach-manager.toml'));
       fs.rmSync(path.join(p, '.codex/agents/coach-manager.toml'));
@@ -417,17 +453,27 @@ export async function runTier1FeatureCoverage(ctx) {
       fs.mkdirSync(pCur, { recursive: true });
       fs.mkdirSync(pCod, { recursive: true });
       run(process.execPath, [kitPaths.bootstrapScript, '--target', pCur, '--agents', 'cursor'], t1Root);
-      assert.ok(fs.existsSync(path.join(pCur, '.cursor/commands/first.md')));
-      assert.ok(fs.existsSync(path.join(pCur, '.cursor/commands/jiexufenxi.md')));
-      assert.ok(fs.existsSync(path.join(pCur, '.cursor/commands/jiexukaifa.md')));
+      assert.ok(fs.existsSync(path.join(pCur, '.cursor/commands/dc-init.md')));
+      assert.ok(fs.existsSync(path.join(pCur, '.cursor/commands/dc-jiexufenxi.md')));
+      assert.ok(fs.existsSync(path.join(pCur, '.cursor/commands/dc-jiexukaifa.md')));
+      assert.ok(fs.existsSync(path.join(pCur, '.cursor/commands/dc-analyze.md')));
+      assert.ok(fs.existsSync(path.join(pCur, '.cursor/commands/dc-takeover.md')));
+      assert.ok(fs.existsSync(path.join(pCur, '.cursor/commands/dc-tongbu.md')));
+      assert.ok(fs.existsSync(path.join(pCur, '.cursor/commands/dc-sync.md')));
+      assert.equal(fs.readdirSync(path.join(pCur, '.cursor/commands')).length, 11);
       assert.ok(fs.existsSync(path.join(pCur, '.cursor/agents/coach-manager.md')));
       assert.ok(!fs.existsSync(path.join(pCur, '.codex')));
       run(process.execPath, ['.dev-coach/scripts/doctor.mjs'], pCur);
 
       run(process.execPath, [kitPaths.bootstrapScript, '--target', pCod, '--agents', 'codex'], t1Root);
-      assert.ok(fs.existsSync(path.join(pCod, '.codex/skills/first/SKILL.md')));
-      assert.ok(fs.existsSync(path.join(pCod, '.codex/skills/jiexufenxi/SKILL.md')));
-      assert.ok(fs.existsSync(path.join(pCod, '.codex/skills/jiexukaifa/SKILL.md')));
+      assert.ok(fs.existsSync(path.join(pCod, '.codex/skills/dc-init/SKILL.md')));
+      assert.ok(fs.existsSync(path.join(pCod, '.codex/skills/dc-jiexufenxi/SKILL.md')));
+      assert.ok(fs.existsSync(path.join(pCod, '.codex/skills/dc-jiexukaifa/SKILL.md')));
+      assert.ok(fs.existsSync(path.join(pCod, '.codex/skills/dc-analyze/SKILL.md')));
+      assert.ok(fs.existsSync(path.join(pCod, '.codex/skills/dc-takeover/SKILL.md')));
+      assert.ok(fs.existsSync(path.join(pCod, '.codex/skills/dc-tongbu/SKILL.md')));
+      assert.ok(fs.existsSync(path.join(pCod, '.codex/skills/dc-sync/SKILL.md')));
+      assert.equal(fs.readdirSync(path.join(pCod, '.codex/skills')).length, 20);
       assert.ok(fs.existsSync(path.join(pCod, '.codex/agents/coach-manager.toml')));
       assert.ok(!fs.existsSync(path.join(pCod, '.cursor')));
       run(process.execPath, ['.dev-coach/scripts/doctor.mjs'], pCod);
@@ -1297,9 +1343,38 @@ export async function runTier1FeatureCoverage(ctx) {
       fs.writeFileSync(path.join(p, 'src/v1.js'), 'export const v = 999;\n', 'utf8');
       run(process.execPath, ['.dev-coach/scripts/checkpoint.mjs', 'restore', 'devcoach-cp-001'], p);
       assert.equal(normLf(fs.readFileSync(path.join(p, 'src/v1.js'), 'utf8')), 'export const v = 1;\n');
-      for (const rel of ['.dev-coach/continue-state.json', '.cursor/commands/jiexufenxi.md', '.codex/skills/jiexukaifa/SKILL.md', 'specs/project.md', 'qa/reports']) {
+      for (const rel of ['.dev-coach/continue-state.json', '.cursor/commands/dc-jiexufenxi.md', '.codex/skills/dc-jiexukaifa/SKILL.md', 'specs/project.md', 'qa/reports']) {
         assert.ok(fs.existsSync(path.join(p, rel)), `T1-F12-02: restore 后隐身套件文件 ${rel} 丢失`);
       }
+      assertStealthKitCleanInGitStatus(p);
+
+      // 隐身模式下切换 commandStyle 为 en -> pinyin，git status 仍必须干净且 doctor 通过
+      run(
+        process.execPath,
+        ['.dev-coach/scripts/progress.mjs', 'init-config', '--mode', 'stealth', '--command-style', 'en', '--json'],
+        p
+      );
+      assert.ok(fs.existsSync(path.join(p, '.cursor/commands/dc-analyze.md')));
+      assert.ok(fs.existsSync(path.join(p, '.cursor/commands/dc-sync.md')));
+      assert.ok(!fs.existsSync(path.join(p, '.cursor/commands/dc-jiexufenxi.md')));
+      assert.ok(!fs.existsSync(path.join(p, '.cursor/commands/dc-tongbu.md')));
+      assert.equal(fs.readdirSync(path.join(p, '.cursor/commands')).length, 6);
+      assert.equal(fs.readdirSync(path.join(p, '.cursor/skills')).length, 15);
+      run(process.execPath, ['.dev-coach/scripts/doctor.mjs'], p);
+      assertStealthKitCleanInGitStatus(p);
+
+      run(
+        process.execPath,
+        ['.dev-coach/scripts/command-style.mjs', '--set', 'pinyin', '--json'],
+        p
+      );
+      assert.ok(fs.existsSync(path.join(p, '.cursor/commands/dc-jiexufenxi.md')));
+      assert.ok(fs.existsSync(path.join(p, '.cursor/commands/dc-tongbu.md')));
+      assert.ok(!fs.existsSync(path.join(p, '.cursor/commands/dc-analyze.md')));
+      assert.ok(!fs.existsSync(path.join(p, '.cursor/commands/dc-sync.md')));
+      assert.equal(fs.readdirSync(path.join(p, '.cursor/commands')).length, 6);
+      assert.equal(fs.readdirSync(path.join(p, '.cursor/skills')).length, 15);
+      run(process.execPath, ['.dev-coach/scripts/doctor.mjs'], p);
       assertStealthKitCleanInGitStatus(p);
 
       // T1-F12-03: board.mjs serves stealth-continued repo
@@ -1324,6 +1399,109 @@ export async function runTier1FeatureCoverage(ctx) {
       }
     }
     console.log('✅ Tier 1 Group J (工具链集成 doctor/checkpoint/board) 通过');
+
+    // --- Group K: Legacy Doc Conversion & Stealth Zero-Write (F18) ---
+    {
+      // T1-F18-01: README.md + docs/design.md + .env.example -> analyze -> takeover -> stealth clean -> shell-off + clean-check
+      const r = path.join(t1Root, 'T1-F18-01');
+      const neutralCwd = path.join(t1Root, 'T1-F18-01-cwd');
+      fs.mkdirSync(neutralCwd, { recursive: true });
+      createGitRepoFixture(r, {
+        branch: 'main',
+        files: {
+          'README.md': '# Legacy Docs App\nLegacy overview for `src/app.js`.\n',
+          'docs/design.md':
+            '# Design Doc\n\n## Core Module\n- Active: `src/app.js`\n- Old removed: `src/deprecated.js`\n',
+          '.env.example': 'API_KEY=demo\nPORT=3000\n',
+          'src/app.js': 'export const ok = true;\n',
+        },
+      });
+      const origReadmeHash = sha256File(path.join(r, 'README.md'));
+      const origDesignHash = sha256File(path.join(r, 'docs/design.md'));
+      const beforeSnap = snapshotTree(r, new Set(['.git']));
+
+      // 1. analyze --json (零写入 + legacyDocs & truthSources)
+      const anOut = runContinue(kitPaths.continueScript, ['analyze', '--source', r, '--json'], neutralCwd);
+      const an = parseJsonStrict(anOut, 'T1-F18-01-analyze');
+      trackCacheKey(createdCacheKeys, an);
+      assert.equal(an.ok, true);
+      assert.ok(an.legacyDocs && typeof an.legacyDocs === 'object', 'T1-F18-01: analyze 必须返回 legacyDocs');
+      assert.equal(an.legacyDocs.count, 2, 'T1-F18-01: 应识别 2 份存量文档');
+      assert.ok(an.legacyDocs.totalDeadPaths >= 1, 'T1-F18-01: 应识别至少 1 处死路径');
+      assert.ok(
+        an.legacyDocs.docs.some((d) => d.relPath === 'README.md' && d.suggestedTarget === 'specs/project.md'),
+        'T1-F18-01: legacyDocs.docs 应包含 README.md -> specs/project.md'
+      );
+      assert.ok(
+        an.legacyDocs.docs.some(
+          (d) =>
+            d.relPath === 'docs/design.md' &&
+            d.suggestedTarget === 'specs/current/design.md' &&
+            Array.isArray(d.deadPaths) &&
+            d.deadPaths.includes('src/deprecated.js')
+        ),
+        'T1-F18-01: docs/design.md 应检出死路径 src/deprecated.js 与目标 specs/current/design.md'
+      );
+      assert.ok(
+        Array.isArray(an.legacyDocs.truthSources) &&
+          an.legacyDocs.truthSources.some((t) => t.relPath === '.env.example' && t.kind === 'env'),
+        'T1-F18-01: truthSources 应包含 .env.example (env)'
+      );
+      assertSnapshotsEqual(beforeSnap, snapshotTree(r, new Set(['.git'])), 'T1-F18-01-analyze');
+      assert.equal(runGit(['status', '--porcelain'], r).trim(), '', 'T1-F18-01: analyze 不得改动工作区');
+      assert.equal(fs.readdirSync(neutralCwd).length, 0, 'T1-F18-01: analyze 不得污染当前工作目录');
+
+      // 2. takeover --json (生成 legacy-docs-index.md / baseline.md / takeover-report.md，原文档字节不变，隐身干净)
+      const tkOut = runContinue(kitPaths.continueScript, ['takeover', '--source', r, '--json'], t1Root);
+      const tk = parseJsonStrict(tkOut, 'T1-F18-01-takeover');
+      assert.equal(tk.ok, true);
+      assert.equal(tk.mode, 'stealth');
+      assert.equal(tk.gitStatusClean, true);
+
+      const indexMdPath = path.join(r, 'specs/current/legacy-docs-index.md');
+      const baselineMdPath = path.join(r, 'specs/current/baseline.md');
+      const reportMdPath = path.join(r, '.dev-coach/reports/takeover-report.md');
+      assert.ok(fs.existsSync(indexMdPath), 'T1-F18-01: 缺少 specs/current/legacy-docs-index.md');
+      assert.ok(fs.existsSync(baselineMdPath), 'T1-F18-01: 缺少 specs/current/baseline.md');
+      assert.ok(fs.existsSync(reportMdPath), 'T1-F18-01: 缺少 .dev-coach/reports/takeover-report.md');
+
+      const indexMd = fs.readFileSync(indexMdPath, 'utf8');
+      for (const token of ['README.md', 'docs/design.md', '.env.example', 'specs/current/design.md', 'src/deprecated.js']) {
+        assert.ok(indexMd.includes(token), `T1-F18-01: legacy-docs-index.md 缺少 ${token}`);
+      }
+      const baselineMd = fs.readFileSync(baselineMdPath, 'utf8');
+      assert.ok(
+        baselineMd.includes('存量原始文档与准文档真相源盘点') && baselineMd.includes('原有 Markdown 文档：2 份'),
+        'T1-F18-01: baseline.md 缺少存量文档盘点内容'
+      );
+      const reportMd = fs.readFileSync(reportMdPath, 'utf8');
+      for (const token of ['存量文档盘点与转化建议', 'README.md', 'docs/design.md', '.env.example', '/dc-tongbu']) {
+        assert.ok(reportMd.includes(token), `T1-F18-01: takeover-report.md 缺少 ${token}`);
+      }
+      assert.equal(sha256File(path.join(r, 'README.md')), origReadmeHash, 'T1-F18-01: README.md 必须保持只读字节不变');
+      assert.equal(sha256File(path.join(r, 'docs/design.md')), origDesignHash, 'T1-F18-01: docs/design.md 必须保持只读字节不变');
+      assertStealthKitCleanInGitStatus(r);
+
+      // 3. shell-off + clean-check (彻底清理且原文档字节不变)
+      const soOut = runContinue(kitPaths.continueScript, ['shell-off', '--target', r, '--json'], t1Root);
+      const so = parseJsonStrict(soOut, 'T1-F18-01-shell-off');
+      assert.equal(so.ok, true);
+      assert.equal(so.clean, true);
+
+      const ccOut = runContinue(kitPaths.continueScript, ['clean-check', '--target', r, '--json'], t1Root);
+      const cc = parseJsonStrict(ccOut, 'T1-F18-01-clean-check');
+      assert.equal(cc.ok, true);
+      assert.equal(cc.clean, true);
+      assert.deepEqual(cc.findings, []);
+
+      for (const dirName of ['specs', '.dev-coach', '.cursor', '.codex', 'qa']) {
+        assert.ok(!fs.existsSync(path.join(r, dirName)), `T1-F18-01: shell-off 后不应残留 ${dirName}`);
+      }
+      assert.equal(sha256File(path.join(r, 'README.md')), origReadmeHash, 'T1-F18-01: shell-off 后 README.md 必须保持不变');
+      assert.equal(sha256File(path.join(r, 'docs/design.md')), origDesignHash, 'T1-F18-01: shell-off 后 docs/design.md 必须保持不变');
+      assert.equal(runGit(['status', '--porcelain'], r).trim(), '', 'T1-F18-01: shell-off 后 git status 必须完全干净');
+    }
+    console.log('✅ Tier 1 Group K (存量老文档盘点与核真索引转化) 通过');
   } finally {
     cleanupTrackedCacheKeys(createdCacheKeys);
     rmDirRobust(t1Root);
@@ -2005,21 +2183,21 @@ export async function runTier2BoundaryCases(ctx) {
         }
       }
       run(process.execPath, [path.join(rcCopy, 'scripts/repo-check.mjs')], rcCopy);
-      // Mutation 1: delete kit/commands/jiexufenxi.md
-      const savedFenxiCmd = fs.readFileSync(path.join(rcCopy, 'kit/commands/jiexufenxi.md'));
-      fs.rmSync(path.join(rcCopy, 'kit/commands/jiexufenxi.md'));
+      // Mutation 1: delete kit/commands/dc-jiexufenxi.md
+      const savedFenxiCmd = fs.readFileSync(path.join(rcCopy, 'kit/commands/dc-jiexufenxi.md'));
+      fs.rmSync(path.join(rcCopy, 'kit/commands/dc-jiexufenxi.md'));
       const mut1Out = run(process.execPath, [path.join(rcCopy, 'scripts/repo-check.mjs')], rcCopy, true);
-      assert.ok(mut1Out.includes('jiexufenxi.md'), `T2-CLI-04 Mutation 1 应报错缺少 jiexufenxi.md，实际:\n${mut1Out}`);
-      fs.writeFileSync(path.join(rcCopy, 'kit/commands/jiexufenxi.md'), savedFenxiCmd);
+      assert.ok(mut1Out.includes('dc-jiexufenxi.md'), `T2-CLI-04 Mutation 1 应报错缺少 dc-jiexufenxi.md，实际:\n${mut1Out}`);
+      fs.writeFileSync(path.join(rcCopy, 'kit/commands/dc-jiexufenxi.md'), savedFenxiCmd);
       // Mutation 2: break SKILL.md frontmatter
-      const savedSkill = fs.readFileSync(path.join(rcCopy, 'kit/skills/jiexufenxi/SKILL.md'));
-      fs.writeFileSync(path.join(rcCopy, 'kit/skills/jiexufenxi/SKILL.md'), '# broken\n', 'utf8');
+      const savedSkill = fs.readFileSync(path.join(rcCopy, 'kit/skills/dc-jiexufenxi/SKILL.md'));
+      fs.writeFileSync(path.join(rcCopy, 'kit/skills/dc-jiexufenxi/SKILL.md'), '# broken\n', 'utf8');
       const mut2Out = run(process.execPath, [path.join(rcCopy, 'scripts/repo-check.mjs')], rcCopy, true);
       assert.ok(
-        mut2Out.includes('jiexufenxi/SKILL.md') && /(?:frontmatter|name)/i.test(mut2Out),
+        mut2Out.includes('dc-jiexufenxi/SKILL.md') && /(?:frontmatter|name)/i.test(mut2Out),
         `T2-CLI-04 Mutation 2 应报错 SKILL.md frontmatter/name，实际:\n${mut2Out}`
       );
-      fs.writeFileSync(path.join(rcCopy, 'kit/skills/jiexufenxi/SKILL.md'), savedSkill);
+      fs.writeFileSync(path.join(rcCopy, 'kit/skills/dc-jiexufenxi/SKILL.md'), savedSkill);
       // Mutation 3: runtime-assembled forbidden token in temp copy
       const badToken = ['op', 'en', 'sp', 'ec'].join('');
       fs.writeFileSync(path.join(rcCopy, 'scripts/_bad_token_test.mjs'), `export const x = '${badToken}';\n`, 'utf8');
@@ -3098,7 +3276,156 @@ export async function runTier5AdversarialHardening(ctx) {
       assert.equal(runGit(['status', '--porcelain'], r).trim(), '', 'T5-15: shell-off 后 git status 必须为空');
     }
 
-    console.log('✅ Tier 5 (对抗性边界加固测试 T5-01..15) 通过');
+    // T5-16 (T5-BUG-3): takeover --source <repo> --target <copy> with mutual symlink/junction loop & broken link must not crash
+    {
+      const rLoop = path.join(t5Root, 'T5-16-src');
+      const rLoopCopy = path.join(t5Root, 'T5-16-copy');
+      fs.mkdirSync(rLoop, { recursive: true });
+      fs.writeFileSync(path.join(rLoop, 'app.js'), 'export const loopSafe = true;\n', 'utf8');
+      fs.writeFileSync(path.join(rLoop, 'README.md'), '# Loop Test\n', 'utf8');
+      const linkType = process.platform === 'win32' ? 'junction' : 'dir';
+      fs.symlinkSync(path.join(rLoop, 'loopB'), path.join(rLoop, 'loopA'), linkType);
+      fs.symlinkSync(path.join(rLoop, 'loopA'), path.join(rLoop, 'loopB'), linkType);
+      fs.symlinkSync(path.join(rLoop, 'nonexistent-shared'), path.join(rLoop, 'shared'), linkType);
+
+      const an = parseJsonStrict(
+        runContinue(kitPaths.continueScript, ['analyze', '--source', rLoop, '--json'], t5Root),
+        'T5-16-an'
+      );
+      trackCacheKey(createdCacheKeys, an);
+      assert.equal(an.ok, true);
+
+      const tk = parseJsonStrict(
+        runContinue(
+          kitPaths.continueScript,
+          ['takeover', '--source', rLoop, '--target', rLoopCopy, '--skip-probe', '--json'],
+          t5Root
+        ),
+        'T5-16-tk'
+      );
+      assert.equal(tk.ok, true);
+      assert.ok(fs.existsSync(path.join(rLoopCopy, 'app.js')), 'T5-16: 副本应保留业务源码');
+      assert.ok(fs.lstatSync(path.join(rLoopCopy, 'loopA')).isSymbolicLink(), 'T5-16: 副本应保留符号链接/联接而不递归展开');
+
+      const so = parseJsonStrict(
+        runContinue(kitPaths.continueScript, ['shell-off', '--target', rLoopCopy, '--json'], t5Root),
+        'T5-16-so'
+      );
+      assert.equal(so.ok, true);
+      assert.equal(so.clean, true);
+    }
+
+    // T5-17 (T5-BUG-7): dangling symlink/junction inside specs/active/ must be detected by clean-check and removed by shell-off
+    {
+      const rDangle = path.join(t5Root, 'T5-17');
+      createGitRepoFixture(rDangle, {
+        branch: 'main',
+        files: { 'app.js': 'export const ok = true;\n' },
+      });
+      const tk = parseJsonStrict(
+        runContinue(kitPaths.continueScript, ['takeover', '--source', rDangle, '--skip-probe', '--json'], t5Root),
+        'T5-17-tk'
+      );
+      assert.equal(tk.ok, true);
+
+      const activeS1 = path.join(rDangle, 'specs', 'active', 's1');
+      fs.mkdirSync(activeS1, { recursive: true });
+      const brokenSub = path.join(activeS1, 'broken-sub');
+      fs.symlinkSync(
+        path.join(rDangle, 'nonexistent-target'),
+        brokenSub,
+        process.platform === 'win32' ? 'junction' : 'dir'
+      );
+
+      const ccBefore = parseJsonStrict(
+        runContinue(kitPaths.continueScript, ['clean-check', '--target', rDangle, '--json'], t5Root, {
+          expectFailure: true,
+        }),
+        'T5-17-cc-before'
+      );
+      assert.equal(ccBefore.clean, false);
+      assert.ok(
+        ccBefore.findings.some((f) => f.path === 'specs/active/s1/broken-sub'),
+        'T5-17: clean-check 必须检出 specs/active/s1/broken-sub 悬空链接'
+      );
+
+      const so = parseJsonStrict(
+        runContinue(kitPaths.continueScript, ['shell-off', '--target', rDangle, '--json'], t5Root),
+        'T5-17-so'
+      );
+      assert.equal(so.ok, true);
+      assert.equal(so.clean, true);
+      assert.throws(() => fs.lstatSync(brokenSub), 'T5-17: shell-off 后不得残留 specs/active/s1/broken-sub');
+      assert.ok(!fs.existsSync(path.join(rDangle, 'specs')), 'T5-17: shell-off 后 specs/ 应已彻底清空');
+    }
+
+    // T5-18 (T5-BUG-1 & T5-BUG-2): continue.mjs analyze + takeover on Chinese root docs & subdirs
+    {
+      const rCn = path.join(t5Root, 'T5-18-cn');
+      createGitRepoFixture(rCn, {
+        branch: 'main',
+        files: {
+          'README.md': '# 电商系统\n\n入口 `源码/入口.mjs`。\n',
+          '架构规划.md': '# 架构规划\n\n模块说明。\n',
+          '备货规则.md': '# 备货规则\n\n旧脚本 `node 源码/失效脚本.mjs`。\n',
+          '网站说明/商品详情.md': '# 商品详情\n\n目录 `不存在中文目录/`。\n',
+          '数据库说明/init.sql': 'CREATE TABLE t (id INT);\n',
+          '源码/入口.mjs': 'export const ready = true;\n',
+        },
+      });
+      const hArch = sha256File(path.join(rCn, '架构规划.md'));
+      const hRule = sha256File(path.join(rCn, '备货规则.md'));
+
+      const an = parseJsonStrict(
+        runContinue(kitPaths.continueScript, ['analyze', '--source', rCn, '--json'], t5Root),
+        'T5-18-an'
+      );
+      trackCacheKey(createdCacheKeys, an);
+      assert.equal(an.ok, true);
+      assert.equal(an.legacyDocs.count, 4, 'T5-18: analyze 应识别 4 份中文/常规文档');
+      assert.ok(
+        an.legacyDocs.docs.some((d) => d.relPath === '架构规划.md' && d.suggestedTarget === 'specs/current/架构规划.md'),
+        'T5-18: 架构规划.md 目标应为 specs/current/架构规划.md'
+      );
+      assert.ok(
+        an.legacyDocs.docs.some((d) => d.relPath === '备货规则.md' && d.suggestedTarget === 'specs/current/备货规则.md'),
+        'T5-18: 备货规则.md 目标应为 specs/current/备货规则.md'
+      );
+      assert.ok(
+        an.legacyDocs.truthSources.some((t) => t.relPath === '数据库说明/init.sql' && t.kind === 'schema'),
+        'T5-18: truthSources 应识别 数据库说明/init.sql'
+      );
+
+      const tk = parseJsonStrict(
+        runContinue(kitPaths.continueScript, ['takeover', '--source', rCn, '--skip-probe', '--json'], t5Root),
+        'T5-18-tk'
+      );
+      assert.equal(tk.ok, true);
+      assert.equal(tk.gitStatusClean, true);
+      const indexMd = fs.readFileSync(path.join(rCn, 'specs/current/legacy-docs-index.md'), 'utf8');
+      for (const token of [
+        '架构规划.md',
+        '备货规则.md',
+        '网站说明/商品详情.md',
+        'specs/current/架构规划.md',
+        'specs/current/备货规则.md',
+        '数据库说明/init.sql',
+      ]) {
+        assert.ok(indexMd.includes(token), `T5-18: legacy-docs-index.md 缺少 ${token}`);
+      }
+      assert.equal(sha256File(path.join(rCn, '架构规划.md')), hArch);
+      assert.equal(sha256File(path.join(rCn, '备货规则.md')), hRule);
+
+      const so = parseJsonStrict(
+        runContinue(kitPaths.continueScript, ['shell-off', '--target', rCn, '--json'], t5Root),
+        'T5-18-so'
+      );
+      assert.equal(so.ok, true);
+      assert.equal(so.clean, true);
+      assert.equal(runGit(['status', '--porcelain'], rCn).trim(), '');
+    }
+
+    console.log('✅ Tier 5 (对抗性边界加固测试 T5-01..18) 通过');
   } finally {
     cleanupTrackedCacheKeys(createdCacheKeys);
     rmDirRobust(t5Root);

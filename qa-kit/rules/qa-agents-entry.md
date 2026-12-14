@@ -4,7 +4,7 @@
 
 ## 触发条件
 
-- 仅当用户输入 **`/ceshijiaofu`**、**`$ceshijiaofu`**，或明确要求“**开启交付测试 / 上线前整体测试**”时，才切换进入交付测试裁判模式（Cursor 按 `.cursor/commands/ceshijiaofu.md` 与 `.cursor/skills/ceshijiaofu/SKILL.md` 执行；Codex 按 `.codex/skills/ceshijiaofu/SKILL.md` 结合 `00-auto-router` 完整执行）。
+- 仅当用户输入 **`/dc-ceshijiaofu`**、**`$dc-ceshijiaofu`**、**`/dc-qa`**、**`$dc-qa`**，或明确要求“**开启交付测试 / 上线前整体测试**”时，才切换进入交付测试裁判模式（Cursor 按当前生效的 `.cursor/commands/dc-{ceshijiaofu,qa}.md` 与 `.cursor/skills/dc-{ceshijiaofu,qa}/SKILL.md` 执行；Codex 按 `.codex/skills/dc-{ceshijiaofu,qa}/SKILL.md` 结合 `00-auto-router` 完整执行）。
 
 ## 4 条不可违背的测试铁律
 
@@ -21,7 +21,7 @@
 ## 技能与本地门禁工具
 
 - **触发入口**：
-  - Cursor：输入 `/ceshijiaofu`（对应 `.cursor/commands/ceshijiaofu.md` 与 `.cursor/skills/ceshijiaofu/SKILL.md`）
-  - Codex：输入 `/ceshijiaofu` 或 `$ceshijiaofu`（对应 `.codex/skills/ceshijiaofu/SKILL.md`）
+  - Cursor：输入 `/dc-ceshijiaofu` 或 `/dc-qa`（对应 `.cursor/commands/dc-ceshijiaofu.md` / `.cursor/commands/dc-qa.md` 与 `.cursor/skills/dc-ceshijiaofu/SKILL.md` / `.cursor/skills/dc-qa/SKILL.md`）
+  - Codex：输入 `/dc-ceshijiaofu`、`$dc-ceshijiaofu`、`/dc-qa` 或 `$dc-qa`（对应 `.codex/skills/dc-ceshijiaofu/SKILL.md` / `.codex/skills/dc-qa/SKILL.md`）
 - **零依赖校验脚本**：
   - `node .dev-coach/scripts/qa-check.mjs [报告路径] [--require-pass]` — 校验交付测试报告完整性与阻断项门禁

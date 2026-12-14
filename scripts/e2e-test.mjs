@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import http from 'node:http';
+import crypto from 'node:crypto';
 import { execFileSync, spawn } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { runContinuationE2E } from './e2e-continue.mjs';
@@ -15,9 +16,9 @@ const REPO_ROOT = path.resolve(__dirname, '..');
 function printUsage() {
   console.log('用法: node scripts/e2e-test.mjs [--suite=all|existing|continue] [--existing-only] [--help]');
   console.log('选项:');
-  console.log('  --suite=all       运行全部既有回归 (Steps 0-7) 与接续开发助手 5 层测试 (默认)');
-  console.log('  --existing-only   等价于 --suite=existing，仅运行既有 Dev+QA 回归测试 (Steps 0-7)');
-  console.log('  --suite=existing  仅运行既有 Dev+QA 回归测试 (Steps 0-7)');
+  console.log('  --suite=all       运行全部既有回归 (Steps 0-11) 与接续开发助手 5 层测试 (默认)');
+  console.log('  --existing-only   等价于 --suite=existing，仅运行既有 Dev+QA 回归测试 (Steps 0-11)');
+  console.log('  --suite=existing  仅运行既有 Dev+QA 回归测试 (Steps 0-11)');
   console.log('  --suite=continue  仅运行接续开发助手 (repo-continuation) 5 层端到端测试');
   console.log('  --help, -h        显示帮助并退出');
 }
@@ -327,7 +328,7 @@ function verifyCommonFiles(projDir, expectedAdapters) {
   assert.ok(agentsContent.includes('<!-- dev-coach:end -->'), 'AGENTS.md 缺少 dev-coach 结束标记');
   assert.ok(agentsContent.includes('<!-- qa-coach:start -->'), 'AGENTS.md 缺少 qa-coach 起始标记');
   assert.ok(agentsContent.includes('<!-- qa-coach:end -->'), 'AGENTS.md 缺少 qa-coach 结束标记');
-  assert.ok(agentsContent.includes('/ceshijiaofu'), 'AGENTS.md 缺少 /ceshijiaofu 说明');
+  assert.ok(agentsContent.includes('/dc-ceshijiaofu') && agentsContent.includes('/dc-qa'), 'AGENTS.md 缺少 /dc-ceshijiaofu / /dc-qa 说明');
 
   for (const rel of [
     '.dev-coach/state.json',
@@ -339,8 +340,12 @@ function verifyCommonFiles(projDir, expectedAdapters) {
     '.dev-coach/scripts/progress.mjs',
     '.dev-coach/scripts/continue.mjs',
     '.dev-coach/scripts/update.mjs',
+    '.dev-coach/scripts/command-style.mjs',
+    '.dev-coach/scripts/doc-sync.mjs',
+    '.dev-coach/scripts/worktree.mjs',
     '.dev-coach/scripts/qa-check.mjs',
     'specs/project.md',
+    'specs/backlog.md',
     'specs/current/README.md',
     'specs/active/README.md',
     'specs/archive/README.md',
@@ -354,25 +359,38 @@ function verifyCommonFiles(projDir, expectedAdapters) {
   assert.ok(manifestFiles['AGENTS.md#dev-coach'], 'manifest 缺少 AGENTS.md#dev-coach');
   assert.ok(manifestFiles['AGENTS.md#qa-coach'], 'manifest 缺少 AGENTS.md#qa-coach');
   assert.ok(manifestFiles['.dev-coach/scripts/progress.mjs'], 'manifest 缺少 .dev-coach/scripts/progress.mjs');
+  assert.ok(manifestFiles['.dev-coach/scripts/command-style.mjs'], 'manifest 缺少 .dev-coach/scripts/command-style.mjs');
+  assert.ok(manifestFiles['.dev-coach/scripts/doc-sync.mjs'], 'manifest 缺少 .dev-coach/scripts/doc-sync.mjs');
+  assert.ok(manifestFiles['.dev-coach/scripts/worktree.mjs'], 'manifest 缺少 .dev-coach/scripts/worktree.mjs');
   assert.ok(manifestFiles['.dev-coach/scripts/qa-check.mjs'], 'manifest 缺少 .dev-coach/scripts/qa-check.mjs');
   assert.ok(manifestFiles['.dev-coach/scripts/update.mjs'], 'manifest 缺少 .dev-coach/scripts/update.mjs');
 
   const hasCursor = expectedAdapters.includes('cursor');
   const hasCodex = expectedAdapters.includes('codex');
-  const expectedSkillCount = countSourceSkills(REPO_ROOT);
+  // 默认 commandStyle='both' 时，5 组可切换指令各生成拼音+英文双份技能，即源技能数 + 5
+  const expectedSkillCount = countSourceSkills(REPO_ROOT) + 5;
 
   assert.equal(fs.existsSync(path.join(projDir, '.cursor')), hasCursor, '.cursor 存在性不符合预期');
   assert.equal(fs.existsSync(path.join(projDir, '.codex')), hasCodex, '.codex 存在性不符合预期');
   if (hasCursor) {
     assert.ok(fs.existsSync(path.join(projDir, '.cursor/rules/dev-coach.mdc')), '缺少 Cursor dev-coach.mdc');
     assert.ok(fs.existsSync(path.join(projDir, '.cursor/rules/qa-coach.mdc')), '缺少 Cursor qa-coach.mdc');
-    assert.ok(fs.existsSync(path.join(projDir, '.cursor/commands/first.md')), '缺少 Cursor /first 命令');
-    assert.ok(fs.existsSync(path.join(projDir, '.cursor/commands/ceshijiaofu.md')), '缺少 Cursor /ceshijiaofu 命令');
-    assert.ok(fs.existsSync(path.join(projDir, '.cursor/commands/gengxin.md')), '缺少 Cursor /gengxin 命令');
-    assert.ok(fs.existsSync(path.join(projDir, '.cursor/skills/first/SKILL.md')), '缺少 Cursor first 技能');
+    assert.ok(fs.existsSync(path.join(projDir, '.cursor/commands/dc-init.md')), '缺少 Cursor /dc-init 命令');
+    assert.ok(fs.existsSync(path.join(projDir, '.cursor/commands/dc-tongbu.md')), '缺少 Cursor /dc-tongbu 命令');
+    assert.ok(fs.existsSync(path.join(projDir, '.cursor/commands/dc-sync.md')), '缺少 Cursor /dc-sync 命令');
+    assert.ok(fs.existsSync(path.join(projDir, '.cursor/commands/dc-ceshijiaofu.md')), '缺少 Cursor /dc-ceshijiaofu 命令');
+    assert.ok(fs.existsSync(path.join(projDir, '.cursor/commands/dc-qa.md')), '缺少 Cursor /dc-qa 命令');
+    assert.ok(fs.existsSync(path.join(projDir, '.cursor/commands/dc-gengxin.md')), '缺少 Cursor /dc-gengxin 命令');
+    assert.ok(fs.existsSync(path.join(projDir, '.cursor/commands/dc-update.md')), '缺少 Cursor /dc-update 命令');
+    assert.equal(fs.readdirSync(path.join(projDir, '.cursor/commands')).length, 11, 'Cursor 命令数量应为 11');
+    assert.ok(fs.existsSync(path.join(projDir, '.cursor/skills/dc-init/SKILL.md')), '缺少 Cursor dc-init 技能');
     assert.ok(fs.existsSync(path.join(projDir, '.cursor/skills/08-subagent-dispatch/SKILL.md')), '缺少 Cursor 08-subagent-dispatch 技能');
-    assert.ok(fs.existsSync(path.join(projDir, '.cursor/skills/ceshijiaofu/SKILL.md')), '缺少 Cursor ceshijiaofu 技能');
-    assert.ok(fs.existsSync(path.join(projDir, '.cursor/skills/gengxin/SKILL.md')), '缺少 Cursor gengxin 技能');
+    assert.ok(fs.existsSync(path.join(projDir, '.cursor/skills/dc-tongbu/SKILL.md')), '缺少 Cursor dc-tongbu 技能');
+    assert.ok(fs.existsSync(path.join(projDir, '.cursor/skills/dc-sync/SKILL.md')), '缺少 Cursor dc-sync 技能');
+    assert.ok(fs.existsSync(path.join(projDir, '.cursor/skills/dc-ceshijiaofu/SKILL.md')), '缺少 Cursor dc-ceshijiaofu 技能');
+    assert.ok(fs.existsSync(path.join(projDir, '.cursor/skills/dc-qa/SKILL.md')), '缺少 Cursor dc-qa 技能');
+    assert.ok(fs.existsSync(path.join(projDir, '.cursor/skills/dc-gengxin/SKILL.md')), '缺少 Cursor dc-gengxin 技能');
+    assert.ok(fs.existsSync(path.join(projDir, '.cursor/skills/dc-update/SKILL.md')), '缺少 Cursor dc-update 技能');
     for (const role of ['coach-manager', 'coach-explorer', 'coach-worker', 'coach-verifier']) {
       const relAgent = `.cursor/agents/${role}.md`;
       assert.ok(fs.existsSync(path.join(projDir, relAgent)), `缺少 Cursor 子分身 ${relAgent}`);
@@ -384,19 +402,31 @@ function verifyCommonFiles(projDir, expectedAdapters) {
       `Cursor 技能数量应为 ${expectedSkillCount}`
     );
     assert.ok(manifestFiles['.cursor/rules/qa-coach.mdc'], 'manifest 缺少 .cursor/rules/qa-coach.mdc');
-    assert.ok(manifestFiles['.cursor/commands/first.md'], 'manifest 缺少 .cursor/commands/first.md');
-    assert.ok(manifestFiles['.cursor/commands/ceshijiaofu.md'], 'manifest 缺少 .cursor/commands/ceshijiaofu.md');
-    assert.ok(manifestFiles['.cursor/commands/gengxin.md'], 'manifest 缺少 .cursor/commands/gengxin.md');
-    assert.ok(manifestFiles['.cursor/skills/first/SKILL.md'], 'manifest 缺少 .cursor/skills/first/SKILL.md');
-    assert.ok(manifestFiles['.cursor/skills/ceshijiaofu/SKILL.md'], 'manifest 缺少 .cursor/skills/ceshijiaofu/SKILL.md');
-    assert.ok(manifestFiles['.cursor/skills/gengxin/SKILL.md'], 'manifest 缺少 .cursor/skills/gengxin/SKILL.md');
+    assert.ok(manifestFiles['.cursor/commands/dc-init.md'], 'manifest 缺少 .cursor/commands/dc-init.md');
+    assert.ok(manifestFiles['.cursor/commands/dc-tongbu.md'], 'manifest 缺少 .cursor/commands/dc-tongbu.md');
+    assert.ok(manifestFiles['.cursor/commands/dc-sync.md'], 'manifest 缺少 .cursor/commands/dc-sync.md');
+    assert.ok(manifestFiles['.cursor/commands/dc-ceshijiaofu.md'], 'manifest 缺少 .cursor/commands/dc-ceshijiaofu.md');
+    assert.ok(manifestFiles['.cursor/commands/dc-qa.md'], 'manifest 缺少 .cursor/commands/dc-qa.md');
+    assert.ok(manifestFiles['.cursor/commands/dc-gengxin.md'], 'manifest 缺少 .cursor/commands/dc-gengxin.md');
+    assert.ok(manifestFiles['.cursor/commands/dc-update.md'], 'manifest 缺少 .cursor/commands/dc-update.md');
+    assert.ok(manifestFiles['.cursor/skills/dc-init/SKILL.md'], 'manifest 缺少 .cursor/skills/dc-init/SKILL.md');
+    assert.ok(manifestFiles['.cursor/skills/dc-tongbu/SKILL.md'], 'manifest 缺少 .cursor/skills/dc-tongbu/SKILL.md');
+    assert.ok(manifestFiles['.cursor/skills/dc-sync/SKILL.md'], 'manifest 缺少 .cursor/skills/dc-sync/SKILL.md');
+    assert.ok(manifestFiles['.cursor/skills/dc-ceshijiaofu/SKILL.md'], 'manifest 缺少 .cursor/skills/dc-ceshijiaofu/SKILL.md');
+    assert.ok(manifestFiles['.cursor/skills/dc-qa/SKILL.md'], 'manifest 缺少 .cursor/skills/dc-qa/SKILL.md');
+    assert.ok(manifestFiles['.cursor/skills/dc-gengxin/SKILL.md'], 'manifest 缺少 .cursor/skills/dc-gengxin/SKILL.md');
+    assert.ok(manifestFiles['.cursor/skills/dc-update/SKILL.md'], 'manifest 缺少 .cursor/skills/dc-update/SKILL.md');
   }
   if (hasCodex) {
     assert.ok(fs.existsSync(path.join(projDir, '.codex/config.toml')), '缺少 Codex config.toml');
-    assert.ok(fs.existsSync(path.join(projDir, '.codex/skills/first/SKILL.md')), '缺少 Codex first 技能');
+    assert.ok(fs.existsSync(path.join(projDir, '.codex/skills/dc-init/SKILL.md')), '缺少 Codex dc-init 技能');
     assert.ok(fs.existsSync(path.join(projDir, '.codex/skills/08-subagent-dispatch/SKILL.md')), '缺少 Codex 08-subagent-dispatch 技能');
-    assert.ok(fs.existsSync(path.join(projDir, '.codex/skills/ceshijiaofu/SKILL.md')), '缺少 Codex ceshijiaofu 技能');
-    assert.ok(fs.existsSync(path.join(projDir, '.codex/skills/gengxin/SKILL.md')), '缺少 Codex gengxin 技能');
+    assert.ok(fs.existsSync(path.join(projDir, '.codex/skills/dc-tongbu/SKILL.md')), '缺少 Codex dc-tongbu 技能');
+    assert.ok(fs.existsSync(path.join(projDir, '.codex/skills/dc-sync/SKILL.md')), '缺少 Codex dc-sync 技能');
+    assert.ok(fs.existsSync(path.join(projDir, '.codex/skills/dc-ceshijiaofu/SKILL.md')), '缺少 Codex dc-ceshijiaofu 技能');
+    assert.ok(fs.existsSync(path.join(projDir, '.codex/skills/dc-qa/SKILL.md')), '缺少 Codex dc-qa 技能');
+    assert.ok(fs.existsSync(path.join(projDir, '.codex/skills/dc-gengxin/SKILL.md')), '缺少 Codex dc-gengxin 技能');
+    assert.ok(fs.existsSync(path.join(projDir, '.codex/skills/dc-update/SKILL.md')), '缺少 Codex dc-update 技能');
     for (const role of ['coach-manager', 'coach-explorer', 'coach-worker', 'coach-verifier']) {
       const relAgent = `.codex/agents/${role}.toml`;
       assert.ok(fs.existsSync(path.join(projDir, relAgent)), `缺少 Codex 子分身 ${relAgent}`);
@@ -407,12 +437,16 @@ function verifyCommonFiles(projDir, expectedAdapters) {
       expectedSkillCount,
       `Codex 技能数量应为 ${expectedSkillCount}`
     );
-    assert.ok(manifestFiles['.codex/skills/first/SKILL.md'], 'manifest 缺少 .codex/skills/first/SKILL.md');
-    assert.ok(manifestFiles['.codex/skills/ceshijiaofu/SKILL.md'], 'manifest 缺少 .codex/skills/ceshijiaofu/SKILL.md');
-    assert.ok(manifestFiles['.codex/skills/gengxin/SKILL.md'], 'manifest 缺少 .codex/skills/gengxin/SKILL.md');
+    assert.ok(manifestFiles['.codex/skills/dc-init/SKILL.md'], 'manifest 缺少 .codex/skills/dc-init/SKILL.md');
+    assert.ok(manifestFiles['.codex/skills/dc-tongbu/SKILL.md'], 'manifest 缺少 .codex/skills/dc-tongbu/SKILL.md');
+    assert.ok(manifestFiles['.codex/skills/dc-sync/SKILL.md'], 'manifest 缺少 .codex/skills/dc-sync/SKILL.md');
+    assert.ok(manifestFiles['.codex/skills/dc-ceshijiaofu/SKILL.md'], 'manifest 缺少 .codex/skills/dc-ceshijiaofu/SKILL.md');
+    assert.ok(manifestFiles['.codex/skills/dc-qa/SKILL.md'], 'manifest 缺少 .codex/skills/dc-qa/SKILL.md');
+    assert.ok(manifestFiles['.codex/skills/dc-gengxin/SKILL.md'], 'manifest 缺少 .codex/skills/dc-gengxin/SKILL.md');
+    assert.ok(manifestFiles['.codex/skills/dc-update/SKILL.md'], 'manifest 缺少 .codex/skills/dc-update/SKILL.md');
   }
   if (hasCursor && hasCodex) {
-    for (const skillName of ['first', '02-spec-propose', '03-spec-apply']) {
+    for (const skillName of ['dc-init', '02-spec-propose', '03-spec-apply', 'dc-analyze', 'dc-qa']) {
       assert.equal(
         fs.readFileSync(path.join(projDir, `.cursor/skills/${skillName}/SKILL.md`), 'utf8'),
         fs.readFileSync(path.join(projDir, `.codex/skills/${skillName}/SKILL.md`), 'utf8'),
@@ -483,7 +517,7 @@ async function runExistingSteps(tmpRoot, cloneSource) {
     assert.equal(docBeforeFirst.ok, true);
     assert.equal(docBeforeFirst.codexNesting.nestingReady, true);
     assert.equal(docBeforeFirst.config.exists, false);
-    assert.ok(docBeforeFirst.warnings >= 1, '未执行 /first 初始化前 doctor 应给出 config 提示告警');
+    assert.ok(docBeforeFirst.warnings >= 1, '未执行 /dc-init 初始化前 doctor 应给出 config 提示告警');
 
     const initCfgRes = JSON.parse(
       run(
@@ -547,11 +581,11 @@ async function runExistingSteps(tmpRoot, cloneSource) {
       true
     );
 
-    // doctor 负向校验：缺失 first 命令或 coach-manager 必须报错，恢复后通过
-    const savedFirstCmd = fs.readFileSync(path.join(newProj, '.cursor/commands/first.md'));
-    fs.rmSync(path.join(newProj, '.cursor/commands/first.md'));
+    // doctor 负向校验：缺失 dc-init 命令或 coach-manager 必须报错，恢复后通过
+    const savedFirstCmd = fs.readFileSync(path.join(newProj, '.cursor/commands/dc-init.md'));
+    fs.rmSync(path.join(newProj, '.cursor/commands/dc-init.md'));
     run(process.execPath, ['.dev-coach/scripts/doctor.mjs'], newProj, true);
-    fs.writeFileSync(path.join(newProj, '.cursor/commands/first.md'), savedFirstCmd);
+    fs.writeFileSync(path.join(newProj, '.cursor/commands/dc-init.md'), savedFirstCmd);
 
     const savedManagerMd = fs.readFileSync(path.join(newProj, '.cursor/agents/coach-manager.md'));
     fs.rmSync(path.join(newProj, '.cursor/agents/coach-manager.md'));
@@ -561,7 +595,7 @@ async function runExistingSteps(tmpRoot, cloneSource) {
     run(process.execPath, ['.dev-coach/scripts/doctor.mjs'], newProj);
     run(process.execPath, ['.dev-coach/scripts/spec-check.mjs'], newProj);
     run(process.execPath, ['.dev-coach/scripts/spec-check.mjs', '--require-approved'], newProj, true);
-    console.log('✅ 1. 全新项目 BOOTSTRAP.md 克隆部署、/first 配置与体检通过');
+    console.log('✅ 1. 全新项目 BOOTSTRAP.md 克隆部署、/dc-init 配置与体检通过');
 
     // 2. 四关顺序门禁测试（需求 -> 原型[UI/非UI自适应] -> 架构 -> 里程碑 -> 开发，含越级/未确认阻断）
     const featDir = path.join(newProj, 'specs/active/hello-btn');
@@ -957,7 +991,7 @@ async function runExistingSteps(tmpRoot, cloneSource) {
     run(process.execPath, ['.dev-coach/scripts/doctor.mjs'], codexOnly);
     console.log('✅ 6. 单端适配器 (--agents cursor / --agents codex) 部署与体检通过');
 
-    // 7. 配套 /ceshijiaofu 部署、doctor 负向校验与 qa-check.mjs 全分支门禁验证
+    // 7. 配套 /dc-ceshijiaofu 部署、doctor 负向校验与 qa-check.mjs 全分支门禁验证
     const qaProj = path.join(tmpRoot, 'paired-qa-proj');
     fs.mkdirSync(qaProj, { recursive: true });
     run(process.execPath, [path.join(REPO_ROOT, 'scripts/bootstrap.mjs'), '--target', qaProj], tmpRoot);
@@ -1131,7 +1165,7 @@ async function runExistingSteps(tmpRoot, cloneSource) {
     run(process.execPath, ['.dev-coach/scripts/qa-check.mjs', '--bad-flag'], qaProj, true);
     run(process.execPath, ['.dev-coach/scripts/qa-check.mjs', 'qa/reports/not-exist.md'], qaProj, true);
 
-    // 7b. doctor.mjs 负向校验（旧版仅 qa 模块 state.json 拦截 + 缺失 /ceshijiaofu 文件检测）
+    // 7b. doctor.mjs 负向校验（旧版仅 qa 模块 state.json 拦截 + 缺失 /dc-ceshijiaofu 文件检测）
     const origStateRaw = fs.readFileSync(path.join(qaProj, '.dev-coach/state.json'), 'utf8');
     const legacyQaOnlyState = { ...JSON.parse(origStateRaw), modules: ['qa'] };
     fs.writeFileSync(path.join(qaProj, '.dev-coach/state.json'), JSON.stringify(legacyQaOnlyState, null, 2), 'utf8');
@@ -1139,11 +1173,11 @@ async function runExistingSteps(tmpRoot, cloneSource) {
     fs.writeFileSync(path.join(qaProj, '.dev-coach/state.json'), origStateRaw, 'utf8');
     run(process.execPath, ['.dev-coach/scripts/doctor.mjs'], qaProj);
 
-    fs.rmSync(path.join(qaProj, '.cursor/commands/ceshijiaofu.md'));
+    fs.rmSync(path.join(qaProj, '.cursor/commands/dc-ceshijiaofu.md'));
     run(process.execPath, ['.dev-coach/scripts/doctor.mjs'], qaProj, true);
-    console.log('✅ 7. 配套 /ceshijiaofu 部署、doctor 负向校验与 qa-check.mjs 全分支门禁验证通过');
+    console.log('✅ 7. 配套 /dc-ceshijiaofu 部署、doctor 负向校验与 qa-check.mjs 全分支门禁验证通过');
 
-    // 8. GitHub / 远端一键更新机制 (/gengxin + update.mjs) 全链路端到端验证
+    // 8. GitHub / 远端一键更新机制 (/dc-gengxin + update.mjs) 全链路端到端验证
     const updRoot = path.join(tmpRoot, 'update-e2e');
     const bareKitDir = path.join(updRoot, 'remote-kit.git');
     const workKitDir = path.join(updRoot, 'work-kit');
@@ -1229,7 +1263,7 @@ async function runExistingSteps(tmpRoot, cloneSource) {
     assert.ok(
       Array.isArray(applyNoUpdate.notices) &&
         applyNoUpdate.notices.some(
-          (n) => n.includes('.codex/config.toml') && n.includes('--fix-codex') && n.includes('/first')
+          (n) => n.includes('.codex/config.toml') && n.includes('--fix-codex') && n.includes('/dc-init')
         ),
       `alreadyUpToDate 时旧版 .codex/config.toml 仍应输出升级提示，实际=${JSON.stringify(applyNoUpdate.notices)}`
     );
@@ -1251,7 +1285,7 @@ async function runExistingSteps(tmpRoot, cloneSource) {
     );
 
     // alreadyUpToDate 时若必需受管文件缺失，必须如实报告 doctorPassed: false / ok: false（恢复后保持健康）
-    const noUpdFirstCmdPath = path.join(managedProj, '.cursor/commands/first.md');
+    const noUpdFirstCmdPath = path.join(managedProj, '.cursor/commands/dc-init.md');
     const savedNoUpdFirstCmd = fs.readFileSync(noUpdFirstCmdPath);
     fs.rmSync(noUpdFirstCmdPath);
     try {
@@ -1461,14 +1495,14 @@ async function runExistingSteps(tmpRoot, cloneSource) {
     assert.ok(fs.existsSync(customCodexAgent), '用户本地修改过的旧受管 Codex 子分身必须保留');
 
     // 8d. --force 恢复损坏文件、缺失 sourceRepo 兜底、非法源拒绝与源仓库自更新拦截
-    fs.rmSync(path.join(managedProj, '.cursor/commands/gengxin.md'));
+    fs.rmSync(path.join(managedProj, '.cursor/commands/dc-gengxin.md'));
     run(process.execPath, ['.dev-coach/scripts/doctor.mjs'], managedProj, true);
     const forcedRes = JSON.parse(
       run(process.execPath, ['.dev-coach/scripts/update.mjs', '--force', '--json'], managedProj)
     );
     assert.equal(forcedRes.ok, true);
     assert.equal(forcedRes.forced, true);
-    assert.ok(fs.existsSync(path.join(managedProj, '.cursor/commands/gengxin.md')));
+    assert.ok(fs.existsSync(path.join(managedProj, '.cursor/commands/dc-gengxin.md')));
     run(process.execPath, ['.dev-coach/scripts/doctor.mjs'], managedProj);
 
     // 模拟老项目缺少 sourceRepo 时先报错，再通过 --source 恢复并自动记住
@@ -1513,7 +1547,1014 @@ async function runExistingSteps(tmpRoot, cloneSource) {
       true
     );
 
-    console.log('✅ 8. GitHub/远端一键更新机制 (/gengxin + update.mjs) 全链路 E2E 测试通过');
+    console.log('✅ 8. GitHub/远端一键更新机制 (/dc-gengxin + update.mjs) 全链路 E2E 测试通过');
+
+    // 9. 统一 dc- 前缀 + /dc-init 可选指令风格 (pinyin / en / both) 离线切换与老项目无前缀升级清理专项测试
+    const styleRoot = path.join(tmpRoot, 'command-style-e2e');
+    const styleProj = path.join(styleRoot, 'proj-dual');
+    fs.mkdirSync(styleProj, { recursive: true });
+    run(process.execPath, [path.join(REPO_ROOT, 'scripts/bootstrap.mjs'), '--target', styleProj], styleRoot);
+
+    // 9a. 默认部署为 both：/dc-init + 5 拼音 + 5 英文（Cursor 11 个命令 / 双端各 20 个技能）
+    const docBoth = JSON.parse(run(process.execPath, ['.dev-coach/scripts/doctor.mjs', '--json'], styleProj));
+    assert.equal(docBoth.ok, true);
+    assert.equal(docBoth.commandStyle, 'both');
+    assert.equal(fs.readdirSync(path.join(styleProj, '.cursor/commands')).length, 11);
+    assert.equal(fs.readdirSync(path.join(styleProj, '.cursor/skills')).length, countSourceSkills(REPO_ROOT) + 5);
+
+    // 9b. 在 /dc-init 配置中选定 en（英文短词版）：立即清理 5 个拼音命令与技能，doctor --json 通过
+    const setEnRes = JSON.parse(
+      run(
+        process.execPath,
+        [
+          '.dev-coach/scripts/progress.mjs',
+          'init-config',
+          '--mode',
+          'managed',
+          '--category',
+          'ui',
+          '--command-style',
+          'en',
+          '--project-name',
+          'StyleApp',
+          '--project-type',
+          'new',
+          '--json',
+        ],
+        styleProj
+      )
+    );
+    assert.equal(setEnRes.ok, true);
+    assert.equal(setEnRes.commandStyle, 'en');
+    assert.deepEqual(setEnRes.activeCommands.all, ['dc-init', 'dc-analyze', 'dc-takeover', 'dc-sync', 'dc-update', 'dc-qa']);
+    for (const kept of ['dc-init', 'dc-analyze', 'dc-takeover', 'dc-sync', 'dc-update', 'dc-qa']) {
+      assert.ok(fs.existsSync(path.join(styleProj, `.cursor/commands/${kept}.md`)), `en 模式缺少命令 ${kept}`);
+      assert.ok(fs.existsSync(path.join(styleProj, `.cursor/skills/${kept}/SKILL.md`)), `en 模式缺少 Cursor 技能 ${kept}`);
+      assert.ok(fs.existsSync(path.join(styleProj, `.codex/skills/${kept}/SKILL.md`)), `en 模式缺少 Codex 技能 ${kept}`);
+    }
+    for (const gone of ['dc-jiexufenxi', 'dc-jiexukaifa', 'dc-tongbu', 'dc-gengxin', 'dc-ceshijiaofu']) {
+      assert.ok(!fs.existsSync(path.join(styleProj, `.cursor/commands/${gone}.md`)), `en 模式应清理 ${gone}.md`);
+      assert.ok(!fs.existsSync(path.join(styleProj, `.cursor/skills/${gone}`)), `en 模式应清理 Cursor 技能 ${gone}`);
+      assert.ok(!fs.existsSync(path.join(styleProj, `.codex/skills/${gone}`)), `en 模式应清理 Codex 技能 ${gone}`);
+    }
+    const docEn = JSON.parse(run(process.execPath, ['.dev-coach/scripts/doctor.mjs', '--json'], styleProj));
+    assert.equal(docEn.ok, true);
+    assert.equal(docEn.warnings, 0);
+    assert.equal(docEn.commandStyle, 'en');
+
+    // 9c. 离线切换为 pinyin（从磁盘 en 技能无损反向渲染出拼音技能，且校验自定义修改文件不被误删）
+    fs.writeFileSync(path.join(styleProj, '.cursor/commands/dc-analyze.md'), '# 用户自定义保留文件\n', 'utf8');
+    const setPinyinRes = JSON.parse(
+      run(process.execPath, ['.dev-coach/scripts/command-style.mjs', '--set', 'pinyin', '--json'], styleProj)
+    );
+    assert.equal(setPinyinRes.ok, true);
+    assert.equal(setPinyinRes.commandStyle, 'pinyin');
+    assert.ok(setPinyinRes.preservedCustomFiles.includes('.cursor/commands/dc-analyze.md'), '用户自定义命令文件必须保留');
+    assert.ok(fs.existsSync(path.join(styleProj, '.cursor/commands/dc-analyze.md')));
+    for (const kept of ['dc-init', 'dc-jiexufenxi', 'dc-jiexukaifa', 'dc-tongbu', 'dc-gengxin', 'dc-ceshijiaofu']) {
+      assert.ok(fs.existsSync(path.join(styleProj, `.cursor/commands/${kept}.md`)));
+      const skillRaw = fs.readFileSync(path.join(styleProj, `.cursor/skills/${kept}/SKILL.md`), 'utf8');
+      assert.match(skillRaw, new RegExp(`^name:\\s*${kept}\\s*$`, 'm'));
+      assert.ok(fs.existsSync(path.join(styleProj, `.codex/skills/${kept}/SKILL.md`)));
+    }
+    for (const gone of ['dc-takeover', 'dc-sync', 'dc-update', 'dc-qa']) {
+      assert.ok(!fs.existsSync(path.join(styleProj, `.cursor/commands/${gone}.md`)));
+      assert.ok(!fs.existsSync(path.join(styleProj, `.cursor/skills/${gone}`)));
+      assert.ok(!fs.existsSync(path.join(styleProj, `.codex/skills/${gone}`)));
+    }
+    const docPinyin = JSON.parse(run(process.execPath, ['.dev-coach/scripts/doctor.mjs', '--json'], styleProj));
+    assert.equal(docPinyin.ok, true);
+    assert.equal(docPinyin.warnings, 0);
+    assert.equal(docPinyin.commandStyle, 'pinyin');
+
+    // 9d. 离线切换回 both
+    const setBothRes = JSON.parse(
+      run(process.execPath, ['.dev-coach/scripts/command-style.mjs', '--set', 'both', '--json'], styleProj)
+    );
+    assert.equal(setBothRes.ok, true);
+    assert.equal(fs.readdirSync(path.join(styleProj, '.cursor/commands')).length, 11);
+    assert.equal(fs.readdirSync(path.join(styleProj, '.cursor/skills')).length, countSourceSkills(REPO_ROOT) + 5);
+    const docBackBoth = JSON.parse(run(process.execPath, ['.dev-coach/scripts/doctor.mjs', '--json'], styleProj));
+    assert.equal(docBackBoth.ok, true);
+    assert.equal(docBackBoth.commandStyle, 'both');
+
+    // 9e. 单端隔离（cursor-only / codex-only 切换指令风格不创建对端目录）
+    const styleCursorOnly = path.join(styleRoot, 'proj-cursor-only');
+    const styleCodexOnly = path.join(styleRoot, 'proj-codex-only');
+    fs.mkdirSync(styleCursorOnly, { recursive: true });
+    fs.mkdirSync(styleCodexOnly, { recursive: true });
+    run(process.execPath, [path.join(REPO_ROOT, 'scripts/bootstrap.mjs'), '--target', styleCursorOnly, '--agents', 'cursor', '--command-style', 'en'], styleRoot);
+    assert.ok(!fs.existsSync(path.join(styleCursorOnly, '.codex')));
+    assert.ok(fs.existsSync(path.join(styleCursorOnly, '.cursor/commands/dc-qa.md')));
+    run(process.execPath, ['.dev-coach/scripts/command-style.mjs', '--set', 'pinyin', '--json'], styleCursorOnly);
+    assert.ok(!fs.existsSync(path.join(styleCursorOnly, '.codex')), 'cursor 单端切换风格不得创建 .codex');
+    assert.ok(fs.existsSync(path.join(styleCursorOnly, '.cursor/commands/dc-ceshijiaofu.md')));
+    run(process.execPath, ['.dev-coach/scripts/doctor.mjs'], styleCursorOnly);
+
+    run(process.execPath, [path.join(REPO_ROOT, 'scripts/bootstrap.mjs'), '--target', styleCodexOnly, '--agents', 'codex', '--command-style', 'pinyin'], styleRoot);
+    assert.ok(!fs.existsSync(path.join(styleCodexOnly, '.cursor')));
+    run(process.execPath, ['.dev-coach/scripts/command-style.mjs', '--set', 'en', '--json'], styleCodexOnly);
+    assert.ok(!fs.existsSync(path.join(styleCodexOnly, '.cursor')), 'codex 单端切换风格不得创建 .cursor');
+    assert.ok(fs.existsSync(path.join(styleCodexOnly, '.codex/skills/dc-qa/SKILL.md')));
+    assert.ok(!fs.existsSync(path.join(styleCodexOnly, '.codex/skills/dc-ceshijiaofu')));
+    run(process.execPath, ['.dev-coach/scripts/doctor.mjs'], styleCodexOnly);
+
+    // 9f. 老项目遗留无前缀命令升级清理：update.mjs 自动清理旧版 first/gengxin/ceshijiaofu 等并保留所选 en 风格
+    const legacyProj = path.join(styleRoot, 'proj-legacy-upgrade');
+    fs.mkdirSync(legacyProj, { recursive: true });
+    run(
+      process.execPath,
+      [path.join(REPO_ROOT, 'scripts/bootstrap.mjs'), '--target', legacyProj, '--source', bareKitUrl, '--branch', 'main', '--command-style', 'en'],
+      styleRoot
+    );
+    run(
+      process.execPath,
+      ['.dev-coach/scripts/progress.mjs', 'init-config', '--command-style', 'en', '--project-name', 'LegacyUpd', '--json'],
+      legacyProj
+    );
+    // 注入旧版无前缀遗留文件与 manifest 哈希，并将 sourceCommit 置旧以触发 update.mjs 同步
+    const legacyManifestPath = path.join(legacyProj, '.dev-coach/manifest.json');
+    const legacyManifest = JSON.parse(fs.readFileSync(legacyManifestPath, 'utf8'));
+    const legacyDummyFiles = [
+      '.cursor/commands/first.md',
+      '.cursor/commands/gengxin.md',
+      '.cursor/commands/ceshijiaofu.md',
+      '.cursor/skills/first/SKILL.md',
+      '.codex/skills/first/SKILL.md',
+    ];
+    for (const rel of legacyDummyFiles) {
+      const full = path.join(legacyProj, rel);
+      fs.mkdirSync(path.dirname(full), { recursive: true });
+      const buf = Buffer.from(`# legacy ${rel}\n`, 'utf8');
+      fs.writeFileSync(full, buf);
+      legacyManifest.files[rel] = crypto.createHash('sha256').update(buf).digest('hex');
+    }
+    fs.writeFileSync(legacyManifestPath, JSON.stringify(legacyManifest, null, 2) + '\n', 'utf8');
+    const legacyStatePath = path.join(legacyProj, '.dev-coach/state.json');
+    const legacyState = JSON.parse(fs.readFileSync(legacyStatePath, 'utf8'));
+    legacyState.sourceCommit = '0000000000000000000000000000000000000000';
+    fs.writeFileSync(legacyStatePath, JSON.stringify(legacyState, null, 2) + '\n', 'utf8');
+
+    const legacyUpdRes = JSON.parse(run(process.execPath, ['.dev-coach/scripts/update.mjs', '--json'], legacyProj));
+    assert.equal(legacyUpdRes.ok, true);
+    assert.equal(legacyUpdRes.commandStyle, 'en');
+    for (const rel of legacyDummyFiles) {
+      assert.ok(legacyUpdRes.removed.includes(rel), `升级后应自动清理旧版遗留文件: ${rel}`);
+      assert.ok(!fs.existsSync(path.join(legacyProj, rel)), `旧版遗留文件应已从磁盘移除: ${rel}`);
+    }
+    assert.ok(fs.existsSync(path.join(legacyProj, '.cursor/commands/dc-qa.md')));
+    assert.ok(!fs.existsSync(path.join(legacyProj, '.cursor/commands/dc-ceshijiaofu.md')), '升级后应保持用户所选 en 风格');
+
+    console.log('✅ 9. 统一 dc- 前缀、/dc-init 指令风格切换与老项目无前缀升级清理专项测试通过');
+
+    // 10. 文档同步与防漂移 (doc-sync.mjs + doctor.mjs) 全链路验证
+    const docSyncProj = path.join(tmpRoot, 'doc-sync-e2e');
+    fs.mkdirSync(path.join(docSyncProj, 'src'), { recursive: true });
+    fs.mkdirSync(path.join(docSyncProj, 'prisma'), { recursive: true });
+    fs.writeFileSync(
+      path.join(docSyncProj, 'package.json'),
+      JSON.stringify(
+        {
+          name: 'doc-sync-e2e',
+          version: '1.0.0',
+          scripts: {
+            dev: 'node src/app.js',
+            test: 'node --check src/app.js',
+          },
+        },
+        null,
+        2
+      ) + '\n',
+      'utf8'
+    );
+    fs.writeFileSync(path.join(docSyncProj, 'src/app.js'), 'export const appReady = true;\n', 'utf8');
+    fs.writeFileSync(
+      path.join(docSyncProj, 'README.md'),
+      [
+        '# Doc Sync Demo',
+        '',
+        '核心入口位于 `src/app.js`。',
+        '旧模块位于 `src/deleted-module.js`（已下线）。',
+        '旧构建命令：`npm run legacy-build` 与 `node scripts/missing-tool.mjs`。',
+        '',
+      ].join('\n'),
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(docSyncProj, 'openapi.yaml'),
+      'openapi: 3.0.3\ninfo:\n  title: Doc Sync Demo API\n  version: 1.0.0\n',
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(docSyncProj, 'prisma/schema.prisma'),
+      'model User {\n  id Int @id\n}\n',
+      'utf8'
+    );
+    fs.writeFileSync(path.join(docSyncProj, '.env.example'), 'PORT=3000\nAPI_KEY=demo\n', 'utf8');
+
+    run(process.execPath, [path.join(REPO_ROOT, 'scripts/bootstrap.mjs'), '--target', docSyncProj], tmpRoot);
+    run(
+      process.execPath,
+      [
+        '.dev-coach/scripts/progress.mjs',
+        'init-config',
+        '--mode',
+        'managed',
+        '--category',
+        'non-ui',
+        '--project-name',
+        'DocSyncApp',
+        '--project-type',
+        'existing',
+        '--json',
+      ],
+      docSyncProj
+    );
+
+    // 10a. scan-legacy --json 识别 Markdown、准文档真相源、死路径与失效命令
+    const scanLegacyRes = JSON.parse(
+      run(process.execPath, ['.dev-coach/scripts/doc-sync.mjs', 'scan-legacy', '--json'], docSyncProj)
+    );
+    assert.equal(scanLegacyRes.ok, true);
+    assert.ok(scanLegacyRes.count >= 1, 'scan-legacy 应至少识别 README.md');
+    assert.ok(scanLegacyRes.totalDeadPaths >= 1, 'scan-legacy 应识别死路径');
+    assert.ok(scanLegacyRes.totalStaleCommands >= 2, 'scan-legacy 应识别失效 npm 脚本与 node 入口');
+    const readmeEntry = scanLegacyRes.docs.find((d) => d.relPath === 'README.md');
+    assert.ok(readmeEntry, 'scan-legacy.docs 应包含 README.md');
+    assert.ok(readmeEntry.deadPaths.includes('src/deleted-module.js'), 'README.md 应检出 src/deleted-module.js 死路径');
+    assert.ok(
+      readmeEntry.staleCommands.some((c) => c.command === 'npm run legacy-build'),
+      'README.md 应检出 npm run legacy-build 失效命令'
+    );
+    assert.ok(
+      readmeEntry.staleCommands.some((c) => c.command === 'node scripts/missing-tool.mjs'),
+      'README.md 应检出 node scripts/missing-tool.mjs 失效命令'
+    );
+    assert.ok(
+      scanLegacyRes.truthSources.some((t) => t.relPath === 'openapi.yaml' && t.kind === 'api'),
+      'truthSources 应包含 openapi.yaml (api)'
+    );
+    assert.ok(
+      scanLegacyRes.truthSources.some((t) => t.relPath === 'prisma/schema.prisma' && t.kind === 'schema'),
+      'truthSources 应包含 prisma/schema.prisma (schema)'
+    );
+    assert.ok(
+      scanLegacyRes.truthSources.some((t) => t.relPath === '.env.example' && t.kind === 'env'),
+      'truthSources 应包含 .env.example (env)'
+    );
+    assert.ok(
+      scanLegacyRes.truthSources.some((t) => t.relPath === 'package.json' && t.kind === 'manifest'),
+      'truthSources 应包含 package.json (manifest)'
+    );
+
+    // 10b. 干净基线提交后 check --strict 与 doctor.mjs 均为零漂移/零告警
+    fs.writeFileSync(
+      path.join(docSyncProj, 'specs/project.md'),
+      [
+        '# 项目总览（Project Spec）',
+        '',
+        '- **项目名称**：DocSyncApp',
+        '- **项目形态**：非界面类',
+        '- **一句话目标**：文档同步与漂移检测演示项目',
+        '- **锁定技术栈**：Node.js ESM',
+        '- **启动 / 运行命令**：`npm run dev`',
+        '- **验证 / 测试命令**：`npm test`',
+        '',
+        '## 核心源码',
+        '- 主模块：`src/app.js`',
+        '',
+      ].join('\n'),
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(docSyncProj, 'specs/current/app.md'),
+      '# 应用核心模块\n\n- 入口文件：`src/app.js`\n',
+      'utf8'
+    );
+    run('git', ['init'], docSyncProj);
+    run('git', ['symbolic-ref', 'HEAD', 'refs/heads/main'], docSyncProj);
+    run('git', ['add', '-A'], docSyncProj);
+    run('git', ['-c', 'user.name=E2E', '-c', 'user.email=e2e@local', 'commit', '-m', 'init clean baseline'], docSyncProj);
+
+    const syncBaselineRes = JSON.parse(
+      run(process.execPath, ['.dev-coach/scripts/doc-sync.mjs', 'check', '--strict', '--json'], docSyncProj)
+    );
+    assert.equal(syncBaselineRes.ok, true);
+    assert.equal(syncBaselineRes.status, 'synced');
+    assert.equal(syncBaselineRes.hasHardDrift, false);
+    assert.deepEqual(syncBaselineRes.deadPaths, []);
+    assert.deepEqual(syncBaselineRes.commandDrift, []);
+    assert.equal(syncBaselineRes.gitDrift.hasDrift, false);
+
+    const docSyncCleanDoctor = JSON.parse(
+      run(process.execPath, ['.dev-coach/scripts/doctor.mjs', '--json'], docSyncProj)
+    );
+    assert.equal(docSyncCleanDoctor.ok, true);
+    assert.equal(docSyncCleanDoctor.warnings, 0);
+    assert.equal(docSyncCleanDoctor.docSync.status, 'synced');
+    assert.equal(docSyncCleanDoctor.docSync.hasHardDrift, false);
+
+    // 10c. 仅提交业务代码改动触发 gitDrift，随后注入死路径/命令漂移验证 --strict 拦截与 doctor 告警
+    fs.mkdirSync(path.join(docSyncProj, 'src/billing'), { recursive: true });
+    fs.writeFileSync(path.join(docSyncProj, 'src/billing/invoice.js'), 'export const createInvoice = () => ({ id: 1 });\n', 'utf8');
+    run('git', ['add', 'src/billing/invoice.js'], docSyncProj);
+    run('git', ['-c', 'user.name=E2E', '-c', 'user.email=e2e@local', 'commit', '-m', 'feat: add billing invoice'], docSyncProj);
+
+    const gitDriftStrictOut = run(
+      process.execPath,
+      ['.dev-coach/scripts/doc-sync.mjs', 'check', '--strict', '--json'],
+      docSyncProj,
+      true
+    );
+    const gitDriftRes = JSON.parse(gitDriftStrictOut);
+    assert.equal(gitDriftRes.ok, false);
+    assert.equal(gitDriftRes.status, 'drift');
+    assert.equal(gitDriftRes.hasHardDrift, true);
+    assert.equal(gitDriftRes.gitDrift.hasDrift, true);
+    assert.ok(
+      gitDriftRes.gitDrift.changedCodeFiles.includes('src/billing/invoice.js'),
+      'gitDrift 应捕获 src/billing/invoice.js'
+    );
+    assert.ok(gitDriftRes.gitDrift.staleModules.includes('src'), 'gitDrift.staleModules 应包含 src');
+
+    const docSyncDriftDoctor = JSON.parse(
+      run(process.execPath, ['.dev-coach/scripts/doctor.mjs', '--json'], docSyncProj)
+    );
+    assert.equal(docSyncDriftDoctor.ok, true);
+    assert.ok(docSyncDriftDoctor.warnings >= 1, '存在文档漂移时 doctor.mjs 应至少输出 1 条告警');
+    assert.equal(docSyncDriftDoctor.docSync.status, 'drift');
+    assert.equal(docSyncDriftDoctor.docSync.hasHardDrift, true);
+    assert.ok(
+      docSyncDriftDoctor.checks.some((c) => c.label.includes('doc-sync.mjs') && c.status === 'warn'),
+      'doctor.mjs checks 应包含 doc-sync.mjs warn 项'
+    );
+
+    // 追加 specs 死路径与失效命令，验证硬漂移独立检出
+    fs.writeFileSync(
+      path.join(docSyncProj, 'specs/current/app.md'),
+      '# 应用核心模块\n\n- 入口文件：`src/app.js`\n- 已删文件：`src/ghost-file.js`\n',
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(docSyncProj, 'specs/project.md'),
+      [
+        '# 项目总览（Project Spec）',
+        '',
+        '- **项目名称**：DocSyncApp',
+        '- **项目形态**：非界面类',
+        '- **一句话目标**：文档同步与漂移检测演示项目',
+        '- **锁定技术栈**：Node.js ESM',
+        '- **启动 / 运行命令**：`npm run dev`',
+        '- **验证 / 测试命令**：`npm run missing-deploy`',
+        '',
+      ].join('\n'),
+      'utf8'
+    );
+    const hardDriftRes = JSON.parse(
+      run(process.execPath, ['.dev-coach/scripts/doc-sync.mjs', 'check', '--strict', '--json'], docSyncProj, true)
+    );
+    assert.equal(hardDriftRes.ok, false);
+    assert.equal(hardDriftRes.hasHardDrift, true);
+    assert.ok(hardDriftRes.deadPaths.some((d) => d.specFile === 'specs/current/app.md' && d.path === 'src/ghost-file.js'));
+    assert.ok(hardDriftRes.commandDrift.some((c) => c.specFile === 'specs/project.md' && c.command === 'npm run missing-deploy'));
+
+    // 10d. 同步文档并提交 specs/，恢复 synced 与 doctor 零告警
+    fs.writeFileSync(
+      path.join(docSyncProj, 'specs/project.md'),
+      [
+        '# 项目总览（Project Spec）',
+        '',
+        '- **项目名称**：DocSyncApp',
+        '- **项目形态**：非界面类',
+        '- **一句话目标**：文档同步与漂移检测演示项目',
+        '- **锁定技术栈**：Node.js ESM',
+        '- **启动 / 运行命令**：`npm run dev`',
+        '- **验证 / 测试命令**：`npm test`',
+        '',
+        '## 核心源码',
+        '- 主模块：`src/app.js`',
+        '- 计费模块：`src/billing/invoice.js`',
+        '',
+      ].join('\n'),
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(docSyncProj, 'specs/current/app.md'),
+      '# 应用核心模块\n\n- 入口文件：`src/app.js`\n- 计费模块：`src/billing/invoice.js`\n',
+      'utf8'
+    );
+    run('git', ['add', 'specs/'], docSyncProj);
+    run('git', ['-c', 'user.name=E2E', '-c', 'user.email=e2e@local', 'commit', '-m', 'docs: sync specs with billing'], docSyncProj);
+
+    const resyncedStrictRes = JSON.parse(
+      run(process.execPath, ['.dev-coach/scripts/doc-sync.mjs', 'check', '--strict', '--json'], docSyncProj)
+    );
+    assert.equal(resyncedStrictRes.ok, true);
+    assert.equal(resyncedStrictRes.status, 'synced');
+    assert.equal(resyncedStrictRes.hasHardDrift, false);
+    assert.deepEqual(resyncedStrictRes.deadPaths, []);
+    assert.deepEqual(resyncedStrictRes.commandDrift, []);
+    assert.equal(resyncedStrictRes.gitDrift.hasDrift, false);
+
+    const resyncedDoctor = JSON.parse(
+      run(process.execPath, ['.dev-coach/scripts/doctor.mjs', '--json'], docSyncProj)
+    );
+    assert.equal(resyncedDoctor.ok, true);
+    assert.equal(resyncedDoctor.warnings, 0);
+    assert.equal(resyncedDoctor.docSync.status, 'synced');
+
+    // 10e. 中文根目录文档/子目录、Unicode 目标建议、中文路径命令漂移与 repo-check 占位符回归验证
+    const cnDocProj = path.join(tmpRoot, 'doc-sync-cn-e2e');
+    fs.mkdirSync(path.join(cnDocProj, '网站说明'), { recursive: true });
+    fs.mkdirSync(path.join(cnDocProj, '数据库说明'), { recursive: true });
+    fs.mkdirSync(path.join(cnDocProj, '运维说明'), { recursive: true });
+    fs.mkdirSync(path.join(cnDocProj, '源码'), { recursive: true });
+    fs.mkdirSync(path.join(cnDocProj, 'specs/current'), { recursive: true });
+    fs.writeFileSync(path.join(cnDocProj, 'package.json'), JSON.stringify({ name: 'cn-doc-e2e', version: '1.0.0' }), 'utf8');
+    fs.writeFileSync(path.join(cnDocProj, '源码/入口.mjs'), 'export const ok = true;\n', 'utf8');
+    fs.writeFileSync(path.join(cnDocProj, 'README.md'), '# 电商中台\n\n入口 `源码/入口.mjs`。\n', 'utf8');
+    fs.writeFileSync(
+      path.join(cnDocProj, '架构规划.md'),
+      '# 架构规划\n\n核心 `源码/入口.mjs`。\n\n数据流：`输入/` -> 处理 -> `输出/`。\n',
+      'utf8'
+    );
+    fs.writeFileSync(path.join(cnDocProj, '备货规则.md'), '# 备货规则\n\n规则说明。\n', 'utf8');
+    const skippedMetaDoc = `${['CLAU', 'DE'].join('')}.md`;
+    fs.writeFileSync(path.join(cnDocProj, skippedMetaDoc), '# Agent Rules\n', 'utf8');
+    fs.writeFileSync(path.join(cnDocProj, 'LICENSE.md'), '# MIT\n', 'utf8');
+    fs.writeFileSync(path.join(cnDocProj, 'CHANGELOG.md'), '# Changelog\n', 'utf8');
+    fs.writeFileSync(path.join(cnDocProj, '网站说明/商品详情.md'), '# 商品详情\n\n页面说明。\n', 'utf8');
+    fs.writeFileSync(path.join(cnDocProj, '数据库说明/订单表.md'), '# 订单表\n\n表字段说明。\n', 'utf8');
+    fs.writeFileSync(path.join(cnDocProj, '数据库说明/init.sql'), 'CREATE TABLE orders (id INT PRIMARY KEY);\n', 'utf8');
+    fs.writeFileSync(path.join(cnDocProj, '运维说明/部署.md'), '# 部署说明\n\n运维指南。\n', 'utf8');
+    fs.writeFileSync(
+      path.join(cnDocProj, 'specs/project.md'),
+      [
+        '# 项目总览（Project Spec）',
+        '',
+        '- **项目名称**：CnDocE2E',
+        '- **项目形态**：非界面类',
+        '- **一句话目标**：中文文档与路径漂移验证',
+        '- **锁定技术栈**：Node.js ESM',
+        '- **启动 / 运行命令**：`node 源码/不存在.mjs`',
+        '- **验证 / 测试命令**：`node 源码/入口.mjs`',
+        '',
+        '## 目录',
+        '- 存在目录：`源码/入口.mjs`',
+        '- 概念标签：`输入/` 与 `输出/`（非目录路径，不应误报）',
+        '- 失效目录：`不存在中文目录/`',
+        '- 失效多级目录：`模块/不存在子目录/`',
+        '',
+      ].join('\n'),
+      'utf8'
+    );
+
+    run(process.execPath, [path.join(REPO_ROOT, 'scripts/bootstrap.mjs'), '--target', cnDocProj], tmpRoot);
+    const cnScanRes = JSON.parse(
+      run(process.execPath, ['.dev-coach/scripts/doc-sync.mjs', 'scan-legacy', '--json'], cnDocProj)
+    );
+    assert.equal(cnScanRes.count, 6, `应扫描到 6 份中文/常规文档，实际: ${cnScanRes.count}`);
+    assert.equal(cnScanRes.totalDiscovered, 6);
+    assert.equal(cnScanRes.omittedCount, 0);
+    assert.equal(cnScanRes.truncated, false);
+    for (const expectedRel of [
+      'README.md',
+      '架构规划.md',
+      '备货规则.md',
+      '网站说明/商品详情.md',
+      '数据库说明/订单表.md',
+      '运维说明/部署.md',
+    ]) {
+      assert.ok(cnScanRes.docs.some((d) => d.relPath === expectedRel), `scan-legacy 遗漏文档: ${expectedRel}`);
+    }
+    for (const skippedRel of [skippedMetaDoc, 'LICENSE.md', 'CHANGELOG.md']) {
+      assert.ok(!cnScanRes.docs.some((d) => d.relPath === skippedRel), `scan-legacy 不应包含元文档: ${skippedRel}`);
+    }
+    const archScanDoc = cnScanRes.docs.find((d) => d.relPath === '架构规划.md');
+    assert.ok(archScanDoc, 'scan-legacy 应包含 架构规划.md');
+    assert.deepEqual(
+      archScanDoc.deadPaths,
+      [],
+      `架构规划.md 中的中文概念标签 \`输入/\`、\`输出/\` 不应被误判为死路径，实际: ${JSON.stringify(archScanDoc.deadPaths)}`
+    );
+    assert.equal(archScanDoc.trustLevel, 'verified', '架构规划.md 不应因 `输入/` 被误标为 stale');
+    assert.equal(
+      archScanDoc.suggestedTarget,
+      'specs/current/架构规划.md',
+      '架构规划.md 应保留中文目标名'
+    );
+    assert.equal(
+      cnScanRes.docs.find((d) => d.relPath === '备货规则.md')?.suggestedTarget,
+      'specs/current/备货规则.md',
+      '备货规则.md 应保留中文目标名'
+    );
+    assert.equal(
+      cnScanRes.docs.find((d) => d.relPath === '网站说明/商品详情.md')?.suggestedTarget,
+      'specs/current/商品详情.md',
+      '网站说明/商品详情.md 应保留中文目标名'
+    );
+    assert.ok(
+      cnScanRes.truthSources.some((t) => t.relPath === '数据库说明/init.sql' && t.kind === 'schema'),
+      'truthSources 应发现 数据库说明/init.sql'
+    );
+
+    const cnCheckRes = JSON.parse(
+      run(process.execPath, ['.dev-coach/scripts/doc-sync.mjs', 'check', '--strict', '--json'], cnDocProj, true)
+    );
+    assert.equal(cnCheckRes.ok, false);
+    assert.ok(
+      !cnCheckRes.deadPaths.some((d) => d.path === '输入' || d.path === '输出'),
+      `check 不应将短中文概念标签 输入/ 或 输出/ 误报为死路径: ${JSON.stringify(cnCheckRes.deadPaths)}`
+    );
+    assert.ok(
+      cnCheckRes.deadPaths.some((d) => d.specFile === 'specs/project.md' && d.path === '不存在中文目录'),
+      'check 应检出中文死目录引用 不存在中文目录/'
+    );
+    assert.ok(
+      cnCheckRes.deadPaths.some((d) => d.specFile === 'specs/project.md' && d.path === '模块/不存在子目录'),
+      'check 应检出多级中文死目录引用 模块/不存在子目录/'
+    );
+    assert.ok(
+      cnCheckRes.commandDrift.some((c) => c.specFile === 'specs/project.md' && c.command === 'node 源码/不存在.mjs'),
+      'check 应检出中文路径失效命令 node 源码/不存在.mjs'
+    );
+
+    // 10f. 大量存量文档 (>60 份不静默截断 + 超限显式告警) 与 pip-tools / 代码子目录 SQL 真相源回归验证
+    const largeDocProj = path.join(tmpRoot, 'doc-sync-large-e2e');
+    fs.mkdirSync(path.join(largeDocProj, '备货说明'), { recursive: true });
+    fs.mkdirSync(path.join(largeDocProj, '数据库说明'), { recursive: true });
+    fs.mkdirSync(path.join(largeDocProj, '网站说明'), { recursive: true });
+    fs.mkdirSync(path.join(largeDocProj, '运维说明'), { recursive: true });
+    fs.mkdirSync(path.join(largeDocProj, '网站开发/ecommerce-web'), { recursive: true });
+    fs.mkdirSync(path.join(largeDocProj, 'outputs'), { recursive: true });
+    fs.mkdirSync(path.join(largeDocProj, '.venv'), { recursive: true });
+
+    fs.writeFileSync(path.join(largeDocProj, 'requirements.in'), 'fastapi\n', 'utf8');
+    fs.writeFileSync(path.join(largeDocProj, 'requirements.lock'), 'fastapi==0.110.0\n', 'utf8');
+    fs.writeFileSync(path.join(largeDocProj, 'requirements-dev.in'), 'pytest\n', 'utf8');
+    fs.writeFileSync(path.join(largeDocProj, 'requirements-dev.lock'), 'pytest==8.0.0\n', 'utf8');
+    fs.writeFileSync(
+      path.join(largeDocProj, '网站开发/ecommerce-web/task_schema.sql'),
+      'CREATE TABLE tasks (id INT PRIMARY KEY);\n',
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(largeDocProj, '网站开发/ecommerce-web/daily_task_schema.sql'),
+      'CREATE TABLE daily_tasks (id INT PRIMARY KEY);\n',
+      'utf8'
+    );
+    fs.writeFileSync(path.join(largeDocProj, 'outputs/ignored.sql'), 'CREATE TABLE ignored_out (id INT);\n', 'utf8');
+    fs.writeFileSync(path.join(largeDocProj, '.venv/ignored.sql'), 'CREATE TABLE ignored_venv (id INT);\n', 'utf8');
+    try {
+      fs.symlinkSync(path.join(largeDocProj, 'nonexistent-shared-dir'), path.join(largeDocProj, 'shared'));
+    } catch {
+      // 无符号链接权限时忽略
+    }
+
+    for (let i = 1; i <= 5; i += 1) {
+      fs.writeFileSync(path.join(largeDocProj, `备货说明/doc-${String(i).padStart(3, '0')}.md`), `# 备货 ${i}\n`, 'utf8');
+    }
+    for (let i = 1; i <= 35; i += 1) {
+      fs.writeFileSync(path.join(largeDocProj, `数据库说明/doc-${String(i).padStart(3, '0')}.md`), `# 数据库 ${i}\n`, 'utf8');
+    }
+    for (let i = 1; i <= 25; i += 1) {
+      fs.writeFileSync(path.join(largeDocProj, `网站说明/doc-${String(i).padStart(3, '0')}.md`), `# 网站 ${i}\n`, 'utf8');
+    }
+    for (let i = 1; i <= 10; i += 1) {
+      fs.writeFileSync(path.join(largeDocProj, `运维说明/doc-${String(i).padStart(3, '0')}.md`), `# 运维 ${i}\n`, 'utf8');
+    }
+
+    run(process.execPath, [path.join(REPO_ROOT, 'scripts/bootstrap.mjs'), '--target', largeDocProj], tmpRoot);
+    const largeScan75 = JSON.parse(
+      run(process.execPath, ['.dev-coach/scripts/doc-sync.mjs', 'scan-legacy', '--json'], largeDocProj)
+    );
+    assert.equal(largeScan75.ok, true);
+    assert.equal(largeScan75.count, 75, `>60 份存量文档不得在 60 处截断，预期 75，实际: ${largeScan75.count}`);
+    assert.equal(largeScan75.totalDiscovered, 75);
+    assert.equal(largeScan75.omittedCount, 0);
+    assert.equal(largeScan75.truncated, false);
+    assert.ok(largeScan75.docs.some((d) => d.relPath.startsWith('网站说明/')), '应完整包含 网站说明/ 文档');
+    assert.ok(largeScan75.docs.some((d) => d.relPath.startsWith('运维说明/')), '应完整包含 运维说明/ 文档');
+
+    for (const expectedManifest of [
+      'requirements.in',
+      'requirements.lock',
+      'requirements-dev.in',
+      'requirements-dev.lock',
+    ]) {
+      assert.ok(
+        largeScan75.truthSources.some((t) => t.relPath === expectedManifest && t.kind === 'manifest'),
+        `truthSources 应识别 ${expectedManifest}`
+      );
+    }
+    for (const expectedSql of [
+      '网站开发/ecommerce-web/task_schema.sql',
+      '网站开发/ecommerce-web/daily_task_schema.sql',
+    ]) {
+      assert.ok(
+        largeScan75.truthSources.some((t) => t.relPath === expectedSql && t.kind === 'schema'),
+        `truthSources 应识别代码子目录 SQL: ${expectedSql}`
+      );
+    }
+    assert.ok(
+      !largeScan75.truthSources.some((t) => t.relPath.startsWith('outputs/') || t.relPath.startsWith('.venv/')),
+      'truthSources 不得扫描 outputs/ 或 .venv/ 目录'
+    );
+
+    // 追加文档至 510 份，验证达到上限时显式返回 totalDiscovered/omittedCount/truncated 并在 legacy-docs-index.md 输出告警
+    for (let i = 26; i <= 460; i += 1) {
+      fs.writeFileSync(path.join(largeDocProj, `网站说明/doc-${String(i).padStart(3, '0')}.md`), `# 网站 ${i}\n`, 'utf8');
+    }
+    const largeScan510 = JSON.parse(
+      run(process.execPath, ['.dev-coach/scripts/doc-sync.mjs', 'scan-legacy', '--json'], largeDocProj)
+    );
+    assert.equal(largeScan510.count, 500, `超限应按上限 500 收录，实际: ${largeScan510.count}`);
+    assert.equal(largeScan510.totalDiscovered, 510, `totalDiscovered 应精确统计为 510，实际: ${largeScan510.totalDiscovered}`);
+    assert.equal(largeScan510.omittedCount, 10, `omittedCount 应为 10，实际: ${largeScan510.omittedCount}`);
+    assert.equal(largeScan510.truncated, true, 'truncated 必须为 true');
+
+    const overCapAnalyze = JSON.parse(
+      run(process.execPath, [path.join(REPO_ROOT, 'kit/tools/continue.mjs'), 'analyze', '--source', largeDocProj, '--json'], tmpRoot)
+    );
+    try {
+      assert.equal(overCapAnalyze.legacyDocs.totalDiscovered, 510);
+      assert.equal(overCapAnalyze.legacyDocs.truncated, true);
+      assert.equal(overCapAnalyze.legacyDocs.omittedCount, 10);
+      run(
+        process.execPath,
+        [path.join(REPO_ROOT, 'kit/tools/continue.mjs'), 'takeover', '--source', largeDocProj, '--target', largeDocProj, '--skip-probe', '--json'],
+        tmpRoot
+      );
+      const overCapIndex = fs.readFileSync(path.join(largeDocProj, 'specs/current/legacy-docs-index.md'), 'utf8');
+      assert.ok(overCapIndex.includes('扫描截断提示'), 'legacy-docs-index.md 截断时必须输出显式告警');
+      assert.ok(overCapIndex.includes('510') && overCapIndex.includes('500') && overCapIndex.includes('10'));
+    } finally {
+      if (overCapAnalyze.cacheKey) {
+        fs.rmSync(path.join(os.tmpdir(), 'dev-coach-continue-cache', `${overCapAnalyze.cacheKey}.json`), {
+          force: true,
+        });
+      }
+    }
+
+    // 验证 repo-check.mjs 对 <em-name> 等与 HTML 标签名前缀相同的占位符不会误截断
+    const repoCheckProbeDir = path.join(tmpRoot, 'repo-check-probe');
+    fs.mkdirSync(repoCheckProbeDir, { recursive: true });
+    for (const rel of ['kit', 'qa-kit', 'scripts', 'docs', 'package.json', 'README.md', 'BOOTSTRAP.md', '.gitignore', '.gitattributes']) {
+      const src = path.join(cloneSource, rel);
+      if (fs.existsSync(src)) {
+        fs.cpSync(src, path.join(repoCheckProbeDir, rel), { recursive: true });
+      }
+    }
+    fs.appendFileSync(
+      path.join(repoCheckProbeDir, 'README.md'),
+      '\n<!-- probe -->\n- 示例占位符：`kit/commands/dc-<em-name>.md`\n',
+      'utf8'
+    );
+    run(process.execPath, ['scripts/repo-check.mjs'], repoCheckProbeDir);
+
+    console.log('✅ 10. 文档同步与防漂移 (doc-sync.mjs + doctor.mjs) 全链路 E2E 测试通过');
+
+    // 11. 多会话里程碑隔离 (progress.mjs / checkpoint.mjs) 与 Git Worktree (worktree.mjs) 全链路验证
+    const wtParent = path.join(tmpRoot, 'multi-session-e2e');
+    const wtProj = path.join(wtParent, 'main-proj');
+    fs.mkdirSync(path.join(wtProj, 'src'), { recursive: true });
+    fs.mkdirSync(path.join(wtProj, 'specs/active/feat-alpha'), { recursive: true });
+    fs.writeFileSync(path.join(wtProj, 'src/index.js'), 'export const ready = true;\n', 'utf8');
+    fs.writeFileSync(path.join(wtProj, 'specs/active/feat-alpha/brief.md'), '# Alpha\n\n- 状态: 已确认\n', 'utf8');
+
+    run(process.execPath, [path.join(REPO_ROOT, 'scripts/bootstrap.mjs'), '--target', wtProj], tmpRoot);
+    run(
+      process.execPath,
+      [
+        '.dev-coach/scripts/progress.mjs',
+        'init-config',
+        '--mode',
+        'managed',
+        '--category',
+        'non-ui',
+        '--project-name',
+        'MultiSess',
+        '--project-type',
+        'new',
+        '--json',
+      ],
+      wtProj
+    );
+
+    // 11a. progress.mjs 多里程碑文件隔离、--slug 精确更新、list-milestones 与 switch-milestone
+    run(
+      process.execPath,
+      [
+        '.dev-coach/scripts/progress.mjs',
+        'init-milestone',
+        '--slug',
+        'feat-alpha',
+        '--id',
+        'M1',
+        '--title',
+        'Alpha',
+        '--tasks-json',
+        '[{"id":"T1","title":"Alpha task","wave":1}]',
+        '--json',
+      ],
+      wtProj
+    );
+    run(
+      process.execPath,
+      [
+        '.dev-coach/scripts/progress.mjs',
+        'init-milestone',
+        '--slug',
+        'feat-beta',
+        '--id',
+        'M2',
+        '--title',
+        'Beta',
+        '--tasks-json',
+        '[{"id":"T1","title":"Beta task","wave":1}]',
+        '--json',
+      ],
+      wtProj
+    );
+    const alphaFile = path.join(wtProj, '.dev-coach/milestones/feat-alpha.json');
+    const betaFile = path.join(wtProj, '.dev-coach/milestones/feat-beta.json');
+    const primaryFile = path.join(wtProj, '.dev-coach/milestone-progress.json');
+    assert.ok(fs.existsSync(alphaFile), '缺少 .dev-coach/milestones/feat-alpha.json');
+    assert.ok(fs.existsSync(betaFile), '缺少 .dev-coach/milestones/feat-beta.json');
+    assert.equal(JSON.parse(fs.readFileSync(primaryFile, 'utf8')).slug, 'feat-beta');
+
+    // 更新非当前主指针里程碑 feat-alpha，不得污染当前主指针 feat-beta
+    run(
+      process.execPath,
+      ['.dev-coach/scripts/progress.mjs', 'update-task', '--slug', 'feat-alpha', '--id', 'T1', '--status', 'done', '--json'],
+      wtProj
+    );
+    const alphaAfterDone = JSON.parse(fs.readFileSync(alphaFile, 'utf8'));
+    const primaryAfterAlphaDone = JSON.parse(fs.readFileSync(primaryFile, 'utf8'));
+    assert.equal(alphaAfterDone.status, 'completed');
+    assert.equal(alphaAfterDone.completionPercent, 100);
+    assert.equal(primaryAfterAlphaDone.slug, 'feat-beta');
+    assert.equal(primaryAfterAlphaDone.status, 'planned');
+    assert.equal(primaryAfterAlphaDone.completionPercent, 0);
+
+    run(
+      process.execPath,
+      ['.dev-coach/scripts/progress.mjs', 'update-task', '--slug', 'feat-beta', '--id', 'T1', '--status', 'in_progress', '--json'],
+      wtProj
+    );
+    assert.equal(JSON.parse(fs.readFileSync(betaFile, 'utf8')).status, 'in_progress');
+
+    const listMilestonesRes = JSON.parse(
+      run(process.execPath, ['.dev-coach/scripts/progress.mjs', 'list-milestones', '--json'], wtProj)
+    );
+    assert.equal(listMilestonesRes.ok, true);
+    assert.equal(listMilestonesRes.currentSlug, 'feat-beta');
+    assert.equal(listMilestonesRes.milestones.length, 2);
+
+    const switchRes = JSON.parse(
+      run(process.execPath, ['.dev-coach/scripts/progress.mjs', 'switch-milestone', '--slug', 'feat-alpha', '--json'], wtProj)
+    );
+    assert.equal(switchRes.ok, true);
+    assert.equal(switchRes.switchedTo, 'feat-alpha');
+
+    const statusAfterSwitch = JSON.parse(
+      run(process.execPath, ['.dev-coach/scripts/progress.mjs', 'status', '--json'], wtProj)
+    );
+    assert.equal(statusAfterSwitch.slug, 'feat-alpha');
+    assert.ok(
+      statusAfterSwitch.otherInProgressMilestones.some((m) => m.slug === 'feat-beta'),
+      'status --json 应提示其他进行中里程碑 feat-beta'
+    );
+
+    // 11b. checkpoint.mjs save 排除 .dev-coach/milestones/（git ls-files 为空且磁盘文件保留）
+    const cpSaveRes = JSON.parse(
+      run(process.execPath, ['.dev-coach/scripts/checkpoint.mjs', 'save', 'Init multi-session baseline', '--json'], wtProj)
+    );
+    assert.equal(cpSaveRes.id, 'devcoach-cp-001');
+    assert.equal(cpSaveRes.tag, 'devcoach-cp-001');
+    assert.equal(
+      run(
+        'git',
+        [
+          'ls-files',
+          '--',
+          '.dev-coach/milestones/',
+          '.dev-coach/milestone-progress.json',
+          '.dev-coach/config.json',
+          '.dev-coach/checkpoints.json',
+        ],
+        wtProj
+      ).trim(),
+      '',
+      'checkpoint.mjs save 不得把 .dev-coach/milestones/ 或运行态文件纳入 Git 追踪'
+    );
+    assert.ok(fs.existsSync(alphaFile) && fs.existsSync(betaFile), 'checkpoint.mjs save 后里程碑进度文件必须保留在磁盘');
+
+    // 11c. worktree.mjs create / list / 脏工作树 remove 拒绝 / --force --delete-branch 彻底清理
+    // 在新提案目录尚未提交前创建 worktree，验证 copiedActiveSpec 自动复制未提交活跃提案
+    fs.mkdirSync(path.join(wtProj, 'specs/active/feat-beta'), { recursive: true });
+    fs.writeFileSync(path.join(wtProj, 'specs/active/feat-beta/brief.md'), '# Beta\n\n- 状态: 已确认\n', 'utf8');
+    fs.writeFileSync(path.join(wtProj, 'specs/active/feat-beta/plan.md'), '# Beta Plan\n\n- T1: Beta task\n', 'utf8');
+    const wtCreateRes = JSON.parse(
+      run(process.execPath, ['.dev-coach/scripts/worktree.mjs', 'create', '--slug', 'feat-beta', '--json'], wtProj)
+    );
+    assert.equal(wtCreateRes.ok, true);
+    assert.equal(wtCreateRes.action, 'create');
+    assert.equal(wtCreateRes.slug, 'feat-beta');
+    assert.equal(wtCreateRes.branch, 'devcoach/feat-feat-beta');
+    assert.equal(wtCreateRes.copiedActiveSpec, true);
+    assert.ok(fs.existsSync(wtCreateRes.worktreeDir), 'worktree 目录必须创建成功');
+    assert.ok(
+      fs.existsSync(path.join(wtCreateRes.worktreeDir, 'specs/active/feat-beta/brief.md')),
+      'worktree 应复制对应 slug 的 brief.md'
+    );
+    assert.ok(
+      fs.existsSync(path.join(wtCreateRes.worktreeDir, 'specs/active/feat-beta/plan.md')),
+      'worktree 应复制对应 slug 的 plan.md'
+    );
+    assert.ok(
+      fs.existsSync(path.join(wtCreateRes.worktreeDir, '.dev-coach/scripts/progress.mjs')),
+      'worktree 应复制 .dev-coach/scripts/progress.mjs'
+    );
+    const normFsPath = (p) => {
+      const rp = fs.realpathSync(p);
+      return process.platform === 'win32' ? rp.toLowerCase() : rp;
+    };
+    assert.ok(
+      normFsPath(wtCreateRes.worktreeDir).startsWith(normFsPath(wtParent)),
+      '新建 worktree 必须位于隔离测试父目录下'
+    );
+
+    const wtListRes = JSON.parse(
+      run(process.execPath, ['.dev-coach/scripts/worktree.mjs', 'list', '--json'], wtProj)
+    );
+    assert.equal(wtListRes.ok, true);
+    assert.equal(wtListRes.worktrees.length, 2);
+    const betaWtEntry = wtListRes.worktrees.find((w) => w.branch === 'devcoach/feat-feat-beta');
+    assert.ok(betaWtEntry, 'worktree list 应包含 devcoach/feat-feat-beta');
+    assert.equal(normFsPath(betaWtEntry.dir), normFsPath(wtCreateRes.worktreeDir));
+
+    // 在 worktree 中制造未提交改动，验证默认 remove 拒绝保护
+    fs.writeFileSync(path.join(wtCreateRes.worktreeDir, 'src/dirty-wt.js'), 'export const dirty = true;\n', 'utf8');
+    const wtRemoveRejectOut = run(
+      process.execPath,
+      ['.dev-coach/scripts/worktree.mjs', 'remove', '--slug', 'feat-beta', '--json'],
+      wtProj,
+      true
+    );
+    const wtRemoveRejectRes = JSON.parse(wtRemoveRejectOut);
+    assert.equal(wtRemoveRejectRes.ok, false);
+    assert.ok(wtRemoveRejectRes.error.includes('未提交改动'), '脏工作树 remove 必须被拦截并提示未提交改动');
+    assert.ok(fs.existsSync(wtCreateRes.worktreeDir), '被拦截的 worktree 目录不得被删除');
+
+    // 使用 --force --delete-branch 彻底清理
+    const wtRemoveForceRes = JSON.parse(
+      run(
+        process.execPath,
+        ['.dev-coach/scripts/worktree.mjs', 'remove', '--slug', 'feat-beta', '--force', '--delete-branch', '--json'],
+        wtProj
+      )
+    );
+    assert.equal(wtRemoveForceRes.ok, true);
+    assert.equal(wtRemoveForceRes.action, 'remove');
+    assert.equal(wtRemoveForceRes.deletedBranch, true);
+    assert.equal(wtRemoveForceRes.forced, true);
+    assert.ok(!fs.existsSync(wtCreateRes.worktreeDir), '强制移除后 worktree 目录应已删除');
+
+    const wtListAfterRemove = JSON.parse(
+      run(process.execPath, ['.dev-coach/scripts/worktree.mjs', 'list', '--json'], wtProj)
+    );
+    assert.equal(wtListAfterRemove.worktrees.length, 1);
+    assert.equal(run('git', ['branch', '--list', 'devcoach/feat-feat-beta'], wtProj).trim(), '', 'devcoach/feat-feat-beta 分支应已删除');
+
+    // 11d. 对抗性边界验证：--slug 校验、状态锁符号链接/联接恢复、worktree remove 后缀碰撞与文件 --dir 拦截
+    for (const badSlug of ['.', '..', '-bad', 'a..b', 'foo.']) {
+      const badInit = JSON.parse(
+        run(
+          process.execPath,
+          ['.dev-coach/scripts/progress.mjs', 'init-milestone', '--slug', badSlug, '--id', 'M9', '--title', 'Bad', '--json'],
+          wtProj,
+          true
+        )
+      );
+      assert.equal(badInit.ok, false, `progress init-milestone 应拒绝非法 slug: ${badSlug}`);
+
+      const badWt = JSON.parse(
+        run(
+          process.execPath,
+          ['.dev-coach/scripts/worktree.mjs', 'create', `--slug=${badSlug}`, '--json'],
+          wtProj,
+          true
+        )
+      );
+      assert.equal(badWt.ok, false, `worktree create 应拒绝非法 slug: ${badSlug}`);
+
+      const badSpec = JSON.parse(
+        run(process.execPath, ['.dev-coach/scripts/spec-check.mjs', badSlug, '--json'], wtProj, true)
+      );
+      assert.equal(badSpec.ok, false, `spec-check 应拒绝非法 slug: ${badSlug}`);
+    }
+
+    // 空白或空字符串 --slug 不得静默回退修改主里程碑
+    const beforeWhitespaceAlpha = JSON.parse(fs.readFileSync(alphaFile, 'utf8'));
+    const wsUpdate = JSON.parse(
+      run(
+        process.execPath,
+        ['.dev-coach/scripts/progress.mjs', 'update-task', '--slug', '   ', '--id', 'T1', '--status', 'planned', '--json'],
+        wtProj,
+        true
+      )
+    );
+    assert.equal(wsUpdate.ok, false, 'update-task --slug "   " 必须报错而非静默回退');
+    const wsStatus = JSON.parse(
+      run(process.execPath, ['.dev-coach/scripts/progress.mjs', 'status', '--slug', '', '--json'], wtProj, true)
+    );
+    assert.equal(wsStatus.ok, false, 'status --slug "" 必须报错而非静默回退');
+    const wsSwitch = JSON.parse(
+      run(process.execPath, ['.dev-coach/scripts/progress.mjs', 'switch-milestone', '--slug', '   ', '--json'], wtProj, true)
+    );
+    assert.equal(wsSwitch.ok, false, 'switch-milestone --slug "   " 必须报错');
+    assert.equal(JSON.parse(fs.readFileSync(alphaFile, 'utf8')).status, beforeWhitespaceAlpha.status);
+
+    // 悬空符号链接/目录联接状态锁自愈（T5-BUG-5）
+    const lockPath = path.join(wtProj, '.dev-coach', '.state.lock');
+    const danglingLockTarget = path.join(wtProj, 'nonexistent-lock-target');
+    if (process.platform === 'win32') {
+      fs.symlinkSync(danglingLockTarget, lockPath, 'junction');
+    } else {
+      fs.symlinkSync(danglingLockTarget, lockPath, 'file');
+    }
+    const lockRecoverRes = JSON.parse(
+      run(
+        process.execPath,
+        ['.dev-coach/scripts/progress.mjs', 'update-task', '--slug', 'feat-alpha', '--id', 'T1', '--status', 'done', '--json'],
+        wtProj
+      )
+    );
+    assert.equal(lockRecoverRes.ok, true, '存在悬空状态锁符号链接/联接时 progress.mjs 应自愈并完成更新');
+
+    // worktree create --dir 指向已存在普通文件应返回明确中文错误（而非 ENOTDIR）
+    const existingFileTarget = path.join(wtParent, 'occupied-file.txt');
+    fs.writeFileSync(existingFileTarget, 'occupied\n', 'utf8');
+    const fileDirWtRes = JSON.parse(
+      run(
+        process.execPath,
+        ['.dev-coach/scripts/worktree.mjs', 'create', '--slug', 'file-dir-case', '--dir', existingFileTarget, '--json'],
+        wtProj,
+        true
+      )
+    );
+    assert.equal(fileDirWtRes.ok, false);
+    assert.ok(
+      fileDirWtRes.error.includes('不是目录'),
+      `worktree create --dir 为文件时应报明确提示，实际: ${fileDirWtRes.error}`
+    );
+
+    // worktree remove --slug 后缀碰撞防护（proj-alpha 主目录与 proj-alpha-foo-bar 分支 custom/fb）
+    const suffixParent = path.join(tmpRoot, 'wt-suffix-e2e');
+    const suffixMain = path.join(suffixParent, 'proj-alpha');
+    fs.mkdirSync(suffixMain, { recursive: true });
+    fs.writeFileSync(path.join(suffixMain, 'index.js'), 'export const a = 1;\n', 'utf8');
+    run('git', ['init'], suffixMain);
+    run('git', ['symbolic-ref', 'HEAD', 'refs/heads/main'], suffixMain);
+    run('git', ['add', '-A'], suffixMain);
+    run('git', ['-c', 'user.name=E2E', '-c', 'user.email=e2e@local', 'commit', '-m', 'init'], suffixMain);
+    run(process.execPath, [path.join(REPO_ROOT, 'scripts/bootstrap.mjs'), '--target', suffixMain], tmpRoot);
+
+    const fooBarCreate = JSON.parse(
+      run(
+        process.execPath,
+        ['.dev-coach/scripts/worktree.mjs', 'create', '--slug', 'foo-bar', '--branch', 'custom/fb', '--json'],
+        suffixMain
+      )
+    );
+    assert.equal(fooBarCreate.ok, true);
+    const removeAlphaRes = JSON.parse(
+      run(process.execPath, ['.dev-coach/scripts/worktree.mjs', 'remove', '--slug', 'alpha', '--json'], suffixMain, true)
+    );
+    assert.equal(removeAlphaRes.ok, false, 'remove --slug alpha 不得误命中主目录 proj-alpha');
+    const removeBarRes = JSON.parse(
+      run(
+        process.execPath,
+        ['.dev-coach/scripts/worktree.mjs', 'remove', '--slug', 'bar', '--force', '--delete-branch', '--json'],
+        suffixMain,
+        true
+      )
+    );
+    assert.equal(removeBarRes.ok, false, 'remove --slug bar 不得按 endsWith 误删 proj-alpha-foo-bar');
+    assert.ok(fs.existsSync(fooBarCreate.worktreeDir), 'proj-alpha-foo-bar 必须保持完好');
+    assert.ok(run('git', ['branch', '--list', 'custom/fb'], suffixMain).includes('custom/fb'), 'custom/fb 分支不得被误删');
+
+    const removeFooBarRes = JSON.parse(
+      run(
+        process.execPath,
+        ['.dev-coach/scripts/worktree.mjs', 'remove', '--slug', 'foo-bar', '--force', '--delete-branch', '--json'],
+        suffixMain
+      )
+    );
+    assert.equal(removeFooBarRes.ok, true);
+
+    console.log('✅ 11. 多会话里程碑隔离与 Git Worktree 并行开发全链路 E2E 测试通过');
 }
 
 async function main() {

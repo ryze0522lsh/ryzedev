@@ -640,37 +640,38 @@ function buildTests(getKitSource) {
   // TIER 1 — Feature Coverage (30 tests: T1-F1-01 .. T1-F6-05)
   // =========================================================================
 
-  // --- F1: /first Onboarding & doctor.mjs / progress.mjs init-config ---
-  add('T1-F1-01', 1, 'F1', 'Deploy /first command and Cursor/Codex SKILL.md with parity', async () => {
+  // --- F1: /dc-init Onboarding & doctor.mjs / progress.mjs init-config ---
+  add('T1-F1-01', 1, 'F1', 'Deploy /dc-init command and Cursor/Codex SKILL.md with parity', async () => {
     await withTempDir(async (tmp) => {
       const kitSource = getKitSource();
       const proj = createGitRepo(path.join(tmp, 'proj'), { 'README.md': '# app\n' });
       bootstrapRepo(kitSource, proj, { agents: ['cursor', 'codex'], projectName: 'FirstTest' });
 
-      const cmdPath = path.join(proj, '.cursor', 'commands', 'first.md');
-      const cursorSkillPath = path.join(proj, '.cursor', 'skills', 'first', 'SKILL.md');
-      const codexSkillPath = path.join(proj, '.codex', 'skills', 'first', 'SKILL.md');
-      assert.ok(fs.existsSync(cmdPath), 'Missing .cursor/commands/first.md');
-      assert.ok(fs.existsSync(cursorSkillPath), 'Missing .cursor/skills/first/SKILL.md');
-      assert.ok(fs.existsSync(codexSkillPath), 'Missing .codex/skills/first/SKILL.md');
+      const cmdPath = path.join(proj, '.cursor', 'commands', 'dc-init.md');
+      const cursorSkillPath = path.join(proj, '.cursor', 'skills', 'dc-init', 'SKILL.md');
+      const codexSkillPath = path.join(proj, '.codex', 'skills', 'dc-init', 'SKILL.md');
+      assert.ok(fs.existsSync(cmdPath), 'Missing .cursor/commands/dc-init.md');
+      assert.ok(fs.existsSync(cursorSkillPath), 'Missing .cursor/skills/dc-init/SKILL.md');
+      assert.ok(fs.existsSync(codexSkillPath), 'Missing .codex/skills/dc-init/SKILL.md');
 
       const cmdText = readTextFile(cmdPath);
-      assert.ok(cmdText.includes('first/SKILL.md'), 'first.md command must point to first/SKILL.md');
+      assert.ok(cmdText.includes('dc-init/SKILL.md'), 'dc-init.md command must point to dc-init/SKILL.md');
 
       const cursorSkill = normLf(readTextFile(cursorSkillPath));
       const codexSkill = normLf(readTextFile(codexSkillPath));
-      assert.equal(cursorSkill, codexSkill, 'Cursor and Codex first/SKILL.md must match');
+      assert.equal(cursorSkill, codexSkill, 'Cursor and Codex dc-init/SKILL.md must match');
 
       const { fm, body } = parseFrontmatter(cursorSkill);
-      assert.match(fm, /^name:\s*first\s*$/m);
+      assert.match(fm, /^name:\s*dc-init\s*$/m);
       assert.match(fm, /^description:\s*\S+/m);
-      assert.ok(body.includes('doctor.mjs'), 'first skill must reference doctor.mjs');
-      assert.ok(body.includes('progress.mjs') || body.includes('.dev-coach/config.json'), 'first skill must persist .dev-coach/config.json');
-      assert.ok(body.includes('推荐'), 'first skill must include plain-language recommended choices');
+      assert.ok(body.includes('doctor.mjs'), 'dc-init skill must reference doctor.mjs');
+      assert.ok(body.includes('progress.mjs') || body.includes('.dev-coach/config.json'), 'dc-init skill must persist .dev-coach/config.json');
+      assert.ok(body.includes('--command-style'), 'dc-init skill must support --command-style');
+      assert.ok(body.includes('推荐'), 'dc-init skill must include plain-language recommended choices');
     });
   });
 
-  add('T1-F1-02', 1, 'F1', '00-auto-router, agents-entry, BOOTSTRAP.md, README.md route /first & $first', async () => {
+  add('T1-F1-02', 1, 'F1', '00-auto-router, agents-entry, BOOTSTRAP.md, README.md route /dc-init & $dc-init', async () => {
     await withTempDir(async (tmp) => {
       const kitSource = getKitSource();
       const proj = createGitRepo(path.join(tmp, 'proj'), { 'README.md': '# app\n' });
@@ -679,17 +680,17 @@ function buildTests(getKitSource) {
       const routerCursor = readTextFile(path.join(proj, '.cursor', 'skills', '00-auto-router', 'SKILL.md'));
       const routerCodex = readTextFile(path.join(proj, '.codex', 'skills', '00-auto-router', 'SKILL.md'));
       assert.equal(normLf(routerCursor), normLf(routerCodex), '00-auto-router Cursor/Codex parity');
-      for (const tok of ['/first', '$first']) {
+      for (const tok of ['/dc-init', '$dc-init']) {
         assert.ok(routerCursor.includes(tok), `00-auto-router missing ${tok}`);
       }
 
       const agentsMd = readTextFile(path.join(proj, 'AGENTS.md'));
-      assert.ok(agentsMd.includes('/first') && agentsMd.includes('$first'), 'AGENTS.md entry missing /first or $first');
+      assert.ok(agentsMd.includes('/dc-init') && agentsMd.includes('$dc-init'), 'AGENTS.md entry missing /dc-init or $dc-init');
 
       const bootstrapDoc = readTextFile(path.join(kitSource, 'BOOTSTRAP.md'));
       const readmeDoc = readTextFile(path.join(kitSource, 'README.md'));
-      assert.ok(bootstrapDoc.includes('/first'), 'BOOTSTRAP.md must guide users to /first');
-      assert.ok(readmeDoc.includes('/first'), 'README.md must document /first');
+      assert.ok(bootstrapDoc.includes('/dc-init'), 'BOOTSTRAP.md must guide users to /dc-init');
+      assert.ok(readmeDoc.includes('/dc-init'), 'README.md must document /dc-init');
     });
   });
 
@@ -705,8 +706,9 @@ function buildTests(getKitSource) {
       const res = runTool(proj, 'doctor.mjs', ['--json']);
       const data = parseJsonStrict(res.stdout, 'doctor.mjs --json');
       assert.equal(data.ok, true, 'doctor.mjs --json should report ok: true on fresh deploy');
+      assert.equal(data.commandStyle, 'both', 'doctor.mjs --json should report default commandStyle');
       const serialized = JSON.stringify(data).toLowerCase();
-      for (const kw of ['node', 'git', 'first', 'coach-manager', 'max_depth']) {
+      for (const kw of ['node', 'git', 'dc-init', 'coach-manager', 'max_depth']) {
         assert.ok(serialized.includes(kw), `doctor.mjs --json missing check coverage for ${kw}`);
       }
     });
@@ -1010,7 +1012,7 @@ function buildTests(getKitSource) {
     });
   });
 
-  add('T1-F3-05', 1, 'F3', '04-spec-archive skill covers milestone acceptance, next-milestone, and /ceshijiaofu', async () => {
+  add('T1-F3-05', 1, 'F3', '04-spec-archive skill covers milestone acceptance, next-milestone, and /dc-ceshijiaofu', async () => {
     await withTempDir(async (tmp) => {
       const kitSource = getKitSource();
       const proj = createGitRepo(path.join(tmp, 'proj'), { 'README.md': '# app\n' });
@@ -1020,7 +1022,10 @@ function buildTests(getKitSource) {
       const codexArchive = normLf(readTextFile(path.join(proj, '.codex', 'skills', '04-spec-archive', 'SKILL.md')));
       assert.equal(cursorArchive, codexArchive, '04-spec-archive Cursor/Codex parity');
       assert.ok(cursorArchive.includes('里程碑'), '04-spec-archive must cover milestone acceptance');
-      assert.ok(cursorArchive.includes('/ceshijiaofu'), '04-spec-archive must mention /ceshijiaofu transition');
+      assert.ok(
+        cursorArchive.includes('/dc-ceshijiaofu') && cursorArchive.includes('/dc-qa'),
+        '04-spec-archive must mention /dc-ceshijiaofu and /dc-qa transition'
+      );
     });
   });
 
@@ -1312,11 +1317,11 @@ function buildTests(getKitSource) {
         '.dev-coach/scripts/qa-check.mjs',
         '.cursor/rules/dev-coach.mdc',
         '.cursor/rules/qa-coach.mdc',
-        '.cursor/commands/first.md',
-        '.cursor/skills/first/SKILL.md',
+        '.cursor/commands/dc-init.md',
+        '.cursor/skills/dc-init/SKILL.md',
         '.cursor/agents/coach-manager.md',
         '.codex/config.toml',
-        '.codex/skills/first/SKILL.md',
+        '.codex/skills/dc-init/SKILL.md',
         '.codex/agents/coach-manager.toml',
         'specs/project.md',
         'qa/reports/README.md',
@@ -1333,7 +1338,7 @@ function buildTests(getKitSource) {
       const cursorProj = createGitRepo(path.join(tmp, 'cursor-only'), { 'README.md': '# c\n' });
       bootstrapRepo(kitSource, cursorProj, { agents: ['cursor'], projectName: 'CursorOnly' });
       assert.ok(fs.existsSync(path.join(cursorProj, '.cursor', 'agents', 'coach-manager.md')));
-      assert.ok(fs.existsSync(path.join(cursorProj, '.cursor', 'commands', 'first.md')));
+      assert.ok(fs.existsSync(path.join(cursorProj, '.cursor', 'commands', 'dc-init.md')));
       assert.equal(fs.existsSync(path.join(cursorProj, '.codex')), false, 'Cursor-only deploy must not create .codex');
       const cState = parseJsonStrict(readTextFile(path.join(cursorProj, '.dev-coach', 'state.json')));
       assert.deepEqual(cState.adapters, ['cursor']);
@@ -1342,14 +1347,14 @@ function buildTests(getKitSource) {
       bootstrapRepo(kitSource, codexProj, { agents: ['codex'], projectName: 'CodexOnly' });
       assert.ok(fs.existsSync(path.join(codexProj, '.codex', 'agents', 'coach-manager.toml')));
       assert.ok(fs.existsSync(path.join(codexProj, '.codex', 'config.toml')));
-      assert.ok(fs.existsSync(path.join(codexProj, '.codex', 'skills', 'first', 'SKILL.md')));
+      assert.ok(fs.existsSync(path.join(codexProj, '.codex', 'skills', 'dc-init', 'SKILL.md')));
       assert.equal(fs.existsSync(path.join(codexProj, '.cursor')), false, 'Codex-only deploy must not create .cursor');
       const xState = parseJsonStrict(readTextFile(path.join(codexProj, '.dev-coach', 'state.json')));
       assert.deepEqual(xState.adapters, ['codex']);
     });
   });
 
-  add('T1-F6-03', 1, 'F6', 'update.mjs syncs updated kit files (coach-manager, /first, tools) from bare remote', async () => {
+  add('T1-F6-03', 1, 'F6', 'update.mjs syncs updated kit files (coach-manager, /dc-init, tools) from bare remote', async () => {
     await withTempDir(async (tmp) => {
       const kitSource = getKitSource();
       const { workCopy, bareUrl } = createCopySourceAndBareRemote(kitSource, tmp);
@@ -1365,8 +1370,8 @@ function buildTests(getKitSource) {
       const markerMd = '<!-- e2e-update-marker-v2 -->';
       const markerToml = '# e2e-update-marker-v2';
       writeTextFile(
-        path.join(workCopy, 'kit', 'commands', 'first.md'),
-        `${readTextFile(path.join(workCopy, 'kit', 'commands', 'first.md'))}\n${markerMd}\n`
+        path.join(workCopy, 'kit', 'commands', 'dc-init.md'),
+        `${readTextFile(path.join(workCopy, 'kit', 'commands', 'dc-init.md'))}\n${markerMd}\n`
       );
       pushCommitToBareRemote(
         workCopy,
@@ -1389,16 +1394,16 @@ function buildTests(getKitSource) {
         ...(Array.isArray(applyJson.added) ? applyJson.added : []),
       ];
       assert.ok(
-        changedList.includes('.cursor/commands/first.md'),
-        `Expected .cursor/commands/first.md in updatedFiles/added, got: ${JSON.stringify(changedList)}`
+        changedList.includes('.cursor/commands/dc-init.md'),
+        `Expected .cursor/commands/dc-init.md in updatedFiles/added, got: ${JSON.stringify(changedList)}`
       );
       assert.ok(
         changedList.includes('.codex/agents/coach-manager.toml'),
         `Expected .codex/agents/coach-manager.toml in updatedFiles/added, got: ${JSON.stringify(changedList)}`
       );
       assert.ok(
-        readTextFile(path.join(proj, '.cursor', 'commands', 'first.md')).includes(markerMd),
-        'update.mjs apply did not propagate updated kit/commands/first.md to .cursor/commands/first.md'
+        readTextFile(path.join(proj, '.cursor', 'commands', 'dc-init.md')).includes(markerMd),
+        'update.mjs apply did not propagate updated kit/commands/dc-init.md to .cursor/commands/dc-init.md'
       );
       assert.ok(
         readTextFile(path.join(proj, '.codex', 'agents', 'coach-manager.toml')).includes(markerToml),
@@ -1441,7 +1446,7 @@ function buildTests(getKitSource) {
     });
   });
 
-  add('T1-F6-05', 1, 'F6', 'continue.mjs clean-check and shell-off cover .dev-coach/, coach-manager, and first files', async () => {
+  add('T1-F6-05', 1, 'F6', 'continue.mjs clean-check and shell-off cover .dev-coach/, coach-manager, and dc-init files', async () => {
     await withTempDir(async (tmp) => {
       const kitSource = getKitSource();
       const proj = createGitRepo(path.join(tmp, 'proj'), { 'src/app.js': 'console.log(1);\n' });
@@ -1467,9 +1472,9 @@ function buildTests(getKitSource) {
         '.dev-coach',
         '.cursor/agents/coach-manager.md',
         '.codex/agents/coach-manager.toml',
-        '.cursor/commands/first.md',
-        '.cursor/skills/first/SKILL.md',
-        '.codex/skills/first/SKILL.md',
+        '.cursor/commands/dc-init.md',
+        '.cursor/skills/dc-init/SKILL.md',
+        '.codex/skills/dc-init/SKILL.md',
       ]) {
         assert.equal(fs.existsSync(path.join(proj, gone)), false, `shell-off left behind ${gone}`);
       }
@@ -2615,7 +2620,7 @@ function buildTests(getKitSource) {
   // TIER 4 — Real-World Application Scenarios (5 scenarios: T4-01 .. T4-05)
   // =========================================================================
 
-  add('T4-01', 4, 'Scenario', 'Scenario A: Brand-new UI web app (/first -> UI prototype iteration -> arch -> milestone -> multi-wave -> archive)', async () => {
+  add('T4-01', 4, 'Scenario', 'Scenario A: Brand-new UI web app (/dc-init -> UI prototype iteration -> arch -> milestone -> multi-wave -> archive)', async () => {
     await withTempDir(async (tmp) => {
       const kitSource = getKitSource();
       const proj = createGitRepo(path.join(tmp, 'ui-webapp'), { 'README.md': '# WebTodo\n' });

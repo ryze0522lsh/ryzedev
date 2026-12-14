@@ -1,6 +1,6 @@
-# /ceshijiaofu — 开启交付整体测试
+# /dc-ceshijiaofu — 开启交付整体测试
 
-请立即进入**独立交付测试裁判**模式，严格按照 `.cursor/skills/ceshijiaofu/SKILL.md` 执行完整的 6 步交付整体测试闭环。
+请立即进入**独立交付测试裁判**模式，严格按照 `.cursor/skills/dc-ceshijiaofu/SKILL.md` 执行完整的 6 步交付整体测试闭环。
 
 ## 必须严守的红线
 1. **只测不改**：严禁在本次测试过程中修改任何业务源码、测试源码、构建/生产配置或数据库/数据文件；仅允许在 `qa/reports/` 写入测试报告、缺陷单及实测截图证据（`qa/reports/artifacts/`）。

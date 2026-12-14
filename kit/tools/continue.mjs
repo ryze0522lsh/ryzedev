@@ -5,6 +5,8 @@ import os from 'node:os';
 import crypto from 'node:crypto';
 import { execFileSync, spawn } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { getAllKnownCommandFilePaths } from './command-style.mjs';
+import { scanLegacyDocs } from './doc-sync.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -29,6 +31,7 @@ const RUNTIME_EXCLUDE_FILES = new Set([
   '.dev-coach/checkpoints.json',
   '.dev-coach/config.json',
   '.dev-coach/milestone-progress.json',
+  '.dev-coach/milestones/',
   '.dev-coach/.state.lock',
 ]);
 
@@ -65,11 +68,7 @@ const KNOWN_CLI_FLAGS = new Set([
 const KNOWN_KIT_FILES = [
   '.cursor/rules/dev-coach.mdc',
   '.cursor/rules/qa-coach.mdc',
-  '.cursor/commands/ceshijiaofu.md',
-  '.cursor/commands/first.md',
-  '.cursor/commands/gengxin.md',
-  '.cursor/commands/jiexufenxi.md',
-  '.cursor/commands/jiexukaifa.md',
+  ...getAllKnownCommandFilePaths(),
   '.cursor/skills/00-auto-router/SKILL.md',
   '.cursor/skills/01-grill-beginner/SKILL.md',
   '.cursor/skills/02-spec-propose/SKILL.md',
@@ -79,11 +78,6 @@ const KNOWN_KIT_FILES = [
   '.cursor/skills/06-bug-fix/SKILL.md',
   '.cursor/skills/07-time-machine/SKILL.md',
   '.cursor/skills/08-subagent-dispatch/SKILL.md',
-  '.cursor/skills/ceshijiaofu/SKILL.md',
-  '.cursor/skills/first/SKILL.md',
-  '.cursor/skills/gengxin/SKILL.md',
-  '.cursor/skills/jiexufenxi/SKILL.md',
-  '.cursor/skills/jiexukaifa/SKILL.md',
   '.cursor/agents/coach-manager.md',
   '.cursor/agents/coach-explorer.md',
   '.cursor/agents/coach-worker.md',
@@ -97,19 +91,16 @@ const KNOWN_KIT_FILES = [
   '.codex/skills/06-bug-fix/SKILL.md',
   '.codex/skills/07-time-machine/SKILL.md',
   '.codex/skills/08-subagent-dispatch/SKILL.md',
-  '.codex/skills/ceshijiaofu/SKILL.md',
-  '.codex/skills/first/SKILL.md',
-  '.codex/skills/gengxin/SKILL.md',
-  '.codex/skills/jiexufenxi/SKILL.md',
-  '.codex/skills/jiexukaifa/SKILL.md',
   '.codex/agents/coach-manager.toml',
   '.codex/agents/coach-explorer.toml',
   '.codex/agents/coach-worker.toml',
   '.codex/agents/coach-verifier.toml',
   'specs/current/baseline.md',
+  'specs/current/legacy-docs-index.md',
   'specs/current/README.md',
   'specs/active/README.md',
   'specs/archive/README.md',
+  'specs/backlog.md',
   'qa/reports/README.md',
 ];
 
@@ -131,6 +122,132 @@ function isSubDir(targetPath, parentPath) {
   const parentNorm = normalizeDir(parentPath);
   const rel = path.relative(parentNorm, targetNorm);
   return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+}
+
+function isPathInsideDir(entryPath, parentDir) {
+  const absEntry = path.resolve(entryPath);
+  const absParent = path.resolve(parentDir);
+  const normEntry = process.platform === 'win32' ? absEntry.toLowerCase() : absEntry;
+  const normParent = process.platform === 'win32' ? absParent.toLowerCase() : absParent;
+  const lexRel = path.relative(normParent, normEntry);
+  if (!lexRel || lexRel.startsWith('..') || path.isAbsolute(lexRel)) return false;
+  return isSubDir(path.dirname(absEntry), absParent);
+}
+
+function removeEntryIfExists(targetPath) {
+  let st = null;
+  try {
+    st = fs.lstatSync(targetPath);
+  } catch {
+    return;
+  }
+  if (st.isSymbolicLink() || st.isFile()) {
+    try {
+      fs.unlinkSync(targetPath);
+    } catch {
+      fs.rmSync(targetPath, { recursive: true, force: true });
+    }
+  } else if (st.isDirectory()) {
+    fs.rmSync(targetPath, { recursive: true, force: true });
+  }
+}
+
+function copySymlinkSafe(curSrc, curDest) {
+  const rawLink = fs.readlinkSync(curSrc);
+  let targetStat = null;
+  try {
+    targetStat = fs.statSync(curSrc);
+  } catch {
+    targetStat = null;
+  }
+  removeEntryIfExists(curDest);
+  fs.mkdirSync(path.dirname(curDest), { recursive: true });
+  if (process.platform === 'win32') {
+    const isFileTarget = Boolean(targetStat && !targetStat.isDirectory());
+    if (isFileTarget) {
+      try {
+        fs.symlinkSync(rawLink, curDest, 'file');
+        return;
+      } catch (err) {
+        if (err && (err.code === 'EPERM' || err.code === 'EACCES')) {
+          fs.copyFileSync(curSrc, curDest);
+          return;
+        }
+        throw err;
+      }
+    }
+    const resolvedTarget = path.isAbsolute(rawLink)
+      ? rawLink
+      : path.resolve(path.dirname(curSrc), rawLink);
+    try {
+      fs.symlinkSync(resolvedTarget, curDest, 'junction');
+      return;
+    } catch (err) {
+      if (err && (err.code === 'EPERM' || err.code === 'EACCES')) {
+        return;
+      }
+      throw err;
+    }
+  }
+  fs.symlinkSync(rawLink, curDest);
+}
+
+function copyTreeSafe(srcRoot, destRoot, options = {}) {
+  const filter = typeof options.filter === 'function' ? options.filter : null;
+  const maxDepth = Number.isInteger(options.maxDepth) ? options.maxDepth : 64;
+  const visitedDirs = new Set();
+
+  function walkCopy(curSrc, curDest, depth, isRoot) {
+    if (filter && !filter(curSrc)) return;
+    if (depth > maxDepth) return;
+    let st;
+    try {
+      st = fs.lstatSync(curSrc);
+    } catch {
+      return;
+    }
+    if (st.isSymbolicLink()) {
+      if (!isRoot) {
+        copySymlinkSafe(curSrc, curDest);
+        return;
+      }
+      try {
+        st = fs.statSync(curSrc);
+      } catch {
+        return;
+      }
+    }
+    if (st.isDirectory()) {
+      let realDir;
+      try {
+        realDir = fs.realpathSync(curSrc);
+      } catch {
+        return;
+      }
+      const dirKey = process.platform === 'win32' ? realDir.toLowerCase() : realDir;
+      if (visitedDirs.has(dirKey)) return;
+      visitedDirs.add(dirKey);
+
+      fs.mkdirSync(curDest, { recursive: true });
+      let entries;
+      try {
+        entries = fs.readdirSync(curSrc, { withFileTypes: true });
+      } catch {
+        return;
+      }
+      for (const entry of entries) {
+        walkCopy(path.join(curSrc, entry.name), path.join(curDest, entry.name), depth + 1, false);
+      }
+      return;
+    }
+    if (st.isFile()) {
+      removeEntryIfExists(curDest);
+      fs.mkdirSync(path.dirname(curDest), { recursive: true });
+      fs.copyFileSync(curSrc, curDest);
+    }
+  }
+
+  walkCopy(srcRoot, destRoot, 0, true);
 }
 
 function isKitSourceRepo(dir) {
@@ -845,6 +962,13 @@ function inspectDirectory(inspectDir, rawSource, sourceType, repoName, direction
     existingIssues.push('项目根目录缺少 README.md 说明文档');
   }
 
+  const legacyDocs = scanLegacyDocs(inspectDir);
+  if (legacyDocs.totalDeadPaths > 0 || legacyDocs.totalStaleCommands > 0) {
+    existingIssues.push(
+      `原项目文档存在 ${legacyDocs.totalDeadPaths} 处失效路径与 ${legacyDocs.totalStaleCommands} 处失效命令引用，接管后需按真实代码核真转化`
+    );
+  }
+
   const suggestedDirections = [];
   if (direction && direction.trim()) {
     suggestedDirections.push(`按既定方向推进：${direction.trim()}`);
@@ -889,6 +1013,7 @@ function inspectDirectory(inspectDir, rawSource, sourceType, repoName, direction
         : { test: '', build: '' },
     envGaps,
     existingIssues,
+    legacyDocs,
     suggestedDirections,
   };
 }
@@ -955,6 +1080,7 @@ function runAnalyze(opts) {
     commands: analysis.commands,
     envGaps: analysis.envGaps,
     existingIssues: analysis.existingIssues,
+    legacyDocs: analysis.legacyDocs,
     suggestedDirections: analysis.suggestedDirections,
     cacheKey,
   };
@@ -1369,6 +1495,41 @@ function buildTakeoverReportContent({
     preExistingLines.push('- [原项目已有] 暂未发现明显阻断性历史问题');
   }
 
+  const legacyDocs = analysis.legacyDocs || {
+    count: 0,
+    totalDiscovered: 0,
+    omittedCount: 0,
+    truncated: false,
+    verifiedCount: 0,
+    partialCount: 0,
+    staleCount: 0,
+    totalDeadPaths: 0,
+    totalStaleCommands: 0,
+    docs: [],
+    truthSources: [],
+  };
+  const legacyDocSummaryLines = [];
+  if (legacyDocs.count > 0) {
+    const truncNote = legacyDocs.truncated
+      ? `（共发现 ${legacyDocs.totalDiscovered} 份，因单次扫描上限省略 ${legacyDocs.omittedCount} 份）`
+      : '';
+    legacyDocSummaryLines.push(
+      `- **发现原有 Markdown 文档**：${legacyDocs.count} 份${truncNote}（已核实 ${legacyDocs.verifiedCount} / 部分过时 ${legacyDocs.partialCount} / 严重过时 ${legacyDocs.staleCount}）`
+    );
+    for (const d of legacyDocs.docs.slice(0, 8)) {
+      legacyDocSummaryLines.push(
+        `  - \`${d.relPath}\` [${d.trustLevel}] → 建议核真后归入 \`${d.suggestedTarget}\``
+      );
+    }
+  } else {
+    legacyDocSummaryLines.push('- **原有 Markdown 文档**：暂未发现成体系文档，后续以源码扫描与真相源为准建档');
+  }
+  if (legacyDocs.truthSources.length > 0) {
+    legacyDocSummaryLines.push(
+      `- **准文档真相源（${legacyDocs.truthSources.length} 个）**：${legacyDocs.truthSources.slice(0, 8).map((t) => `\`${t.relPath}\`(${t.kind})`).join('、')}`
+    );
+  }
+
   return [
     `# 接盘交底报告（${analysis.repoName}）`,
     '',
@@ -1405,6 +1566,10 @@ function buildTakeoverReportContent({
     `- [后续接续] 接续工作统一在独立分支 \`${workingBranch}\` 上按 \`specs/active/${specsSlug}/\` 切片推进，不直接污染原主干。`,
     `- [后续接续] 所有后续业务代码修改与新增验证均需与上述原版基线问题明确区分。`,
     '',
+    '## 存量文档盘点与转化建议',
+    '',
+    ...legacyDocSummaryLines,
+    '',
     '## 快照与独立分支说明',
     '',
     `- **原始底片快照标签**：\`${snapshotTag}\`（提交哈希：\`${snapshotCommit}\`）`,
@@ -1414,9 +1579,10 @@ function buildTakeoverReportContent({
     '',
     '## 下一步操作',
     '',
-    `1. 检查本报告与 \`specs/current/baseline.md\`，确认原版现状与环境缺口是否符合预期。`,
-    `2. 打开 \`specs/active/${specsSlug}/\`，严格按 \`brief.md\` → \`prototype.md\` → \`architecture.md\` → \`milestone.md\` 顺序逐关确认（每份标为 \`状态: 已确认\`）后再开始编码。`,
-    `3. 如需切换完整纳管或交付前零污染脱壳清理，可使用 \`.dev-coach/scripts/continue.mjs mode|clean-check|shell-off\`。`,
+    `1. 检查本报告与 \`specs/current/baseline.md\`${legacyDocs.count > 0 || legacyDocs.truthSources.length > 0 ? '、以及 `specs/current/legacy-docs-index.md`' : ''}，确认原版现状与环境缺口是否符合预期。`,
+    `2. 如有存量文档需要按业务模块核真提炼为 3~8 份 \`specs/current/<模块>.md\`，可运行 \`/dc-tongbu\`（或 \`/dc-sync\`）完成核真转化（默认只读不改原文档）。`,
+    `3. 打开 \`specs/active/${specsSlug}/\`，严格按 \`brief.md\` → \`prototype.md\` → \`architecture.md\` → \`milestone.md\` 顺序逐关确认（每份标为 \`状态: 已确认\`）后再开始编码。`,
+    `4. 如需切换完整纳管或交付前零污染脱壳清理，可使用 \`.dev-coach/scripts/continue.mjs mode|clean-check|shell-off\`。`,
     '',
   ].join('\n');
 }
@@ -1486,8 +1652,7 @@ async function runTakeover(opts) {
         const createdTargetDir = !fs.existsSync(targetDir);
         const copyWithoutGitPointer = () => {
           fs.mkdirSync(targetDir, { recursive: true });
-          fs.cpSync(sourceDir, targetDir, {
-            recursive: true,
+          copyTreeSafe(sourceDir, targetDir, {
             filter: (p) => path.resolve(p) !== path.resolve(sourceGitPath),
           });
         };
@@ -1518,7 +1683,7 @@ async function runTakeover(opts) {
         }
       } else {
         fs.mkdirSync(targetDir, { recursive: true });
-        fs.cpSync(sourceDir, targetDir, { recursive: true });
+        copyTreeSafe(sourceDir, targetDir);
       }
     }
   }
@@ -1739,6 +1904,24 @@ async function runTakeover(opts) {
     createdFilesSet.add('specs/project.md');
   }
 
+  const legacyDocsInfo = analysis.legacyDocs || {
+    count: 0,
+    totalDiscovered: 0,
+    omittedCount: 0,
+    truncated: false,
+    verifiedCount: 0,
+    partialCount: 0,
+    staleCount: 0,
+    totalDeadPaths: 0,
+    totalStaleCommands: 0,
+    docs: [],
+    truthSources: [],
+  };
+
+  const legacyTruncNote = legacyDocsInfo.truncated
+    ? `（共发现 ${legacyDocsInfo.totalDiscovered} 份，受单次上限限制省略 ${legacyDocsInfo.omittedCount} 份）`
+    : '';
+
   const baselineContent = [
     `# 原版基线现状（${analysis.repoName}）`,
     '',
@@ -1757,6 +1940,10 @@ async function runTakeover(opts) {
       ? analysis.existingIssues.map((i) => `- ${i}`)
       : ['- 暂无明显历史阻断问题']),
     '',
+    '## 存量原始文档与准文档真相源盘点',
+    `- 原有 Markdown 文档：${legacyDocsInfo.count} 份${legacyTruncNote}（已核实 ${legacyDocsInfo.verifiedCount} / 部分过时 ${legacyDocsInfo.partialCount} / 严重过时 ${legacyDocsInfo.staleCount}）`,
+    `- 准文档真相源：${legacyDocsInfo.truthSources.length} 个`,
+    '',
   ].join('\n');
   writeSpecFileIfAllowed(
     targetDir,
@@ -1765,6 +1952,68 @@ async function runTakeover(opts) {
     protectedKitDirFiles,
     createdFilesSet
   );
+
+  if (legacyDocsInfo.count > 0 || legacyDocsInfo.truthSources.length > 0) {
+    const docRows =
+      legacyDocsInfo.docs.length > 0
+        ? legacyDocsInfo.docs.map(
+            (d) =>
+              `| \`${d.relPath}\` | ${d.trustLevel} | ${d.deadPaths.length} | ${d.staleCommands.length} | \`${d.suggestedTarget}\` |`
+          )
+        : ['| （暂无 Markdown 文档） | - | 0 | 0 | - |'];
+    const truthRows =
+      legacyDocsInfo.truthSources.length > 0
+        ? legacyDocsInfo.truthSources.map((t) => `- \`${t.relPath}\`（\`${t.kind}\`）— ${t.summary}`)
+        : ['- （未检测到额外准文档真相源）'];
+    const conflictNotes = [];
+    for (const d of legacyDocsInfo.docs) {
+      if (d.deadPaths.length > 0 || d.staleCommands.length > 0) {
+        const parts = [];
+        if (d.deadPaths.length > 0) parts.push(`失效路径: ${d.deadPaths.slice(0, 5).join(', ')}`);
+        if (d.staleCommands.length > 0) {
+          parts.push(`失效命令: ${d.staleCommands.slice(0, 5).map((c) => c.command).join(', ')}`);
+        }
+        conflictNotes.push(`- \`${d.relPath}\`: ${parts.join('；')}`);
+      }
+    }
+
+    const truncWarningLines = legacyDocsInfo.truncated
+      ? [
+          `> ⚠️ **扫描截断提示**：共发现 ${legacyDocsInfo.totalDiscovered} 份存量 Markdown 文档，受单次上限限制仅收录前 ${legacyDocsInfo.count} 份，尚有 ${legacyDocsInfo.omittedCount} 份未列入下表，请结合对应子目录补充核查。`,
+          '',
+        ]
+      : [];
+
+    const legacyIndexContent = [
+      `# 存量文档核真对照表（${analysis.repoName}）`,
+      '',
+      '> 本文件记录接管时对原项目文档与准文档真相源的客观盘点。**原项目文档保持只读不改**；实际开发时请运行 `/dc-tongbu`（或 `/dc-sync`）对照真实代码将已核实事实按模块拆分为 3~8 份 `specs/current/<模块>.md`。',
+      '',
+      ...truncWarningLines,
+      '## 原有 Markdown 文档盘点',
+      '',
+      '| 原文档路径 | 初筛评级 | 失效路径数 | 失效命令数 | 建议转化去向 |',
+      '| :--- | :--- | :---: | :---: | :--- |',
+      ...docRows,
+      '',
+      '## 准文档真相源（OpenAPI / Schema / 环境 / 运行清单）',
+      '',
+      ...truthRows,
+      '',
+      '## 待核真差异点（代码 > 旧文档）',
+      '',
+      ...(conflictNotes.length > 0 ? conflictNotes : ['- 初筛未检测到明显死路径或失效命令，仍建议结合源码核真后按模块沉淀。']),
+      '',
+    ].join('\n');
+
+    writeSpecFileIfAllowed(
+      targetDir,
+      'specs/current/legacy-docs-index.md',
+      legacyIndexContent,
+      protectedKitDirFiles,
+      createdFilesSet
+    );
+  }
 
   const briefContent = [
     `# 接续开发提案（${analysis.repoName}）`,
@@ -2468,20 +2717,49 @@ function runMode(opts) {
 
 function collectFilesInSubdir(targetDir, subDirName) {
   const fullSub = path.join(targetDir, subDirName);
-  if (!fs.existsSync(fullSub)) return [];
+  let subStat;
+  try {
+    subStat = fs.lstatSync(fullSub);
+  } catch {
+    return [];
+  }
+  if (subStat.isSymbolicLink()) {
+    return [normalizePathSlashes(subDirName)];
+  }
+  if (!subStat.isDirectory()) return [];
+
   const files = [];
   function walk(cur) {
-    for (const entry of fs.readdirSync(cur, { withFileTypes: true })) {
+    let entries;
+    try {
+      entries = fs.readdirSync(cur, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
       const full = path.join(cur, entry.name);
-      if (entry.isDirectory()) {
-        walk(full);
-      } else if (entry.isFile()) {
+      if (entry.isSymbolicLink() || entry.isFile()) {
         files.push(normalizePathSlashes(path.relative(targetDir, full)));
+      } else if (entry.isDirectory()) {
+        walk(full);
       }
     }
   }
   walk(fullSub);
   return files;
+}
+
+function isNonProtectedKitSymlink(targetDir, relPath) {
+  const full = path.join(targetDir, relPath);
+  let st;
+  try {
+    st = fs.lstatSync(full);
+  } catch {
+    return false;
+  }
+  if (!st.isSymbolicLink()) return false;
+  if (relPath.startsWith('specs/active/')) return true;
+  return !fs.existsSync(full);
 }
 
 function isKitSignatureFile(targetDir, relPath) {
@@ -2491,12 +2769,26 @@ function isKitSignatureFile(targetDir, relPath) {
   if (/^specs\/active\/[^/]+\/prototype\.html$/.test(norm)) return true;
   if (/^qa\/reports\/\d{4}-\d{2}-\d{2}-(?:release-test|defects)(?:-\d+)?\.md$/.test(norm)) return true;
   if (norm === 'specs/project.md') {
-    const raw = fs.readFileSync(path.join(targetDir, norm), 'utf8');
-    return raw.includes('.dev-coach/scripts/checkpoint.mjs') || raw.includes('项目总览（Project Spec）');
+    const full = path.join(targetDir, norm);
+    try {
+      const st = fs.lstatSync(full);
+      if (!st.isFile()) return false;
+      const raw = fs.readFileSync(full, 'utf8');
+      return raw.includes('.dev-coach/scripts/checkpoint.mjs') || raw.includes('项目总览（Project Spec）');
+    } catch {
+      return false;
+    }
   }
   if (norm === '.codex/config.toml') {
-    const raw = fs.readFileSync(path.join(targetDir, norm), 'utf8');
-    return raw.includes('approval_policy') && raw.includes('sandbox_mode');
+    const full = path.join(targetDir, norm);
+    try {
+      const st = fs.lstatSync(full);
+      if (!st.isFile()) return false;
+      const raw = fs.readFileSync(full, 'utf8');
+      return raw.includes('approval_policy') && raw.includes('sandbox_mode');
+    } catch {
+      return false;
+    }
   }
   return false;
 }
@@ -2543,7 +2835,13 @@ function runCleanCheck(targetDirInput, internalOpts = {}) {
 
   // A. .dev-coach/ & .dev-coach-tmp/
   for (const dirName of ['.dev-coach', '.dev-coach-tmp']) {
-    if (fs.existsSync(path.join(targetDir, dirName))) {
+    let st = null;
+    try {
+      st = fs.lstatSync(path.join(targetDir, dirName));
+    } catch {
+      st = null;
+    }
+    if (st) {
       addFinding('dir', `${dirName}/`, `存在开发助手运行时目录 ${dirName}/`);
     }
   }
@@ -2553,7 +2851,13 @@ function runCleanCheck(targetDirInput, internalOpts = {}) {
     for (const rel of continueState.createdFiles) {
       const norm = normalizePathSlashes(rel);
       if (preExistingTrackedSet.has(norm) || preExistingUntrackedSet.has(norm)) continue;
-      if (fs.existsSync(path.join(targetDir, norm))) {
+      let st = null;
+      try {
+        st = fs.lstatSync(path.join(targetDir, norm));
+      } catch {
+        st = null;
+      }
+      if (st) {
         addFinding('created_file', norm, `存在接续托管创建的残留文件 ${norm}`);
       }
     }
@@ -2563,7 +2867,13 @@ function runCleanCheck(targetDirInput, internalOpts = {}) {
       if (rel.includes('#') || rel === 'AGENTS.md') continue;
       const norm = normalizePathSlashes(rel);
       if (preExistingTrackedSet.has(norm) || preExistingUntrackedSet.has(norm)) continue;
-      if (fs.existsSync(path.join(targetDir, norm))) {
+      let st = null;
+      try {
+        st = fs.lstatSync(path.join(targetDir, norm));
+      } catch {
+        st = null;
+      }
+      if (st) {
         addFinding('manifest_file', norm, `存在清单记录的托管文件 ${norm}`);
       }
     }
@@ -2578,10 +2888,13 @@ function runCleanCheck(targetDirInput, internalOpts = {}) {
           if (!isPathTracked(targetDir, rel) || (!isPathInHead(targetDir, rel) && isKitSignatureFile(targetDir, rel))) {
             addFinding('untracked_kit_artifact', rel, `存在未跟踪的辅助目录文件 ${rel}`);
           }
-        } else if (isKitSignatureFile(targetDir, rel)) {
+        } else if (
+          isKitSignatureFile(targetDir, rel) ||
+          (isNonProtectedKitSymlink(targetDir, rel) && !isPathTracked(targetDir, rel))
+        ) {
           addFinding('kit_artifact', rel, `存在开发助手残留文件 ${rel}`);
         }
-      } else if (isKitSignatureFile(targetDir, rel)) {
+      } else if (isKitSignatureFile(targetDir, rel) || isNonProtectedKitSymlink(targetDir, rel)) {
         addFinding('kit_artifact', rel, `存在开发助手残留文件 ${rel}`);
       }
     }
@@ -2686,7 +2999,13 @@ function runCleanCheck(targetDirInput, internalOpts = {}) {
 
 function pruneEmptyDirsBottomUp(rootDir, subDirName) {
   const start = path.join(rootDir, subDirName);
-  if (!fs.existsSync(start)) return;
+  let startStat;
+  try {
+    startStat = fs.lstatSync(start);
+  } catch {
+    return;
+  }
+  if (startStat.isSymbolicLink() || !startStat.isDirectory()) return;
   function prune(dir) {
     let entries;
     try {
@@ -2695,7 +3014,7 @@ function pruneEmptyDirsBottomUp(rootDir, subDirName) {
       return;
     }
     for (const entry of entries) {
-      if (entry.isDirectory()) {
+      if (!entry.isSymbolicLink() && entry.isDirectory()) {
         prune(path.join(dir, entry.name));
       }
     }
@@ -2753,8 +3072,15 @@ function runShellOff(opts) {
     fs.mkdirSync(absArchive, { recursive: true });
     for (const item of ['.dev-coach', 'specs', 'qa', 'AGENTS.md']) {
       const srcPath = path.join(targetDir, item);
-      if (fs.existsSync(srcPath)) {
-        fs.cpSync(srcPath, path.join(absArchive, item), { recursive: true });
+      let hasSrc = false;
+      try {
+        fs.lstatSync(srcPath);
+        hasSrc = true;
+      } catch {
+        hasSrc = false;
+      }
+      if (hasSrc) {
+        copyTreeSafe(srcPath, path.join(absArchive, item));
       }
     }
     archivedTo = absArchive;
@@ -2816,7 +3142,10 @@ function runShellOff(opts) {
         if (!isPathTracked(targetDir, rel) || isKitSignatureFile(targetDir, rel) || rel.startsWith('qa/reports/')) {
           filesToDelete.add(rel);
         }
-      } else if (isKitSignatureFile(targetDir, rel)) {
+      } else if (
+        isKitSignatureFile(targetDir, rel) ||
+        (isNonProtectedKitSymlink(targetDir, rel) && (!isGit || !isPathTracked(targetDir, rel)))
+      ) {
         filesToDelete.add(rel);
       }
     }
@@ -2825,15 +3154,28 @@ function runShellOff(opts) {
   for (const rel of filesToDelete) {
     if (!rel || rel === 'AGENTS.md' || preExistingTrackedSet.has(rel) || preExistingUntrackedSet.has(rel)) continue;
     const full = path.join(targetDir, rel);
-    if (!isSubDir(full, targetDir)) continue;
-    if (fs.existsSync(full) && fs.statSync(full).isFile()) {
-      fs.rmSync(full, { force: true });
+    if (!isPathInsideDir(full, targetDir)) continue;
+    let st = null;
+    try {
+      st = fs.lstatSync(full);
+    } catch {
+      st = null;
+    }
+    if (st && (st.isSymbolicLink() || st.isFile())) {
+      removeEntryIfExists(full);
     }
   }
 
   for (const dirName of ['.dev-coach', '.dev-coach-tmp']) {
     const full = path.join(targetDir, dirName);
-    if (fs.existsSync(full)) {
+    let hasDir = false;
+    try {
+      fs.lstatSync(full);
+      hasDir = true;
+    } catch {
+      hasDir = false;
+    }
+    if (hasDir) {
       fs.rmSync(full, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
     }
   }
@@ -2848,8 +3190,15 @@ function runShellOff(opts) {
         continue;
       }
       const full = path.join(targetDir, rel);
-      if (!isSubDir(full, targetDir)) continue;
-      if (fs.existsSync(full)) continue;
+      if (!isPathInsideDir(full, targetDir)) continue;
+      let stillExists = false;
+      try {
+        fs.lstatSync(full);
+        stillExists = true;
+      } catch {
+        stillExists = false;
+      }
+      if (stillExists) continue;
       if (isPathInHead(targetDir, rel)) {
         headKitFilesToRemove.add(rel);
       }
@@ -3118,6 +3467,14 @@ function formatHumanResult(subcommand, res) {
     console.log(`- 启动命令：${res.commands.dev || '未检测到'} | 测试命令：${res.commands.test || '未检测到'}`);
     console.log(`- 环境缺口：${res.envGaps.length > 0 ? res.envGaps.join('；') : '无'}`);
     console.log(`- 现状问题：${res.existingIssues.length > 0 ? res.existingIssues.join('；') : '无'}`);
+    if (res.legacyDocs) {
+      const truncNote = res.legacyDocs.truncated
+        ? `（共发现 ${res.legacyDocs.totalDiscovered} 份，已省略 ${res.legacyDocs.omittedCount} 份）`
+        : '';
+      console.log(
+        `- 存量文档：${res.legacyDocs.count} 份 Markdown${truncNote}（过时 ${res.legacyDocs.partialCount + res.legacyDocs.staleCount}）| 准文档真相源 ${res.legacyDocs.truthSources.length} 个`
+      );
+    }
     return;
   }
   if (subcommand === 'takeover') {

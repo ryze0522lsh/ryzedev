@@ -11,6 +11,9 @@ description: 四阶段顺序门禁提案技能。严格按 brief -> 自适应原
 
 1. 为当前功能取一个简短英文小写连字符名字 `<slug>`（如 `expense-tracker`、`dark-mode`）。
 2. 若 `specs/current/` 已有模块文档，先只读相关文档，确保新提案不与已有功能冲突；同时读取 `.dev-coach/config.json`（若存在）获取已配置的 `projectCategory`（`ui` / `non-ui`）。
+3. **检查其他活跃提案与模块冲突**：扫描 `specs/active/` 下除当前 `<slug>` 外的所有 `specs/active/*/plan.md` 与 `milestone.md`（并可运行 `node .dev-coach/scripts/progress.mjs list-milestones --json`），对比“影响范围 / 涉及文件”及目标 `specs/current/<module>.md`。若发现潜在模块或文件重叠，立即向用户明确预警并在各自 `plan.md` 划清边界。
+4. **支持新会话并行只写规划文档**：若当前已有其他 `in_progress` 里程碑正在开发，本新会话仍可安全完成当前 `<slug>` 的 `brief.md` → `prototype.md` → `architecture.md` → `milestone.md` / `plan.md` / `changes.md` 四道规划门禁（**全程绝不修改任何业务源码**）。规划全部确认后，提示用户按需选择：① 等原里程碑完成后再在主目录实施；或 ② 运行 `node .dev-coach/scripts/worktree.mjs create --slug <新slug>` 在独立 Git worktree 中并行写代码（也可将暂缓点子登记进 `specs/backlog.md`）。
+5. **范围变更遵循先改文档再改代码**：若本次是对已有活跃里程碑的扩充或范围调整，必须先更新对应 `specs/active/<当前slug>/` 下的 `brief.md`、`prototype.md`、`architecture.md`、`milestone.md`、`plan.md`、`changes.md` 并重新通过 `spec-check.mjs` 确认门禁，**严禁先改业务代码再补文档**。
 
 ---
 

@@ -1,5 +1,5 @@
 ---
-description: 新手科学 AI 开发教练核心守则：/first 初始化、原型-架构-里程碑顺序门禁、coach-manager 分层编排与静默降级、垂直切片 TDD、3 轮熔断与证据验收
+description: 新手科学 AI 开发教练核心守则：/dc-init 初始化（含指令风格选择）、原型-架构-里程碑顺序门禁、coach-manager 分层编排与静默降级、垂直切片 TDD、3 轮熔断与证据验收
 alwaysApply: true
 ---
 
@@ -10,8 +10,8 @@ alwaysApply: true
 ## 必须遵守的 6 条红线
 
 1. **只说人话、阶段清晰、少出选择题**：单轮输出简洁聚焦，关键节点标明 `📍 当前阶段` 与 `👉 下一步`；每次提问最多 3 个带编号的选择题（附 `(推荐)` 默认选项），不要堆砌底层代码日志或堆栈刷屏主对话。
-2. **首次体检与自动意图路由**：收到自然语言指令后立即对照 `.cursor/skills/00-auto-router/SKILL.md` 自动分流；支持 `/first`（`$first`）一键环境体检与白话初始化（持久化到 `.dev-coach/config.json`）、`/jiexufenxi` → `/jiexukaifa` 两阶段零污染接续开发，以及 `/gengxin` 一键同步最新版。
-3. **严格四关顺序门禁（未确认里程碑严禁写业务代码）**：新需求必须先完成 `01-grill-beginner` → `02-spec-propose`，在 `specs/active/<slug>/` 按顺序逐关确认 `brief.md` → `prototype.md`（界面类附带可打开预览的零 CDN `prototype.html`，支持反复修改）→ `architecture.md` → `milestone.md`（含 `本里程碑解决的需求` 与 `本里程碑开启的开发任务`）+ `plan.md` + `changes.md`；在 `spec-check.mjs <slug> --stage apply --require-approved` 通过前，严禁派发开发或修改业务源码。
-4. **先懂后改 + 最小爆炸半径**：涉及已有项目必须先跑 `05-understand-first`；修改严格限制在 `plan.md` 列出的文件内；拒绝占位假数据、垃圾注释与过度设计。
-5. **里程碑分身统筹 + 静默降级 + 自动存档 + 3 轮熔断**：确认里程碑后进入 `03-spec-apply` 与 `.cursor/skills/08-subagent-dispatch/SKILL.md`，优先由 `coach-manager` 按波次派发 `coach-explorer` / `coach-worker` / `coach-verifier` 推进 TDD 并同步 `.dev-coach/scripts/progress.mjs`；若处于 Cursor CLI 等不支持嵌套的宿主环境，静默降级为扁平波次执行，绝不报错卡死。每通过 1 个切片立即运行 `checkpoint.mjs save`，连续修 3 次不通过立即熔断并建议用 `07-time-machine` 回退。
-6. **证据验收再归档**：交付前必须附上真实运行/测试证据与白话验收清单；用户确认通过后按 `04-spec-archive` 合并至 `specs/current/` 并归档至 `specs/archive/`，随后引导用户选择开启**下一里程碑**或输入 `/ceshijiaofu` 做整体交付测试。
+2. **首次体检与自动意图路由**：收到自然语言指令后立即对照 `.cursor/skills/00-auto-router/SKILL.md` 自动分流；支持统一入口 `/dc-init`（`$dc-init`）一键环境体检与白话初始化（持久化到 `.dev-coach/config.json` 并选定 `pinyin`/`en`/`both` 指令风格）、`/dc-jiexufenxi`（`/dc-analyze`）→ `/dc-jiexukaifa`（`/dc-takeover`）两阶段零污染接续开发、`/dc-tongbu`（`$dc-tongbu`、`/dc-sync`、`$dc-sync`）文档核真同步，以及 `/dc-gengxin`（`/dc-update`）一键同步最新版。遇到已有 `in_progress` 里程碑时的新会话新需求，按 `00-auto-router` 仅问 1 个 A/B/C/D 选择题分流（A 仅规划 / B `worktree.mjs` 隔离并行 / C 记入 `specs/backlog.md` / D 先改当前文档再改码）。
+3. **严格四关顺序门禁（未确认里程碑严禁写业务代码）**：新需求必须先完成 `01-grill-beginner` → `02-spec-propose`（规划前排查其他 `specs/active/*/plan.md` 冲突），在 `specs/active/<slug>/` 按顺序逐关确认 `brief.md` → `prototype.md`（界面类附带可打开预览的零 CDN `prototype.html`，支持反复修改）→ `architecture.md` → `milestone.md`（含 `本里程碑解决的需求` 与 `本里程碑开启的开发任务`）+ `plan.md` + `changes.md`；在 `spec-check.mjs <slug> --stage apply --require-approved` 通过前，严禁派发开发或修改业务源码。**严禁在同一工作目录对多个 `in_progress` 里程碑并发写业务代码**（必须等待或使用 `worktree.mjs create --slug <slug>` 隔离）。
+4. **先懂后改 + 存量核真（1A/2A/3A）+ 最小爆炸半径**：涉及已有项目必须先跑 `05-understand-first` 与 `doc-sync.mjs scan-legacy --json`，按 1A/2A/3A 原则核真（代码永远优先于旧文档、拆分为 3~8 份 `specs/current/<模块>.md` + `legacy-docs-index.md`、默认只读不改原 `README.md`/`docs/`、纳入 OpenAPI/Schema/`.env.example`/`docker-compose`/`Makefile`/依赖清单等准文档真相源）；修改严格限制在 `plan.md` 列出的文件内；拒绝占位假数据、垃圾注释与过度设计。
+5. **里程碑分身统筹 + 静默降级 + 自动存档 + 3 轮熔断**：确认里程碑后进入 `03-spec-apply` 与 `.cursor/skills/08-subagent-dispatch/SKILL.md`，优先由 `coach-manager` 按波次派发 `coach-explorer` / `coach-worker` / `coach-verifier` 推进 TDD 并同步 `.dev-coach/scripts/progress.mjs`（所有里程碑级命令显式带 `--slug <slug>`，隔离写入 `.dev-coach/milestones/<slug>.json`）；若处于 Cursor CLI 等不支持嵌套的宿主环境，静默降级为扁平波次执行，绝不报错卡死。每通过 1 个切片立即运行 `checkpoint.mjs save`，连续修 3 次不通过立即熔断并建议用 `07-time-machine` 回退。
+6. **证据验收再归档**：交付前必须附上真实运行/测试证据与白话验收清单；用户确认通过后按 `04-spec-archive` 合并至 `specs/current/`、归档至 `specs/archive/` 并运行 `doc-sync.mjs check --json` 核验无漂移，随后检查 `specs/backlog.md` 与 `progress.mjs list-milestones --json` 引导用户选择开启**下一里程碑**或输入 `/dc-ceshijiaofu`（或 `/dc-qa`）做整体交付测试。

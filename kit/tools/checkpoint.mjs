@@ -11,6 +11,7 @@ const RUNTIME_EXCLUDE_FILES = [
   '.dev-coach/checkpoints.json',
   '.dev-coach/config.json',
   '.dev-coach/milestone-progress.json',
+  '.dev-coach/milestones/',
   '.dev-coach/.state.lock',
 ];
 
@@ -94,7 +95,7 @@ function ensureStoreExcluded() {
   for (const rel of RUNTIME_EXCLUDE_FILES) {
     const tracked = tryGit(['ls-files', '--error-unmatch', '--', rel]);
     if (tracked.ok) {
-      tryGit(['rm', '--cached', '--quiet', '--', rel]);
+      tryGit(['rm', '-r', '--cached', '--quiet', '--ignore-unmatch', '--', rel]);
     }
   }
 }
@@ -179,9 +180,10 @@ function cmdSave(labelRaw, options = {}) {
   const now = new Date().toISOString();
   const idArgs = getCommitIdentityArgs();
 
-  const unignoredExcludes = RUNTIME_EXCLUDE_FILES.filter(
-    (rel) => fs.existsSync(path.join(PROJECT_ROOT, rel)) && !tryGit(['check-ignore', '-q', '--', rel]).ok
-  );
+  const unignoredExcludes = RUNTIME_EXCLUDE_FILES.filter((rel) => {
+    const cleanRel = rel.replace(/\/+$/, '');
+    return fs.existsSync(path.join(PROJECT_ROOT, cleanRel)) && !tryGit(['check-ignore', '-q', '--', rel]).ok;
+  });
   if (unignoredExcludes.length > 0) {
     runGit([
       'add',
@@ -195,7 +197,7 @@ function cmdSave(labelRaw, options = {}) {
   }
   for (const rel of RUNTIME_EXCLUDE_FILES) {
     if (tryGit(['ls-files', '--error-unmatch', '--', rel]).ok) {
-      tryGit(['rm', '--cached', '--quiet', '--ignore-unmatch', '--', rel]);
+      tryGit(['rm', '-r', '--cached', '--quiet', '--ignore-unmatch', '--', rel]);
     }
   }
   const status = runGit(['status', '--porcelain']);

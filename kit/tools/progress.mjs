@@ -1,16 +1,31 @@
 #!/usr/bin/env node
 import fs from 'node:fs';
 import path from 'node:path';
+import {
+  VALID_COMMAND_STYLES,
+  DEFAULT_COMMAND_STYLE,
+  getActiveCommandNames,
+  resolveProjectCommandStyle,
+  syncProjectCommandStyle,
+} from './command-style.mjs';
 
 const PROJECT_ROOT = process.cwd();
 const DEV_COACH_DIR = path.join(PROJECT_ROOT, '.dev-coach');
 const CONFIG_PATH = path.join(DEV_COACH_DIR, 'config.json');
 const MILESTONE_PATH = path.join(DEV_COACH_DIR, 'milestone-progress.json');
+const MILESTONES_DIR = path.join(DEV_COACH_DIR, 'milestones');
 const STATE_PATH = path.join(DEV_COACH_DIR, 'state.json');
 const STATE_LOCK_PATH = path.join(DEV_COACH_DIR, '.state.lock');
 const CODEX_CONFIG_PATH = path.join(PROJECT_ROOT, '.codex', 'config.toml');
 const SLEEP_VIEW = new Int32Array(new SharedArrayBuffer(4));
 const TRANSIENT_FS_ERRORS = new Set(['EPERM', 'EBUSY', 'EACCES']);
+const SLUG_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/;
+
+function isValidSlug(slug) {
+  if (typeof slug !== 'string' || !slug) return false;
+  if (slug === '.' || slug === '..' || slug.includes('..') || slug.endsWith('.')) return false;
+  return SLUG_RE.test(slug);
+}
 
 const VALID_MODES = new Set(['managed', 'stealth']);
 const VALID_CATEGORIES = new Set(['ui', 'non-ui']);
@@ -41,19 +56,21 @@ function printHelp() {
   console.log('管理 .dev-coach/config.json 初始配置与 .dev-coach/milestone-progress.json 里程碑实时进度。');
   console.log('');
   console.log('子命令:');
-  console.log('  init-config      [--mode managed|stealth] [--category ui|non-ui] [--manager true|false]');
-  console.log('                   [--sync wave|manual|off] [--project-name "..."] [--project-type new|existing]');
-  console.log('                   [--poll-ms <N>] [--json]');
+  console.log('  init-config      [--mode managed|stealth] [--category ui|non-ui] [--command-style pinyin|en|both]');
+  console.log('                   [--manager true|false] [--sync wave|manual|off] [--project-name "..."]');
+  console.log('                   [--project-type new|existing] [--poll-ms <N>] [--json]');
   console.log('  get-config       [--json]');
   console.log('  init-milestone   --slug <slug> --id <M1> --title "<标题>" [--mode manager-nested|flat-fallback]');
   console.log('                   [--fallback-reason "<原因>"] [--waves <N>] [--tasks-json <JSON>] [--json]');
-  console.log('  update-task      --id <T1> --status <pending|in_progress|done|blocked> [--owner <agent>]');
-  console.log('                   [--notes "<说明>"] [--wave <N>] [--json]');
+  console.log('  update-task      --id <T1> --status <pending|in_progress|done|blocked> [--slug <slug>]');
+  console.log('                   [--owner <agent>] [--notes "<说明>"] [--wave <N>] [--json]');
   console.log('  subagent         --id <agentId> --role <coach-manager|coach-explorer|coach-worker|coach-verifier>');
-  console.log('                   --status <running|completed|failed|idle> [--task-id <T1>] [--json]');
-  console.log('  checkpoint       --label "<说明>" [--task-id <T1>] [--json]');
-  console.log('  alert            --level <info|warn|breaker> --message "<说明>" [--json]');
-  console.log('  status           [--json]');
+  console.log('                   --status <running|completed|failed|idle> [--slug <slug>] [--task-id <T1>] [--json]');
+  console.log('  checkpoint       --label "<说明>" [--slug <slug>] [--task-id <T1>] [--json]');
+  console.log('  alert            --level <info|warn|breaker> --message "<说明>" [--slug <slug>] [--json]');
+  console.log('  list-milestones  [--json]');
+  console.log('  switch-milestone --slug <slug> [--json]  (别名: resume-milestone)');
+  console.log('  status           [--slug <slug>] [--json]');
 }
 
 function expandEqualsArgs(argv) {
@@ -169,15 +186,23 @@ function withStateLock(lockPath, fn) {
       }
       acquired = true;
     } catch (err) {
-      if (err && err.code === 'EEXIST') {
+      if (err && (err.code === 'EEXIST' || err.code === 'EISDIR')) {
+        let handledEisdirSymlink = false;
         try {
-          const stat = fs.statSync(lockPath);
-          if (Date.now() - stat.mtimeMs > staleMs) {
-            fs.rmSync(lockPath, { force: true });
-            continue;
+          const stat = fs.lstatSync(lockPath);
+          if (stat.isSymbolicLink() || (err.code === 'EEXIST' && Date.now() - stat.mtimeMs > staleMs)) {
+            handledEisdirSymlink = true;
+            try {
+              fs.unlinkSync(lockPath);
+            } catch {
+              fs.rmSync(lockPath, { recursive: true, force: true });
+            }
           }
         } catch {
-          continue;
+          // Lock vanished or could not be lstat'd; always check deadline and sleep below
+        }
+        if (err.code === 'EISDIR' && !handledEisdirSymlink) {
+          throw err;
         }
       } else if (!err || !TRANSIENT_FS_ERRORS.has(err.code)) {
         throw err;
@@ -632,6 +657,10 @@ function buildDefaultConfig() {
       ? state.hostingMode
       : 'managed';
   const stateType = VALID_PROJECT_TYPES.has(state.projectType) ? state.projectType : 'new';
+  const stateCommandStyle =
+    typeof state.commandStyle === 'string' && VALID_COMMAND_STYLES.has(state.commandStyle.trim().toLowerCase())
+      ? state.commandStyle.trim().toLowerCase()
+      : DEFAULT_COMMAND_STYLE;
   return {
     version: 1,
     initialized: false,
@@ -641,6 +670,7 @@ function buildDefaultConfig() {
       : path.basename(PROJECT_ROOT),
     projectType: stateType,
     projectCategory: 'non-ui',
+    commandStyle: stateCommandStyle,
     managerEnabled: true,
     progressSync: 'wave',
     boardAutoPollMs: 2000,
@@ -651,6 +681,7 @@ function buildDefaultConfig() {
 
 function sanitizeConfig(raw, defaults = buildDefaultConfig()) {
   const src = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+  const rawStyle = typeof src.commandStyle === 'string' ? src.commandStyle.trim().toLowerCase() : '';
   return {
     version: 1,
     initialized: typeof src.initialized === 'boolean' ? src.initialized : defaults.initialized,
@@ -661,6 +692,7 @@ function sanitizeConfig(raw, defaults = buildDefaultConfig()) {
         : defaults.projectName,
     projectType: VALID_PROJECT_TYPES.has(src.projectType) ? src.projectType : defaults.projectType,
     projectCategory: VALID_CATEGORIES.has(src.projectCategory) ? src.projectCategory : defaults.projectCategory,
+    commandStyle: VALID_COMMAND_STYLES.has(rawStyle) ? rawStyle : defaults.commandStyle,
     managerEnabled:
       typeof src.managerEnabled === 'boolean' ? src.managerEnabled : defaults.managerEnabled,
     progressSync: VALID_SYNC_MODES.has(src.progressSync) ? src.progressSync : defaults.progressSync,
@@ -689,14 +721,8 @@ function computeMilestoneStatus(tasks) {
   return 'planned';
 }
 
-function readMilestoneOrFail() {
-  if (!fs.existsSync(MILESTONE_PATH)) {
-    throw new Error('尚未初始化里程碑进度（.dev-coach/milestone-progress.json 不存在），请先运行 init-milestone');
-  }
-  const parsed = readJsonSafe(MILESTONE_PATH);
-  if (!parsed || Array.isArray(parsed)) {
-    throw new Error('.dev-coach/milestone-progress.json 格式无效，请重新运行 init-milestone');
-  }
+function sanitizeMilestoneDoc(parsed) {
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
   if (!Array.isArray(parsed.tasks)) parsed.tasks = [];
   if (!Array.isArray(parsed.subagents)) parsed.subagents = [];
   if (!Array.isArray(parsed.checkpoints)) parsed.checkpoints = [];
@@ -704,10 +730,103 @@ function readMilestoneOrFail() {
   return parsed;
 }
 
+function milestonePathForSlug(slug) {
+  return path.join(MILESTONES_DIR, `${slug}.json`);
+}
+
+function readMilestoneOrFail() {
+  if (!fs.existsSync(MILESTONE_PATH)) {
+    throw new Error('尚未初始化里程碑进度（.dev-coach/milestone-progress.json 不存在），请先运行 init-milestone');
+  }
+  const parsed = sanitizeMilestoneDoc(readJsonSafe(MILESTONE_PATH));
+  if (!parsed) {
+    throw new Error('.dev-coach/milestone-progress.json 格式无效，请重新运行 init-milestone');
+  }
+  return parsed;
+}
+
+function readMilestoneForSlug(explicitSlug) {
+  if (explicitSlug !== undefined && explicitSlug !== null) {
+    const slug = String(explicitSlug).trim();
+    if (!isValidSlug(slug)) {
+      throw new Error('--slug 不能为空，且必须以字母或数字开头，只能包含字母、数字、点、下划线或连字符（不能包含 ".." 或以 "." 结尾）');
+    }
+    const bySlugPath = milestonePathForSlug(slug);
+    if (fs.existsSync(bySlugPath)) {
+      const parsed = sanitizeMilestoneDoc(readJsonSafe(bySlugPath));
+      if (!parsed) {
+        throw new Error(`.dev-coach/milestones/${slug}.json 格式无效，请重新运行 init-milestone`);
+      }
+      return parsed;
+    }
+    if (fs.existsSync(MILESTONE_PATH)) {
+      const primary = sanitizeMilestoneDoc(readJsonSafe(MILESTONE_PATH));
+      if (primary && primary.slug === slug) {
+        return primary;
+      }
+    }
+    throw new Error(`找不到里程碑 ${slug} 的进度文件（.dev-coach/milestones/${slug}.json 不存在）`);
+  }
+  return readMilestoneOrFail();
+}
+
+function writeMilestoneState(progressData, options = {}) {
+  const { syncPrimaryIfMatches = false, forceSetPrimary = false } = options;
+  if (progressData && typeof progressData.slug === 'string' && progressData.slug.trim()) {
+    writeJsonAtomic(milestonePathForSlug(progressData.slug.trim()), progressData);
+  }
+  if (forceSetPrimary) {
+    writeJsonAtomic(MILESTONE_PATH, progressData);
+    return;
+  }
+  if (syncPrimaryIfMatches) {
+    const currentPrimary = readJsonSafe(MILESTONE_PATH);
+    if (!currentPrimary || currentPrimary.slug === progressData.slug) {
+      writeJsonAtomic(MILESTONE_PATH, progressData);
+    }
+  }
+}
+
+function listStoredMilestones() {
+  const map = new Map();
+  const primary = sanitizeMilestoneDoc(readJsonSafe(MILESTONE_PATH));
+  const primarySlug = primary && typeof primary.slug === 'string' ? primary.slug : '';
+
+  if (fs.existsSync(MILESTONES_DIR)) {
+    for (const entry of fs.readdirSync(MILESTONES_DIR, { withFileTypes: true })) {
+      if (!entry.isFile() || !entry.name.endsWith('.json')) continue;
+      const parsed = sanitizeMilestoneDoc(readJsonSafe(path.join(MILESTONES_DIR, entry.name)));
+      if (parsed && parsed.slug) {
+        map.set(parsed.slug, parsed);
+      }
+    }
+  }
+  if (primary && primarySlug && !map.has(primarySlug)) {
+    map.set(primarySlug, primary);
+  }
+
+  return [...map.values()]
+    .sort((a, b) => String(a.slug).localeCompare(String(b.slug)))
+    .map((m) => ({
+      slug: m.slug,
+      milestoneId: m.milestoneId || '',
+      milestoneTitle: m.milestoneTitle || '',
+      status: m.status || 'planned',
+      completionPercent: Number.isFinite(m.completionPercent)
+        ? m.completionPercent
+        : computeCompletionPercent(m.tasks || []),
+      currentWave: Number.isInteger(m.currentWave) ? m.currentWave : 1,
+      totalWaves: Number.isInteger(m.totalWaves) ? m.totalWaves : 1,
+      isCurrent: Boolean(primarySlug && m.slug === primarySlug),
+      updatedAt: m.updatedAt || null,
+    }));
+}
+
 function handleInitConfig(args) {
   const allowed = new Set([
     '--mode',
     '--category',
+    '--command-style',
     '--manager',
     '--sync',
     '--project-name',
@@ -728,6 +847,14 @@ function handleInitConfig(args) {
   }
   if (opts['--category'] !== undefined && !VALID_CATEGORIES.has(opts['--category'])) {
     throw new Error('--category 必须为 ui 或 non-ui');
+  }
+  let parsedCommandStyle;
+  if (opts['--command-style'] !== undefined) {
+    const normStyle = opts['--command-style'].trim().toLowerCase();
+    if (!VALID_COMMAND_STYLES.has(normStyle)) {
+      throw new Error('--command-style 必须为 pinyin、en 或 both');
+    }
+    parsedCommandStyle = normStyle;
   }
   const parsedManager =
     opts['--manager'] !== undefined ? parseBoolFlag(opts['--manager'], '--manager') : undefined;
@@ -751,6 +878,7 @@ function handleInitConfig(args) {
 
     if (opts['--mode'] !== undefined) base.mode = opts['--mode'];
     if (opts['--category'] !== undefined) base.projectCategory = opts['--category'];
+    if (parsedCommandStyle !== undefined) base.commandStyle = parsedCommandStyle;
     if (parsedManager !== undefined) base.managerEnabled = parsedManager;
     if (opts['--sync'] !== undefined) base.progressSync = opts['--sync'];
     if (parsedProjectName !== undefined) base.projectName = parsedProjectName;
@@ -764,6 +892,7 @@ function handleInitConfig(args) {
       projectName: base.projectName,
       projectType: base.projectType,
       projectCategory: base.projectCategory,
+      commandStyle: base.commandStyle,
       managerEnabled: Boolean(base.managerEnabled),
       progressSync: base.progressSync,
       boardAutoPollMs:
@@ -776,12 +905,28 @@ function handleInitConfig(args) {
     return nextConfig;
   });
 
+  const commandStyleSync = syncProjectCommandStyle(PROJECT_ROOT, config.commandStyle);
+  const activeCommands = commandStyleSync.activeCommands || getActiveCommandNames(config.commandStyle);
+
   if (asJson) {
-    console.log(JSON.stringify({ ok: true, configPath: '.dev-coach/config.json', ...config }, null, 2));
+    console.log(
+      JSON.stringify(
+        {
+          ok: true,
+          configPath: '.dev-coach/config.json',
+          ...config,
+          activeCommands,
+          commandStyleSync,
+        },
+        null,
+        2
+      )
+    );
   } else {
     console.log(`✅ 已保存 Dev Coach 配置 (.dev-coach/config.json)`);
     console.log(`- 项目: ${config.projectName} (${config.projectType}, ${config.projectCategory})`);
-    console.log(`- 模式: ${config.mode} | 里程碑管理分身: ${config.managerEnabled ? '开启' : '关闭'} | 同步: ${config.progressSync}`);
+    console.log(`- 模式: ${config.mode} | 指令风格: ${config.commandStyle} | 里程碑管理分身: ${config.managerEnabled ? '开启' : '关闭'} | 同步: ${config.progressSync}`);
+    console.log(`- 当前生效指令: ${activeCommands.all.map((c) => `/${c}`).join('  ')}`);
   }
 }
 
@@ -802,9 +947,9 @@ function handleGetConfig(args) {
   if (asJson) {
     console.log(JSON.stringify({ ok: true, exists, ...config }, null, 2));
   } else if (!exists) {
-    console.log('ℹ️ 尚未创建 .dev-coach/config.json（将显示默认配置；可运行 /first 或 init-config 初始化）。');
+    console.log('ℹ️ 尚未创建 .dev-coach/config.json（将显示默认配置；可运行 /dc-init 或 init-config 初始化）。');
   } else {
-    console.log(`✅ 当前配置 (${config.projectName})：mode=${config.mode}, category=${config.projectCategory}, manager=${config.managerEnabled}, sync=${config.progressSync}`);
+    console.log(`✅ 当前配置 (${config.projectName})：mode=${config.mode}, category=${config.projectCategory}, style=${config.commandStyle}, manager=${config.managerEnabled}, sync=${config.progressSync}`);
   }
 }
 
@@ -828,8 +973,8 @@ function handleInitMilestone(args) {
   }
 
   const slug = (opts['--slug'] || '').trim();
-  if (!slug || !/^[a-zA-Z0-9._-]+$/.test(slug)) {
-    throw new Error('--slug 必填且只能包含字母、数字、点、下划线或连字符');
+  if (!isValidSlug(slug)) {
+    throw new Error('--slug 必填，且必须以字母或数字开头，只能包含字母、数字、点、下划线或连字符（不能包含 ".." 或以 "." 结尾）');
   }
   const milestoneId = (opts['--id'] || '').trim();
   if (!milestoneId) {
@@ -903,6 +1048,11 @@ function handleInitMilestone(args) {
   }
 
   const progress = withStateLock(STATE_LOCK_PATH, () => {
+    const existingPrimary = sanitizeMilestoneDoc(readJsonSafe(MILESTONE_PATH));
+    if (existingPrimary && existingPrimary.slug && existingPrimary.slug !== slug) {
+      writeJsonAtomic(milestonePathForSlug(existingPrimary.slug), existingPrimary);
+    }
+
     const nextProgress = {
       version: 1,
       slug,
@@ -920,7 +1070,7 @@ function handleInitMilestone(args) {
       alerts: [],
       updatedAt: new Date().toISOString(),
     };
-    writeJsonAtomic(MILESTONE_PATH, nextProgress);
+    writeMilestoneState(nextProgress, { forceSetPrimary: true });
     return nextProgress;
   });
 
@@ -932,7 +1082,7 @@ function handleInitMilestone(args) {
 }
 
 function handleUpdateTask(args) {
-  const allowed = new Set(['--id', '--status', '--owner', '--notes', '--wave']);
+  const allowed = new Set(['--id', '--status', '--owner', '--notes', '--wave', '--slug']);
   const { opts, asJson, help, positional } = parseFlags(args, allowed);
   if (help) {
     printHelp();
@@ -950,9 +1100,10 @@ function handleUpdateTask(args) {
   }
   const explicitWave =
     opts['--wave'] !== undefined ? parsePositiveInt(opts['--wave'], '--wave') : undefined;
+  const targetSlug = opts['--slug'];
 
   const { progress, task } = withStateLock(STATE_LOCK_PATH, () => {
-    const currentProgress = readMilestoneOrFail();
+    const currentProgress = readMilestoneForSlug(targetSlug);
     const targetTask = currentProgress.tasks.find((t) => t && t.id === id);
     if (!targetTask) {
       throw new Error(`找不到任务 ${id}`);
@@ -993,19 +1144,22 @@ function handleUpdateTask(args) {
     currentProgress.status = computeMilestoneStatus(currentProgress.tasks);
     currentProgress.updatedAt = new Date().toISOString();
 
-    writeJsonAtomic(MILESTONE_PATH, currentProgress);
+    writeMilestoneState(currentProgress, {
+      syncPrimaryIfMatches: true,
+      forceSetPrimary: !targetSlug,
+    });
     return { progress: currentProgress, task: targetTask };
   });
 
   if (asJson) {
     console.log(JSON.stringify({ ok: true, task, ...progress }, null, 2));
   } else {
-    console.log(`✅ 已更新任务 ${id} -> ${status}（里程碑完成度 ${progress.completionPercent}%）`);
+    console.log(`✅ 已更新任务 ${id} -> ${status}（里程碑 ${progress.slug} 完成度 ${progress.completionPercent}%）`);
   }
 }
 
 function handleSubagent(args) {
-  const allowed = new Set(['--id', '--role', '--status', '--task-id']);
+  const allowed = new Set(['--id', '--role', '--status', '--task-id', '--slug']);
   const { opts, asJson, help, positional } = parseFlags(args, allowed);
   if (help) {
     printHelp();
@@ -1026,9 +1180,10 @@ function handleSubagent(args) {
     throw new Error('--status 必须为 running、completed、failed 或 idle');
   }
   const taskId = opts['--task-id'] !== undefined ? opts['--task-id'].trim() : '';
+  const targetSlug = opts['--slug'];
 
   const progress = withStateLock(STATE_LOCK_PATH, () => {
-    const currentProgress = readMilestoneOrFail();
+    const currentProgress = readMilestoneForSlug(targetSlug);
     const now = new Date().toISOString();
 
     const existing = currentProgress.subagents.find((a) => a && a.id === id);
@@ -1048,7 +1203,10 @@ function handleSubagent(args) {
     }
     currentProgress.updatedAt = now;
 
-    writeJsonAtomic(MILESTONE_PATH, currentProgress);
+    writeMilestoneState(currentProgress, {
+      syncPrimaryIfMatches: true,
+      forceSetPrimary: !targetSlug,
+    });
     return currentProgress;
   });
 
@@ -1060,7 +1218,7 @@ function handleSubagent(args) {
 }
 
 function handleCheckpoint(args) {
-  const allowed = new Set(['--label', '--task-id']);
+  const allowed = new Set(['--label', '--task-id', '--slug']);
   const { opts, asJson, help, positional } = parseFlags(args, allowed);
   if (help) {
     printHelp();
@@ -1073,9 +1231,10 @@ function handleCheckpoint(args) {
   const label = (opts['--label'] || '').trim();
   if (!label) throw new Error('--label 必填');
   const taskId = opts['--task-id'] !== undefined ? opts['--task-id'].trim() : '';
+  const targetSlug = opts['--slug'];
 
   const { progress, entry } = withStateLock(STATE_LOCK_PATH, () => {
-    const currentProgress = readMilestoneOrFail();
+    const currentProgress = readMilestoneForSlug(targetSlug);
     const now = new Date().toISOString();
     const cpEntry = {
       label,
@@ -1085,7 +1244,10 @@ function handleCheckpoint(args) {
     currentProgress.checkpoints.push(cpEntry);
     currentProgress.updatedAt = now;
 
-    writeJsonAtomic(MILESTONE_PATH, currentProgress);
+    writeMilestoneState(currentProgress, {
+      syncPrimaryIfMatches: true,
+      forceSetPrimary: !targetSlug,
+    });
     return { progress: currentProgress, entry: cpEntry };
   });
 
@@ -1097,7 +1259,7 @@ function handleCheckpoint(args) {
 }
 
 function handleAlert(args) {
-  const allowed = new Set(['--level', '--message']);
+  const allowed = new Set(['--level', '--message', '--slug']);
   const { opts, asJson, help, positional } = parseFlags(args, allowed);
   if (help) {
     printHelp();
@@ -1113,9 +1275,10 @@ function handleAlert(args) {
   }
   const message = (opts['--message'] || '').trim();
   if (!message) throw new Error('--message 必填');
+  const targetSlug = opts['--slug'];
 
   const { progress, entry } = withStateLock(STATE_LOCK_PATH, () => {
-    const currentProgress = readMilestoneOrFail();
+    const currentProgress = readMilestoneForSlug(targetSlug);
     const now = new Date().toISOString();
     const alertEntry = {
       level,
@@ -1125,7 +1288,10 @@ function handleAlert(args) {
     currentProgress.alerts.push(alertEntry);
     currentProgress.updatedAt = now;
 
-    writeJsonAtomic(MILESTONE_PATH, currentProgress);
+    writeMilestoneState(currentProgress, {
+      syncPrimaryIfMatches: true,
+      forceSetPrimary: !targetSlug,
+    });
     return { progress: currentProgress, entry: alertEntry };
   });
 
@@ -1136,8 +1302,73 @@ function handleAlert(args) {
   }
 }
 
-function handleStatus(args) {
+function handleListMilestones(args) {
   const { asJson, help, positional } = parseFlags(args, new Set());
+  if (help) {
+    printHelp();
+    return;
+  }
+  if (positional.length > 0) {
+    throw new Error(`list-milestones 不接受位置参数: ${positional.join(' ')}`);
+  }
+
+  const milestones = listStoredMilestones();
+  const current = milestones.find((m) => m.isCurrent) || null;
+  const payload = {
+    ok: true,
+    currentSlug: current ? current.slug : '',
+    milestones,
+  };
+  if (asJson) {
+    console.log(JSON.stringify(payload, null, 2));
+  } else if (milestones.length === 0) {
+    console.log('ℹ️ 当前尚未初始化任何里程碑。');
+  } else {
+    console.log(`=== 里程碑列表（共 ${milestones.length} 个） ===`);
+    for (const m of milestones) {
+      console.log(
+        `- [${m.milestoneId}] ${m.milestoneTitle} (${m.slug}) | 状态: ${m.status} | 完成度: ${m.completionPercent}%${m.isCurrent ? ' [当前活跃]' : ''}`
+      );
+    }
+  }
+}
+
+function handleSwitchMilestone(args) {
+  const allowed = new Set(['--slug']);
+  const { opts, asJson, help, positional } = parseFlags(args, allowed);
+  if (help) {
+    printHelp();
+    return;
+  }
+  if (positional.length > 0) {
+    throw new Error(`switch-milestone 不接受位置参数: ${positional.join(' ')}`);
+  }
+  const slug = (opts['--slug'] || '').trim();
+  if (!isValidSlug(slug)) {
+    throw new Error('--slug 必填，且必须以字母或数字开头，只能包含字母、数字、点、下划线或连字符（不能包含 ".." 或以 "." 结尾）');
+  }
+
+  const switched = withStateLock(STATE_LOCK_PATH, () => {
+    const existingPrimary = sanitizeMilestoneDoc(readJsonSafe(MILESTONE_PATH));
+    if (existingPrimary && existingPrimary.slug && existingPrimary.slug !== slug) {
+      writeJsonAtomic(milestonePathForSlug(existingPrimary.slug), existingPrimary);
+    }
+    const target = readMilestoneForSlug(slug);
+    target.updatedAt = new Date().toISOString();
+    writeMilestoneState(target, { forceSetPrimary: true });
+    return target;
+  });
+
+  if (asJson) {
+    console.log(JSON.stringify({ ok: true, switchedTo: switched.slug, ...switched }, null, 2));
+  } else {
+    console.log(`✅ 已切换当前活跃里程碑为 [${switched.milestoneId}] ${switched.milestoneTitle} (${switched.slug}) | 完成度: ${switched.completionPercent}%`);
+  }
+}
+
+function handleStatus(args) {
+  const allowed = new Set(['--slug']);
+  const { opts, asJson, help, positional } = parseFlags(args, allowed);
   if (help) {
     printHelp();
     return;
@@ -1148,7 +1379,12 @@ function handleStatus(args) {
 
   const rawConfig = readJsonSafe(CONFIG_PATH);
   const config = rawConfig ? sanitizeConfig(rawConfig) : buildDefaultConfig();
-  const rawMilestone = readJsonSafe(MILESTONE_PATH);
+  let rawMilestone = null;
+  if (opts['--slug'] !== undefined) {
+    rawMilestone = readMilestoneForSlug(opts['--slug']);
+  } else {
+    rawMilestone = readJsonSafe(MILESTONE_PATH);
+  }
   const hasMilestone = Boolean(rawMilestone && !Array.isArray(rawMilestone));
 
   const totalWaves =
@@ -1205,12 +1441,19 @@ function handleStatus(args) {
         updatedAt: null,
       };
 
+  const milestones = listStoredMilestones();
+  const otherInProgressMilestones = milestones.filter(
+    (m) => m.slug !== milestone.slug && (m.status === 'in_progress' || m.status === 'blocked')
+  );
+
   const payload = {
     ok: true,
     hasConfig: Boolean(rawConfig),
     hasMilestone,
     config,
     ...milestone,
+    milestones,
+    otherInProgressMilestones,
   };
 
   if (asJson) {
@@ -1252,6 +1495,10 @@ function main() {
       handleCheckpoint(rest);
     } else if (cmd === 'alert') {
       handleAlert(rest);
+    } else if (cmd === 'list-milestones') {
+      handleListMilestones(rest);
+    } else if (cmd === 'switch-milestone' || cmd === 'resume-milestone') {
+      handleSwitchMilestone(rest);
     } else if (cmd === 'status') {
       handleStatus(rest);
     } else {

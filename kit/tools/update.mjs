@@ -465,12 +465,12 @@ function runDoctorDiagnostics(targetDir, adapters) {
     !doctorJson.codexNesting.nestingReady
   ) {
     notices.push(
-      '检测到现有 .codex/config.toml 尚未配置 2 层分身嵌套（max_depth >= 2、max_concurrent_threads_per_session >= 6 与 [agents.coach-manager]）；已完整保留原文件未改动，可运行 node .dev-coach/scripts/doctor.mjs --fix-codex 或输入 /first（$first）安全无损升级。'
+      '检测到现有 .codex/config.toml 尚未配置 2 层分身嵌套（max_depth >= 2、max_concurrent_threads_per_session >= 6 与 [agents.coach-manager]）；已完整保留原文件未改动，可运行 node .dev-coach/scripts/doctor.mjs --fix-codex 或输入 /dc-init（$dc-init）安全无损升级。'
     );
   }
   if (doctorJson && doctorJson.config && !doctorJson.config.exists) {
     notices.push(
-      '当前项目尚未完成 .dev-coach/config.json 初始配置，建议输入 /first（Codex 可用 $first）完成一键体检与白话设置。'
+      '当前项目尚未完成 .dev-coach/config.json 初始配置，建议输入 /dc-init（Codex 可用 $dc-init）完成一键体检与白话设置。'
     );
   }
 
@@ -517,6 +517,16 @@ async function runUpdate(opts) {
     '';
   const mode = resolveMode(state, continueState);
   const adapters = resolveAdapters(opts.agents, state);
+  const configObj = readJsonSafe(path.join(targetDir, '.dev-coach', 'config.json'));
+  const validCommandStyles = new Set(['pinyin', 'en', 'both']);
+  const normalizeStyle = (val) =>
+    typeof val === 'string' && validCommandStyles.has(val.trim().toLowerCase())
+      ? val.trim().toLowerCase()
+      : '';
+  const commandStyle =
+    normalizeStyle(configObj && configObj.commandStyle) ||
+    normalizeStyle(state && state.commandStyle) ||
+    'both';
   const projectName =
     (state && typeof state.projectName === 'string' && state.projectName.trim()) ||
     path.basename(targetDir) ||
@@ -537,6 +547,7 @@ async function runUpdate(opts) {
       action: 'check',
       targetDir,
       mode,
+      commandStyle,
       adapters,
       sourceRepo,
       sourceBranch: effectiveBranch,
@@ -555,6 +566,7 @@ async function runUpdate(opts) {
       action: 'apply',
       targetDir,
       mode,
+      commandStyle,
       adapters,
       sourceRepo,
       sourceBranch: effectiveBranch,
@@ -621,6 +633,7 @@ async function runUpdate(opts) {
       agents: adapters,
       projectName,
       mode,
+      commandStyle,
       sourceRepo,
       sourceBranch: actualBranch,
       sourceCommit: newCommit,
@@ -719,6 +732,7 @@ async function runUpdate(opts) {
       action: 'apply',
       targetDir,
       mode,
+      commandStyle,
       adapters,
       sourceRepo,
       sourceBranch: actualBranch,
@@ -757,7 +771,7 @@ function formatHumanResult(res) {
     console.log(`- 当前版本：v${res.previousVersion} (${shortCommit(res.previousCommit)})`);
     console.log(`- 远端最新：${shortCommit(res.remoteCommit)}`);
     if (res.hasUpdate) {
-      console.log('🔔 发现可用更新！可运行 node .dev-coach/scripts/update.mjs 或输入 /gengxin 立即更新。');
+      console.log('🔔 发现可用更新！可运行 node .dev-coach/scripts/update.mjs 或输入 /dc-gengxin（或 /dc-update）立即更新。');
     } else {
       console.log('✅ 当前已是最新版本，无需更新。');
     }

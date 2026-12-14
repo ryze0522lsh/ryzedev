@@ -4,12 +4,22 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import {
+  COMMAND_PAIRS,
+  VALID_COMMAND_STYLES,
+  DEFAULT_COMMAND_STYLE,
+  getActiveVariants,
+  renderCommandContent,
+  renderSkillContent,
+  resolveProjectCommandStyle,
+} from '../kit/tools/command-style.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const REPO_ROOT = path.resolve(__dirname, '..');
 const KIT_DIR = path.join(REPO_ROOT, 'kit');
 const QA_KIT_DIR = path.join(REPO_ROOT, 'qa-kit');
+const PAIR_BY_PINYIN = new Map(COMMAND_PAIRS.map((p) => [p.pinyin, p]));
 
 export const DEV_START_MARKER = '<!-- dev-coach:start -->';
 export const DEV_END_MARKER = '<!-- dev-coach:end -->';
@@ -164,6 +174,7 @@ function parseArgs(argv) {
     projectName: '',
     source: '',
     branch: '',
+    commandStyle: '',
   };
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
@@ -199,9 +210,16 @@ function parseArgs(argv) {
       }
       opts.branch = raw;
       i += 1;
+    } else if (arg === '--command-style') {
+      const raw = readFlagValue(argv, i, '--command-style').trim().toLowerCase();
+      if (!VALID_COMMAND_STYLES.has(raw)) {
+        throw new Error(`不支持的 --command-style 类型: ${raw}（当前仅支持 pinyin, en, both）`);
+      }
+      opts.commandStyle = raw;
+      i += 1;
     } else if (arg === '--help' || arg === '-h') {
       console.log(
-        '用法: node scripts/bootstrap.mjs [--target <目录>] [--agents cursor,codex] [--project-name <名称>] [--source <仓库地址>] [--branch <分支名>] [--help]'
+        '用法: node scripts/bootstrap.mjs [--target <目录>] [--agents cursor,codex] [--project-name <名称>] [--source <仓库地址>] [--branch <分支名>] [--command-style pinyin|en|both] [--help]'
       );
       process.exit(0);
     } else {
@@ -369,6 +387,8 @@ export function buildAgentsDevCoachContent(devEntry, qaEntry) {
 
 function deploySkills(skillsSrcDir, targetRoot, destSkillsRelDir, manifest, options) {
   if (!fs.existsSync(skillsSrcDir)) return;
+  const commandStyle = options && options.commandStyle ? options.commandStyle : DEFAULT_COMMAND_STYLE;
+  const variants = getActiveVariants(commandStyle);
   const skillDirs = fs
     .readdirSync(skillsSrcDir, { withFileTypes: true })
     .filter((d) => d.isDirectory())
@@ -376,7 +396,17 @@ function deploySkills(skillsSrcDir, targetRoot, destSkillsRelDir, manifest, opti
 
   for (const dir of skillDirs) {
     const srcSkillFile = path.join(skillsSrcDir, dir.name, 'SKILL.md');
-    if (fs.existsSync(srcSkillFile)) {
+    if (!fs.existsSync(srcSkillFile)) continue;
+    const pair = PAIR_BY_PINYIN.get(dir.name);
+    if (pair) {
+      const raw = fs.readFileSync(srcSkillFile, 'utf8');
+      for (const variant of variants) {
+        const targetName = pair[variant];
+        const rendered = renderSkillContent(raw, pair, variant);
+        const rel = path.join(destSkillsRelDir, targetName, 'SKILL.md');
+        writeManagedFile(targetRoot, rel, rendered, manifest, options);
+      }
+    } else {
       const rel = path.join(destSkillsRelDir, dir.name, 'SKILL.md');
       copyManagedFile(srcSkillFile, targetRoot, rel, manifest, options);
     }
@@ -385,14 +415,29 @@ function deploySkills(skillsSrcDir, targetRoot, destSkillsRelDir, manifest, opti
 
 function deployCommands(commandsSrcDir, targetRoot, destCommandsRelDir, manifest, options) {
   if (!fs.existsSync(commandsSrcDir)) return;
+  const commandStyle = options && options.commandStyle ? options.commandStyle : DEFAULT_COMMAND_STYLE;
+  const variants = getActiveVariants(commandStyle);
   const files = fs
     .readdirSync(commandsSrcDir, { withFileTypes: true })
     .filter((d) => d.isFile() && d.name.toLowerCase().endsWith('.md'))
     .sort((a, b) => a.name.localeCompare(b.name));
 
   for (const file of files) {
-    const rel = path.join(destCommandsRelDir, file.name);
-    copyManagedFile(path.join(commandsSrcDir, file.name), targetRoot, rel, manifest, options);
+    const baseName = file.name.replace(/\.md$/i, '');
+    const pair = PAIR_BY_PINYIN.get(baseName);
+    const srcFile = path.join(commandsSrcDir, file.name);
+    if (pair) {
+      const raw = fs.readFileSync(srcFile, 'utf8');
+      for (const variant of variants) {
+        const targetName = pair[variant];
+        const rendered = renderCommandContent(raw, pair, variant);
+        const rel = path.join(destCommandsRelDir, `${targetName}.md`);
+        writeManagedFile(targetRoot, rel, rendered, manifest, options);
+      }
+    } else {
+      const rel = path.join(destCommandsRelDir, file.name);
+      copyManagedFile(srcFile, targetRoot, rel, manifest, options);
+    }
   }
 }
 
@@ -447,13 +492,28 @@ export function deployKit(rawOptions = {}) {
     throw new Error(`不支持的托管模式: ${mode}（仅支持 managed 或 stealth）`);
   }
 
+  let commandStyle;
+  if (
+    rawOptions.commandStyle !== undefined &&
+    rawOptions.commandStyle !== null &&
+    String(rawOptions.commandStyle).trim() !== ''
+  ) {
+    const normStyle = String(rawOptions.commandStyle).trim().toLowerCase();
+    if (!VALID_COMMAND_STYLES.has(normStyle)) {
+      throw new Error(`不支持的指令风格: ${rawOptions.commandStyle}（仅支持 pinyin、en 或 both）`);
+    }
+    commandStyle = normStyle;
+  } else {
+    commandStyle = resolveProjectCommandStyle(targetRoot);
+  }
+
   const quiet = Boolean(rawOptions.quiet);
   const skipDoctor = Boolean(rawOptions.skipDoctor);
   const protectedPaths = rawOptions.protectedPaths instanceof Set
     ? rawOptions.protectedPaths
     : new Set(Array.isArray(rawOptions.protectedPaths) ? rawOptions.protectedPaths.map(normalizeRel) : []);
   const createdFiles = new Set();
-  const trackOpts = { protectedPaths, createdFiles };
+  const trackOpts = { protectedPaths, createdFiles, commandStyle };
 
   fs.mkdirSync(targetRoot, { recursive: true });
 
@@ -580,6 +640,13 @@ export function deployKit(rawOptions = {}) {
     null,
     trackOpts
   );
+  copyIfMissing(
+    path.join(KIT_DIR, 'specs-init', 'backlog.md'),
+    targetRoot,
+    path.join('specs', 'backlog.md'),
+    null,
+    trackOpts
+  );
 
   deployTools(path.join(KIT_DIR, 'tools'), targetRoot, manifest, trackOpts);
 
@@ -644,6 +711,7 @@ export function deployKit(rawOptions = {}) {
     projectName,
     projectType,
     mode,
+    commandStyle,
     createdAgentsMd,
     adapters: agents,
     modules: [...PAIRED_MODULES],
@@ -691,13 +759,13 @@ export function deployKit(rawOptions = {}) {
 
   if (!quiet) {
     console.log('\n👉 下一步引导建议：');
-    console.log('   1. 建议先输入 /first（Codex 可用 $first）执行一键环境体检并完成白话初始配置（托管模式、项目形态与里程碑分身协作）。');
+    console.log('   1. 建议先输入 /dc-init（Codex 可用 $dc-init）执行一键环境体检并完成白话初始配置（含指令风格选择、托管模式、项目形态与里程碑分身协作）。');
     if (projectType === 'existing') {
       console.log('   2. 这是一个已有代码的项目，初始化后将先按 05-understand-first 只读摸底并更新 specs/project.md，再按“需求 → 原型 → 架构 → 里程碑”顺序推进。');
     } else {
       console.log('   2. 这是一个全新项目，初始化后将按 01-grill-beginner 用最多 3 道带推荐项的白话选择题开始需求澄清，再按“需求 → 原型 → 架构 → 里程碑”顺序推进。');
     }
-    console.log('   3. 后续开发完成准备交付时，可直接输入 /ceshijiaofu（Codex 也可用 $ceshijiaofu）开启交付整体测试。');
+    console.log('   3. 后续开发完成准备交付时，可直接输入 /dc-ceshijiaofu 或 /dc-qa（Codex 也可用 $dc-ceshijiaofu / $dc-qa）开启交付整体测试。');
   }
 
   return {
@@ -705,6 +773,7 @@ export function deployKit(rawOptions = {}) {
     projectName,
     projectType,
     mode,
+    commandStyle,
     createdAgentsMd,
     adapters: agents,
     modules: [...PAIRED_MODULES],
@@ -722,6 +791,7 @@ function main() {
     projectName: opts.projectName,
     sourceRepo: opts.source,
     sourceBranch: opts.branch,
+    commandStyle: opts.commandStyle || undefined,
     mode: 'managed',
   });
 }

@@ -4,13 +4,32 @@ import path from 'node:path';
 import vm from 'node:vm';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import {
+  UNIFIED_INIT_COMMAND,
+  LEGACY_INIT_COMMAND,
+  COMMAND_PAIRS,
+} from '../kit/tools/command-style.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const REPO_ROOT = path.resolve(__dirname, '..');
 
+function escapeRegExp(str) {
+  return String(str).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+const ALL_DC_COMMANDS = [
+  UNIFIED_INIT_COMMAND,
+  ...COMMAND_PAIRS.flatMap((pair) => [pair.pinyin, pair.en]).filter(Boolean),
+];
+
+const LEGACY_COMMAND_NAMES = [
+  LEGACY_INIT_COMMAND,
+  ...COMMAND_PAIRS.map((pair) => pair.legacy).filter(Boolean),
+];
+
 const REQUIRED_SKILLS = [
-  'first',
+  'dc-init',
   '00-auto-router',
   '01-grill-beginner',
   '02-spec-propose',
@@ -20,9 +39,10 @@ const REQUIRED_SKILLS = [
   '06-bug-fix',
   '07-time-machine',
   '08-subagent-dispatch',
-  'jiexufenxi',
-  'jiexukaifa',
-  'gengxin',
+  'dc-jiexufenxi',
+  'dc-jiexukaifa',
+  'dc-tongbu',
+  'dc-gengxin',
 ];
 
 const SUBAGENT_ROLES = [
@@ -32,7 +52,7 @@ const SUBAGENT_ROLES = [
   { name: 'coach-verifier', readonly: true },
 ];
 
-const QA_REQUIRED_SKILLS = ['ceshijiaofu'];
+const QA_REQUIRED_SKILLS = ['dc-ceshijiaofu'];
 
 const REQUIRED_FILES = [
   'README.md',
@@ -49,16 +69,18 @@ const REQUIRED_FILES = [
   'kit/adapters/codex-config.toml',
   ...SUBAGENT_ROLES.map((r) => `kit/agents/cursor/${r.name}.md`),
   ...SUBAGENT_ROLES.map((r) => `kit/agents/codex/${r.name}.toml`),
-  'kit/commands/first.md',
-  'kit/commands/gengxin.md',
-  'kit/commands/jiexufenxi.md',
-  'kit/commands/jiexukaifa.md',
+  'kit/commands/dc-init.md',
+  'kit/commands/dc-gengxin.md',
+  'kit/commands/dc-jiexufenxi.md',
+  'kit/commands/dc-jiexukaifa.md',
+  'kit/commands/dc-tongbu.md',
   'kit/rules/agents-entry.md',
   'kit/rules/cursor-rule.mdc',
   'kit/specs-init/project.md',
   'kit/specs-init/current-readme.md',
   'kit/specs-init/active-readme.md',
   'kit/specs-init/archive-readme.md',
+  'kit/specs-init/backlog.md',
   'kit/tools/doctor.mjs',
   'kit/tools/spec-check.mjs',
   'kit/tools/checkpoint.mjs',
@@ -66,10 +88,13 @@ const REQUIRED_FILES = [
   'kit/tools/progress.mjs',
   'kit/tools/continue.mjs',
   'kit/tools/update.mjs',
+  'kit/tools/command-style.mjs',
+  'kit/tools/doc-sync.mjs',
+  'kit/tools/worktree.mjs',
   ...REQUIRED_SKILLS.map((s) => `kit/skills/${s}/SKILL.md`),
   'qa-kit/rules/qa-agents-entry.md',
   'qa-kit/rules/qa-cursor-rule.mdc',
-  'qa-kit/commands/ceshijiaofu.md',
+  'qa-kit/commands/dc-ceshijiaofu.md',
   'qa-kit/qa-init/reports-readme.md',
   'qa-kit/tools/qa-check.mjs',
   ...QA_REQUIRED_SKILLS.map((s) => `qa-kit/skills/${s}/SKILL.md`),
@@ -215,8 +240,12 @@ check('Cursor/Codex 适配模板、QA 命令与规格模板完整性', () => {
     throw new Error('kit/rules/cursor-rule.mdc 缺少 alwaysApply: true frontmatter');
   }
   for (const token of [
-    '/first',
-    '$first',
+    '/dc-init',
+    '$dc-init',
+    '/dc-tongbu',
+    '$dc-tongbu',
+    '/dc-sync',
+    '$dc-sync',
     'prototype.md',
     'prototype.html',
     'architecture.md',
@@ -224,9 +253,16 @@ check('Cursor/Codex 适配模板、QA 命令与规格模板完整性', () => {
     'coach-manager',
     'progress.mjs',
     'spec-check.mjs',
+    'doc-sync.mjs',
+    'worktree.mjs',
+    'specs/backlog.md',
+    '1A/2A/3A',
+    'list-milestones',
+    '--slug <slug>',
     '08-subagent-dispatch',
     '扁平',
-    '/ceshijiaofu',
+    '/dc-ceshijiaofu',
+    '/dc-qa',
   ]) {
     if (!cursorRule.includes(token)) {
       throw new Error(`kit/rules/cursor-rule.mdc 缺少 R1-R5 关键契约引用: ${token}`);
@@ -289,20 +325,44 @@ check('Cursor/Codex 适配模板、QA 命令与规格模板完整性', () => {
       throw new Error(`kit/rules/agents-entry.md 未索引技能 ${skill}`);
     }
   }
-  for (const token of ['/jiexufenxi', '$jiexufenxi', '/jiexukaifa', '$jiexukaifa', 'continue.mjs']) {
+  for (const token of [
+    '/dc-jiexufenxi',
+    '$dc-jiexufenxi',
+    '/dc-analyze',
+    '$dc-analyze',
+    '/dc-jiexukaifa',
+    '$dc-jiexukaifa',
+    '/dc-takeover',
+    '$dc-takeover',
+    'continue.mjs',
+  ]) {
     if (!agentsEntry.includes(token)) {
       throw new Error(`kit/rules/agents-entry.md 缺少接续索引引用: ${token}`);
     }
   }
-  for (const token of ['/gengxin', '$gengxin', 'update.mjs']) {
+  for (const token of ['/dc-gengxin', '$dc-gengxin', '/dc-update', '$dc-update', 'update.mjs']) {
     if (!agentsEntry.includes(token)) {
       throw new Error(`kit/rules/agents-entry.md 缺少更新索引引用: ${token}`);
     }
   }
   for (const token of [
-    '/first',
-    '$first',
+    '/dc-init',
+    '$dc-init',
+    '/dc-tongbu',
+    '$dc-tongbu',
+    '/dc-sync',
+    '$dc-sync',
+    'command-style.mjs',
+    '--command-style',
     'progress.mjs',
+    'doc-sync.mjs',
+    'worktree.mjs',
+    'specs/backlog.md',
+    'legacy-docs-index.md',
+    '1A/2A/3A',
+    'list-milestones',
+    'switch-milestone',
+    '--slug <slug>',
     'coach-manager',
     'prototype.md',
     'architecture.md',
@@ -322,94 +382,281 @@ check('Cursor/Codex 适配模板、QA 命令与规格模板完整性', () => {
       throw new Error(`kit/agents/codex/coach-manager.toml 缺少关键契约引用: ${token}`);
     }
   }
-  const cmdFirst = fs.readFileSync(path.join(REPO_ROOT, 'kit/commands/first.md'), 'utf8');
-  for (const token of ['.cursor/skills/first/SKILL.md', 'doctor.mjs', 'progress.mjs']) {
+  const cursorVerifier = fs.readFileSync(path.join(REPO_ROOT, 'kit/agents/cursor/coach-verifier.md'), 'utf8');
+  const codexVerifier = fs.readFileSync(path.join(REPO_ROOT, 'kit/agents/codex/coach-verifier.toml'), 'utf8');
+  for (const token of ['doc-sync.mjs check --json', '只读']) {
+    if (!cursorVerifier.includes(token)) {
+      throw new Error(`kit/agents/cursor/coach-verifier.md 缺少关键契约引用: ${token}`);
+    }
+    if (!codexVerifier.includes(token)) {
+      throw new Error(`kit/agents/codex/coach-verifier.toml 缺少关键契约引用: ${token}`);
+    }
+  }
+  const cmdFirst = fs.readFileSync(path.join(REPO_ROOT, 'kit/commands/dc-init.md'), 'utf8');
+  for (const token of ['.cursor/skills/dc-init/SKILL.md', 'doctor.mjs', 'progress.mjs', '--command-style']) {
     if (!cmdFirst.includes(token)) {
-      throw new Error(`kit/commands/first.md 缺少关键引用: ${token}`);
+      throw new Error(`kit/commands/dc-init.md 缺少关键引用: ${token}`);
     }
   }
-  const skillFirst = fs.readFileSync(path.join(REPO_ROOT, 'kit/skills/first/SKILL.md'), 'utf8');
-  for (const token of ['/first', '$first', 'doctor.mjs', 'progress.mjs', 'init-config', '--fix-codex', '推荐']) {
+  const skillFirst = fs.readFileSync(path.join(REPO_ROOT, 'kit/skills/dc-init/SKILL.md'), 'utf8');
+  for (const token of [
+    '/dc-init',
+    '$dc-init',
+    '/dc-tongbu',
+    '/dc-sync',
+    '共 6 个',
+    '共 11 个',
+    'command-style.mjs',
+    'doctor.mjs',
+    'progress.mjs',
+    'init-config',
+    '--command-style',
+    '--fix-codex',
+    '推荐',
+  ]) {
     if (!skillFirst.includes(token)) {
-      throw new Error(`kit/skills/first/SKILL.md 缺少关键引用: ${token}`);
+      throw new Error(`kit/skills/dc-init/SKILL.md 缺少关键引用: ${token}`);
     }
   }
-  const cmdGengxin = fs.readFileSync(path.join(REPO_ROOT, 'kit/commands/gengxin.md'), 'utf8');
-  if (!cmdGengxin.trim() || !cmdGengxin.includes('.cursor/skills/gengxin/SKILL.md') || !cmdGengxin.includes('update.mjs')) {
-    throw new Error('kit/commands/gengxin.md 缺少 .cursor/skills/gengxin/SKILL.md 或 update.mjs 引用');
+  const cmdTongbu = fs.readFileSync(path.join(REPO_ROOT, 'kit/commands/dc-tongbu.md'), 'utf8');
+  for (const token of [
+    '.cursor/skills/dc-tongbu/SKILL.md',
+    'doc-sync.mjs',
+    'check --json',
+    'scan-legacy --json',
+    'spec-check.mjs',
+    'specs/current/legacy-docs-index.md',
+    '严禁修改业务源码',
+  ]) {
+    if (!cmdTongbu.includes(token)) {
+      throw new Error(`kit/commands/dc-tongbu.md 缺少关键引用: ${token}`);
+    }
   }
-  const skillGengxin = fs.readFileSync(path.join(REPO_ROOT, 'kit/skills/gengxin/SKILL.md'), 'utf8');
-  for (const token of ['/gengxin', '$gengxin', 'update.mjs', '--check', '--source', 'doctor.mjs']) {
+  const skillTongbu = fs.readFileSync(path.join(REPO_ROOT, 'kit/skills/dc-tongbu/SKILL.md'), 'utf8');
+  for (const token of [
+    '/dc-tongbu',
+    '$dc-tongbu',
+    '/dc-sync',
+    '$dc-sync',
+    'doc-sync.mjs',
+    'check --json',
+    'check --strict --json',
+    'scan-legacy --json',
+    'spec-check.mjs',
+    'specs/current/legacy-docs-index.md',
+    'specs/backlog.md',
+    '只改规格文档',
+    '默认只读不改原项目文档',
+    '3~8 份',
+  ]) {
+    if (!skillTongbu.includes(token)) {
+      throw new Error(`kit/skills/dc-tongbu/SKILL.md 缺少关键引用: ${token}`);
+    }
+  }
+  const cmdGengxin = fs.readFileSync(path.join(REPO_ROOT, 'kit/commands/dc-gengxin.md'), 'utf8');
+  if (!cmdGengxin.trim() || !cmdGengxin.includes('.cursor/skills/dc-gengxin/SKILL.md') || !cmdGengxin.includes('update.mjs')) {
+    throw new Error('kit/commands/dc-gengxin.md 缺少 .cursor/skills/dc-gengxin/SKILL.md 或 update.mjs 引用');
+  }
+  const skillGengxin = fs.readFileSync(path.join(REPO_ROOT, 'kit/skills/dc-gengxin/SKILL.md'), 'utf8');
+  for (const token of ['/dc-gengxin', '$dc-gengxin', '/dc-update', '$dc-update', 'update.mjs', '--check', '--source', 'doctor.mjs']) {
     if (!skillGengxin.includes(token)) {
-      throw new Error(`kit/skills/gengxin/SKILL.md 缺少关键引用: ${token}`);
+      throw new Error(`kit/skills/dc-gengxin/SKILL.md 缺少关键引用: ${token}`);
     }
   }
-  const cmdFenxi = fs.readFileSync(path.join(REPO_ROOT, 'kit/commands/jiexufenxi.md'), 'utf8');
-  if (!cmdFenxi.trim() || !cmdFenxi.includes('.cursor/skills/jiexufenxi/SKILL.md') || !/严禁|禁止/.test(cmdFenxi)) {
-    throw new Error('kit/commands/jiexufenxi.md 缺少 .cursor/skills/jiexufenxi/SKILL.md 引用或只读禁令');
+  const cmdFenxi = fs.readFileSync(path.join(REPO_ROOT, 'kit/commands/dc-jiexufenxi.md'), 'utf8');
+  if (!cmdFenxi.trim() || !cmdFenxi.includes('.cursor/skills/dc-jiexufenxi/SKILL.md') || !/严禁|禁止/.test(cmdFenxi)) {
+    throw new Error('kit/commands/dc-jiexufenxi.md 缺少 .cursor/skills/dc-jiexufenxi/SKILL.md 引用或只读禁令');
   }
-  const cmdKaifa = fs.readFileSync(path.join(REPO_ROOT, 'kit/commands/jiexukaifa.md'), 'utf8');
+  const cmdKaifa = fs.readFileSync(path.join(REPO_ROOT, 'kit/commands/dc-jiexukaifa.md'), 'utf8');
   if (
     !cmdKaifa.trim() ||
-    !cmdKaifa.includes('.cursor/skills/jiexukaifa/SKILL.md') ||
+    !cmdKaifa.includes('.cursor/skills/dc-jiexukaifa/SKILL.md') ||
     !cmdKaifa.includes('接盘交底报告') ||
     !cmdKaifa.includes('隐身')
   ) {
-    throw new Error('kit/commands/jiexukaifa.md 缺少 .cursor/skills/jiexukaifa/SKILL.md 引用、接盘交底报告或隐身说明');
+    throw new Error('kit/commands/dc-jiexukaifa.md 缺少 .cursor/skills/dc-jiexukaifa/SKILL.md 引用、接盘交底报告或隐身说明');
   }
-  const skillFenxi = fs.readFileSync(path.join(REPO_ROOT, 'kit/skills/jiexufenxi/SKILL.md'), 'utf8');
-  for (const token of ['/jiexufenxi', '$jiexufenxi', 'continue.mjs', 'analyze', '推荐']) {
+  const skillFenxi = fs.readFileSync(path.join(REPO_ROOT, 'kit/skills/dc-jiexufenxi/SKILL.md'), 'utf8');
+  for (const token of [
+    '/dc-jiexufenxi',
+    '$dc-jiexufenxi',
+    '/dc-analyze',
+    '$dc-analyze',
+    'continue.mjs',
+    'analyze',
+    '推荐',
+    'legacyDocs',
+    'truthSources',
+    'specs/current/legacy-docs-index.md',
+    '/dc-tongbu',
+    '/dc-sync',
+    '1A/2A/3A',
+  ]) {
     if (!skillFenxi.includes(token)) {
-      throw new Error(`kit/skills/jiexufenxi/SKILL.md 缺少关键引用: ${token}`);
+      throw new Error(`kit/skills/dc-jiexufenxi/SKILL.md 缺少关键引用: ${token}`);
     }
   }
   if (!/只读|不改/.test(skillFenxi)) {
-    throw new Error('kit/skills/jiexufenxi/SKILL.md 缺少只读/不改约束');
+    throw new Error('kit/skills/dc-jiexufenxi/SKILL.md 缺少只读/不改约束');
   }
-  const skillKaifa = fs.readFileSync(path.join(REPO_ROOT, 'kit/skills/jiexukaifa/SKILL.md'), 'utf8');
-  for (const token of ['/jiexukaifa', '$jiexukaifa', 'continue.mjs', 'takeover', '接盘交底报告', 'specs/']) {
+  const skillKaifa = fs.readFileSync(path.join(REPO_ROOT, 'kit/skills/dc-jiexukaifa/SKILL.md'), 'utf8');
+  for (const token of [
+    '/dc-jiexukaifa',
+    '$dc-jiexukaifa',
+    '/dc-takeover',
+    '$dc-takeover',
+    'continue.mjs',
+    'takeover',
+    '接盘交底报告',
+    'specs/',
+    'legacyDocs',
+    'truthSources',
+    'specs/current/legacy-docs-index.md',
+    'specs/backlog.md',
+    '/dc-tongbu',
+    '/dc-sync',
+    '$dc-tongbu',
+    '$dc-sync',
+    '1A/2A/3A',
+  ]) {
     if (!skillKaifa.includes(token)) {
-      throw new Error(`kit/skills/jiexukaifa/SKILL.md 缺少关键引用: ${token}`);
+      throw new Error(`kit/skills/dc-jiexukaifa/SKILL.md 缺少关键引用: ${token}`);
     }
   }
   const autoRouter = fs.readFileSync(path.join(REPO_ROOT, 'kit/skills/00-auto-router/SKILL.md'), 'utf8');
   for (const token of [
-    'first',
-    '/first',
-    '$first',
+    'dc-init',
+    '/dc-init',
+    '$dc-init',
     'prototype.md',
     'architecture.md',
     'milestone.md',
-    'jiexufenxi',
-    '/jiexufenxi',
-    '$jiexufenxi',
-    'jiexukaifa',
-    '/jiexukaifa',
-    '$jiexukaifa',
-    'gengxin',
-    '/gengxin',
-    '$gengxin',
+    'dc-jiexufenxi',
+    '/dc-jiexufenxi',
+    '$dc-jiexufenxi',
+    'dc-analyze',
+    '/dc-analyze',
+    '$dc-analyze',
+    'dc-jiexukaifa',
+    '/dc-jiexukaifa',
+    '$dc-jiexukaifa',
+    'dc-takeover',
+    '/dc-takeover',
+    '$dc-takeover',
+    'dc-tongbu',
+    '/dc-tongbu',
+    '$dc-tongbu',
+    'dc-sync',
+    '/dc-sync',
+    '$dc-sync',
+    'doc-sync.mjs',
+    'list-milestones',
+    'in_progress',
+    'worktree.mjs create --slug',
+    'specs/backlog.md',
+    'specs/active/<新slug>/',
+    'dc-gengxin',
+    '/dc-gengxin',
+    '$dc-gengxin',
+    'dc-update',
+    '/dc-update',
+    '$dc-update',
+    'dc-ceshijiaofu',
+    '/dc-ceshijiaofu',
+    '$dc-ceshijiaofu',
+    'dc-qa',
+    '/dc-qa',
+    '$dc-qa',
   ]) {
     if (!autoRouter.includes(token)) {
       throw new Error(`kit/skills/00-auto-router/SKILL.md 缺少路由引用: ${token}`);
     }
   }
   const skillPropose = fs.readFileSync(path.join(REPO_ROOT, 'kit/skills/02-spec-propose/SKILL.md'), 'utf8');
-  for (const token of ['prototype.html', '本里程碑解决的需求', '本里程碑开启的开发任务', 'spec-check.mjs']) {
+  for (const token of [
+    'prototype.html',
+    '本里程碑解决的需求',
+    '本里程碑开启的开发任务',
+    'spec-check.mjs',
+    'specs/active/*/plan.md',
+    'list-milestones',
+    '绝不修改任何业务源码',
+    'worktree.mjs create --slug',
+    'specs/backlog.md',
+    '先改文档再改代码',
+  ]) {
     if (!skillPropose.includes(token)) {
       throw new Error(`kit/skills/02-spec-propose/SKILL.md 缺少新工作流门禁引用: ${token}`);
     }
   }
   const skillApply = fs.readFileSync(path.join(REPO_ROOT, 'kit/skills/03-spec-apply/SKILL.md'), 'utf8');
-  for (const token of ['coach-manager', 'progress.mjs', 'flat-fallback']) {
+  for (const token of [
+    'coach-manager',
+    'progress.mjs',
+    'flat-fallback',
+    '同目录并发写代码护栏',
+    'otherInProgressMilestones',
+    'list-milestones',
+    'switch-milestone',
+    'worktree.mjs create --slug',
+    '--slug <slug>',
+    '.dev-coach/milestones/<slug>.json',
+  ]) {
     if (!skillApply.includes(token)) {
       throw new Error(`kit/skills/03-spec-apply/SKILL.md 缺少编排/进度引用: ${token}`);
     }
   }
   const skillArchive = fs.readFileSync(path.join(REPO_ROOT, 'kit/skills/04-spec-archive/SKILL.md'), 'utf8');
-  for (const token of ['里程碑', 'progress.mjs', 'specs/current/', 'specs/archive/', 'checkpoint.mjs', '/ceshijiaofu', '$ceshijiaofu']) {
+  for (const token of [
+    '里程碑',
+    'progress.mjs',
+    'specs/current/',
+    'specs/archive/',
+    'checkpoint.mjs',
+    'doc-sync.mjs check --json',
+    'specs/backlog.md',
+    'list-milestones',
+    'switch-milestone',
+    'worktree.mjs remove',
+    '--slug <slug>',
+    '/dc-ceshijiaofu',
+    '$dc-ceshijiaofu',
+    '/dc-qa',
+    '$dc-qa',
+  ]) {
     if (!skillArchive.includes(token)) {
       throw new Error(`kit/skills/04-spec-archive/SKILL.md 缺少里程碑验收与衔接引用: ${token}`);
+    }
+  }
+  const skillUnderstand = fs.readFileSync(path.join(REPO_ROOT, 'kit/skills/05-understand-first/SKILL.md'), 'utf8');
+  for (const token of [
+    'doc-sync.mjs scan-legacy --json',
+    '1A',
+    '2A',
+    '3A',
+    '3~8 份',
+    'specs/current/legacy-docs-index.md',
+    '只读不改',
+    '代码永远优先于旧文档',
+    '/dc-tongbu',
+    '/dc-sync',
+  ]) {
+    if (!skillUnderstand.includes(token)) {
+      throw new Error(`kit/skills/05-understand-first/SKILL.md 缺少存量核真引用: ${token}`);
+    }
+  }
+  const skillBugFix = fs.readFileSync(path.join(REPO_ROOT, 'kit/skills/06-bug-fix/SKILL.md'), 'utf8');
+  for (const token of [
+    '3 轮熔断',
+    'checkpoint.mjs save',
+    'specs/current/',
+    'specs/project.md',
+    'doc-sync.mjs check --json',
+    '/dc-ceshijiaofu',
+    '/dc-qa',
+  ]) {
+    if (!skillBugFix.includes(token)) {
+      throw new Error(`kit/skills/06-bug-fix/SKILL.md 缺少回归/同步引用: ${token}`);
     }
   }
   const skillDispatch = fs.readFileSync(path.join(REPO_ROOT, 'kit/skills/08-subagent-dispatch/SKILL.md'), 'utf8');
@@ -422,22 +669,27 @@ check('Cursor/Codex 适配模板、QA 命令与规格模板完整性', () => {
   if (!projectInit.includes('{{PROJECT_NAME}}')) {
     throw new Error('kit/specs-init/project.md 缺少 {{PROJECT_NAME}} 占位符');
   }
+  const backlogInit = fs.readFileSync(path.join(REPO_ROOT, 'kit/specs-init/backlog.md'), 'utf8');
+  if (!backlogInit.includes('需求池') || !backlogInit.includes('待展开需求')) {
+    throw new Error('kit/specs-init/backlog.md 缺少需求池或待展开需求模板结构');
+  }
 
   const qaCursorRule = fs.readFileSync(path.join(REPO_ROOT, 'qa-kit/rules/qa-cursor-rule.mdc'), 'utf8');
   if (!/^---\r?\n[\s\S]*alwaysApply:\s*true[\s\S]*\r?\n---/m.test(qaCursorRule)) {
     throw new Error('qa-kit/rules/qa-cursor-rule.mdc 缺少 alwaysApply: true frontmatter');
   }
-  const qaCmd = fs.readFileSync(path.join(REPO_ROOT, 'qa-kit/commands/ceshijiaofu.md'), 'utf8');
-  if (!qaCmd.trim() || !qaCmd.includes('.cursor/skills/ceshijiaofu/SKILL.md')) {
-    throw new Error('qa-kit/commands/ceshijiaofu.md 内容缺失或未引用 .cursor/skills/ceshijiaofu/SKILL.md');
+  const qaCmd = fs.readFileSync(path.join(REPO_ROOT, 'qa-kit/commands/dc-ceshijiaofu.md'), 'utf8');
+  if (!qaCmd.trim() || !qaCmd.includes('.cursor/skills/dc-ceshijiaofu/SKILL.md')) {
+    throw new Error('qa-kit/commands/dc-ceshijiaofu.md 内容缺失或未引用 .cursor/skills/dc-ceshijiaofu/SKILL.md');
   }
   const qaAgentsEntry = fs.readFileSync(path.join(REPO_ROOT, 'qa-kit/rules/qa-agents-entry.md'), 'utf8');
   if (
-    !qaAgentsEntry.includes('/ceshijiaofu') ||
-    !qaAgentsEntry.includes('.cursor/skills/ceshijiaofu/SKILL.md') ||
-    !qaAgentsEntry.includes('.codex/skills/ceshijiaofu/SKILL.md')
+    !qaAgentsEntry.includes('/dc-ceshijiaofu') ||
+    !qaAgentsEntry.includes('/dc-qa') ||
+    !qaAgentsEntry.includes('.cursor/skills/dc-ceshijiaofu/SKILL.md') ||
+    !qaAgentsEntry.includes('.codex/skills/dc-ceshijiaofu/SKILL.md')
   ) {
-    throw new Error('qa-kit/rules/qa-agents-entry.md 缺少 Cursor/Codex ceshijiaofu 触发引用');
+    throw new Error('qa-kit/rules/qa-agents-entry.md 缺少 Cursor/Codex dc-ceshijiaofu / dc-qa 触发引用');
   }
   const qaReportsReadme = fs.readFileSync(path.join(REPO_ROOT, 'qa-kit/qa-init/reports-readme.md'), 'utf8');
   for (const token of ['YYYY-MM-DD-release-test.md', 'YYYY-MM-DD-defects.md', 'P0', 'P1', 'P2', 'qa-check.mjs']) {
@@ -445,13 +697,19 @@ check('Cursor/Codex 适配模板、QA 命令与规格模板完整性', () => {
       throw new Error(`qa-kit/qa-init/reports-readme.md 缺少关键说明: ${token}`);
     }
   }
+  const qaSkill = fs.readFileSync(path.join(REPO_ROOT, 'qa-kit/skills/dc-ceshijiaofu/SKILL.md'), 'utf8');
+  for (const token of ['doc-sync.mjs check --json', 'deadPaths', 'commandDrift']) {
+    if (!qaSkill.includes(token)) {
+      throw new Error(`qa-kit/skills/dc-ceshijiaofu/SKILL.md 缺少文档同步只读核验引用: ${token}`);
+    }
+  }
   return 'Cursor/Codex 配套规则、命令、配置与模板校验通过';
 });
 
-check('/ceshijiaofu 核心约束与范围边界校验 (AC1 / AC2)', () => {
+check('/dc-ceshijiaofu 核心约束与范围边界校验 (AC1 / AC2)', () => {
   const ac1Targets = [
-    'qa-kit/commands/ceshijiaofu.md',
-    'qa-kit/skills/ceshijiaofu/SKILL.md',
+    'qa-kit/commands/dc-ceshijiaofu.md',
+    'qa-kit/skills/dc-ceshijiaofu/SKILL.md',
     'qa-kit/rules/qa-cursor-rule.mdc',
     'qa-kit/rules/qa-agents-entry.md',
     'kit/skills/00-auto-router/SKILL.md',
@@ -494,7 +752,7 @@ check('/ceshijiaofu 核心约束与范围边界校验 (AC1 / AC2)', () => {
       }
     }
   }
-  for (const rel of ['qa-kit/skills/ceshijiaofu/SKILL.md', 'qa-kit/rules/qa-agents-entry.md']) {
+  for (const rel of ['qa-kit/skills/dc-ceshijiaofu/SKILL.md', 'qa-kit/rules/qa-agents-entry.md']) {
     const content = fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
     if (content.includes('外部独立项目')) {
       throw new Error(`${rel} 不应包含“外部独立项目”定位`);
@@ -553,6 +811,9 @@ check('工具脚本 --help CLI 冒烟检查', () => {
     'kit/tools/progress.mjs',
     'kit/tools/continue.mjs',
     'kit/tools/update.mjs',
+    'kit/tools/command-style.mjs',
+    'kit/tools/doc-sync.mjs',
+    'kit/tools/worktree.mjs',
     'qa-kit/tools/qa-check.mjs',
   ];
   for (const rel of cliTargets) {
@@ -561,6 +822,9 @@ check('工具脚本 --help CLI 冒烟检查', () => {
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'pipe'],
     });
+    if (rel === 'scripts/bootstrap.mjs' && !out.includes('--command-style')) {
+      throw new Error('scripts/bootstrap.mjs --help 缺少 --command-style 说明');
+    }
     if (rel === 'kit/tools/doctor.mjs') {
       for (const flag of ['--target', '--json', '--fix-codex']) {
         if (!out.includes(flag)) {
@@ -574,16 +838,27 @@ check('工具脚本 --help CLI 冒烟检查', () => {
     if (rel === 'kit/tools/progress.mjs') {
       for (const sub of [
         'init-config',
+        '--command-style',
+        '--slug',
         'get-config',
         'init-milestone',
         'update-task',
         'subagent',
         'checkpoint',
         'alert',
+        'list-milestones',
+        'switch-milestone',
         'status',
       ]) {
         if (!out.includes(sub)) {
-          throw new Error(`kit/tools/progress.mjs --help 缺少子命令说明: ${sub}`);
+          throw new Error(`kit/tools/progress.mjs --help 缺少子命令/参数说明: ${sub}`);
+        }
+      }
+    }
+    if (rel === 'kit/tools/command-style.mjs') {
+      for (const flag of ['--get', '--set', '--target', '--json']) {
+        if (!out.includes(flag)) {
+          throw new Error(`kit/tools/command-style.mjs --help 缺少参数说明: ${flag}`);
         }
       }
     }
@@ -601,8 +876,120 @@ check('工具脚本 --help CLI 冒烟检查', () => {
         }
       }
     }
+    if (rel === 'kit/tools/doc-sync.mjs') {
+      for (const token of ['check', 'scan-legacy', '--strict', '--target', '--json']) {
+        if (!out.includes(token)) {
+          throw new Error(`kit/tools/doc-sync.mjs --help 缺少子命令/参数说明: ${token}`);
+        }
+      }
+    }
+    if (rel === 'kit/tools/worktree.mjs') {
+      for (const token of ['create', 'list', 'remove', '--slug', '--delete-branch', '--force', '--json']) {
+        if (!out.includes(token)) {
+          throw new Error(`kit/tools/worktree.mjs --help 缺少子命令/参数说明: ${token}`);
+        }
+      }
+    }
   }
   return `${cliTargets.length} 个脚本 --help 全部退出 0`;
+});
+
+function expandBraceSegments(pattern) {
+  const results = [pattern];
+  let idx = 0;
+  while (idx < results.length) {
+    const cur = results[idx];
+    const m = /^(.*?)\{([^{},]+(?:,[^{},]+)*)\}(.*)$/.exec(cur);
+    if (!m) {
+      idx += 1;
+      continue;
+    }
+    results.splice(idx, 1, ...m[2].split(',').map((opt) => `${m[1]}${opt}${m[3]}`));
+  }
+  return results;
+}
+
+check('源仓库文档与代码一致性交叉审计 (README / BOOTSTRAP / architecture)', () => {
+  const docFiles = ['README.md', 'BOOTSTRAP.md', 'docs/architecture.md'];
+  const docContents = new Map(
+    docFiles.map((rel) => [rel, fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8')])
+  );
+
+  // 1. 全部有效 dc-* 指令均出现在 README.md、BOOTSTRAP.md、docs/architecture.md
+  for (const rel of docFiles) {
+    const content = docContents.get(rel);
+    for (const cmd of ALL_DC_COMMANDS) {
+      const cmdRe = new RegExp(`(?:^|[^A-Za-z0-9_./-])(?:\\/|\\$)${escapeRegExp(cmd)}(?=$|[^A-Za-z0-9_.-])`);
+      if (!cmdRe.test(content)) {
+        throw new Error(`${rel} 缺少有效指令说明: /${cmd} (或 $${cmd})`);
+      }
+    }
+  }
+
+  // 2. kit/tools/*.mjs 与 qa-kit/tools/*.mjs 全部工具脚本名均出现在 BOOTSTRAP.md 与 docs/architecture.md
+  const toolFiles = [
+    ...fs.readdirSync(path.join(REPO_ROOT, 'kit', 'tools')).filter((f) => f.endsWith('.mjs')),
+    ...fs.readdirSync(path.join(REPO_ROOT, 'qa-kit', 'tools')).filter((f) => f.endsWith('.mjs')),
+  ].sort();
+  for (const rel of ['BOOTSTRAP.md', 'docs/architecture.md']) {
+    const content = docContents.get(rel);
+    for (const toolFile of toolFiles) {
+      const toolRe = new RegExp(`(?<![A-Za-z0-9_.-])${escapeRegExp(toolFile)}(?![A-Za-z0-9_.-])`);
+      if (!toolRe.test(content)) {
+        throw new Error(`${rel} 缺少工具脚本说明: ${toolFile}`);
+      }
+    }
+  }
+
+  // 3. 三份文档中显式引用的仓库路径（排除 * 与 <...> 占位符）在磁盘上均存在
+  const repoPathRe =
+    /(?:^|[^A-Za-z0-9_.\-\/\\])((?:kit|qa-kit|scripts|docs)[\/\\](?:(?!<\/?(?:br|hr|img|p|div|span|code|strong|em|li|td|th)(?=[\s/>]))<[^>\s]+>|\{[^}\s]+\}|[^\s`'"\)\]\>,;，。、：）】”」』|(\[【<#（])*)/g;
+  let checkedPathsCount = 0;
+  for (const rel of docFiles) {
+    const content = docContents.get(rel);
+    repoPathRe.lastIndex = 0;
+    let m;
+    while ((m = repoPathRe.exec(content)) !== null) {
+      const candidate = m[1]
+        .replace(/\\/g, '/')
+        .replace(/[.,:;!?]+$/, '')
+        .replace(/(?<![\/\\*-])\*{2,}$|(?<![\/\\*.-])\*$/, '')
+        .replace(/[.,:;!?]+$/, '');
+      if (!candidate || candidate.includes('*') || candidate.includes('<') || candidate.includes('>')) {
+        continue;
+      }
+      for (const targetRel of expandBraceSegments(candidate)) {
+        const targetAbs = path.join(REPO_ROOT, ...targetRel.split('/').filter(Boolean));
+        if (!fs.existsSync(targetAbs)) {
+          throw new Error(`${rel} 引用了不存在的仓库路径: ${targetRel}`);
+        }
+        checkedPathsCount += 1;
+      }
+    }
+  }
+
+  // 4. 文档、规则、指令、技能与工具中彻底零残留旧无前缀指令
+  const legacyCmdRe = new RegExp(
+    `(?:^|[^A-Za-z0-9_.\\-\\/\\\\])([/$](?:${LEGACY_COMMAND_NAMES.map(escapeRegExp).join('|')}))(?=$|[^A-Za-z0-9_.\\-\\/\\\\])`,
+    'g'
+  );
+  const legacyScanRoots = ['README.md', 'BOOTSTRAP.md', 'docs', 'kit', 'qa-kit'];
+  let legacyScannedFiles = 0;
+  for (const rootRel of legacyScanRoots) {
+    const rootAbs = path.join(REPO_ROOT, rootRel);
+    const targets = fs.statSync(rootAbs).isDirectory() ? collectFiles(rootAbs) : [rootAbs];
+    for (const file of targets) {
+      legacyScannedFiles += 1;
+      const content = fs.readFileSync(file, 'utf8');
+      legacyCmdRe.lastIndex = 0;
+      const m = legacyCmdRe.exec(content);
+      if (m) {
+        throw new Error(`${path.relative(REPO_ROOT, file)} 仍残留旧无前缀指令: ${m[1]}`);
+      }
+    }
+  }
+
+  return `${ALL_DC_COMMANDS.length} 个有效指令、${toolFiles.length} 个工具脚本、${checkedPathsCount} 处文档仓库路径及 ${legacyScannedFiles} 个文件零旧指令残留全部通过`;
 });
 
 let failed = 0;

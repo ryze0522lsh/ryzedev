@@ -2,6 +2,14 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
+import {
+  UNIFIED_INIT_COMMAND,
+  COMMAND_PAIRS,
+  getActiveVariants,
+  getActiveCommandNames,
+  resolveProjectCommandStyle,
+} from './command-style.mjs';
+import { checkDocSync } from './doc-sync.mjs';
 
 let PROJECT_ROOT = process.cwd();
 const VALID_ADAPTERS = new Set(['cursor', 'codex']);
@@ -26,13 +34,9 @@ const SUBAGENT_ROLES = [
   { name: 'coach-verifier', readonly: true },
 ];
 
-const FIRST_REQUIRED_SKILLS = ['first'];
-const FIRST_REQUIRED_COMMANDS = ['first.md'];
-const QA_REQUIRED_SKILLS = ['ceshijiaofu'];
-const CONT_REQUIRED_SKILLS = ['jiexufenxi', 'jiexukaifa'];
-const CONT_REQUIRED_COMMANDS = ['jiexufenxi.md', 'jiexukaifa.md'];
-const UPDATE_REQUIRED_SKILLS = ['gengxin'];
-const UPDATE_REQUIRED_COMMANDS = ['gengxin.md'];
+const FIRST_REQUIRED_SKILLS = [UNIFIED_INIT_COMMAND];
+const FIRST_REQUIRED_COMMANDS = [`${UNIFIED_INIT_COMMAND}.md`];
+const PAIR_BY_ID = new Map(COMMAND_PAIRS.map((p) => [p.id, p]));
 
 const DEFAULT_CODEX_AGENTS = [
   {
@@ -1290,13 +1294,28 @@ function main() {
     });
   }
 
+  const commandStyle = resolveProjectCommandStyle(PROJECT_ROOT);
+  const activeVariants = getActiveVariants(commandStyle);
+  const activeCommandSet = getActiveCommandNames(commandStyle, configuredModules);
+  const CONT_REQUIRED_SKILLS = [
+    ...activeVariants.map((v) => PAIR_BY_ID.get('analyze')[v]),
+    ...activeVariants.map((v) => PAIR_BY_ID.get('takeover')[v]),
+  ];
+  const CONT_REQUIRED_COMMANDS = CONT_REQUIRED_SKILLS.map((s) => `${s}.md`);
+  const UPDATE_REQUIRED_SKILLS = activeVariants.map((v) => PAIR_BY_ID.get('update')[v]);
+  const UPDATE_REQUIRED_COMMANDS = UPDATE_REQUIRED_SKILLS.map((s) => `${s}.md`);
+  const SYNC_REQUIRED_SKILLS = activeVariants.map((v) => PAIR_BY_ID.get('sync')[v]);
+  const SYNC_REQUIRED_COMMANDS = SYNC_REQUIRED_SKILLS.map((s) => `${s}.md`);
+  const QA_REQUIRED_SKILLS = activeVariants.map((v) => PAIR_BY_ID.get('qa')[v]);
+  const QA_REQUIRED_COMMANDS = QA_REQUIRED_SKILLS.map((s) => `${s}.md`);
+
   let configInfo = { exists: false, initialized: false, data: null };
   check('初始配置 (.dev-coach/config.json)', () => {
     const cfgFull = path.join(PROJECT_ROOT, '.dev-coach', 'config.json');
     if (!fs.existsSync(cfgFull)) {
       return {
         status: 'warn',
-        detail: '尚未执行 /first 初始化配置（可输入 /first 或 $first 完成白话初始配置）',
+        detail: '尚未执行 /dc-init 初始化配置（可输入 /dc-init 或 $dc-init 完成白话初始配置）',
       };
     }
     let parsed;
@@ -1313,7 +1332,7 @@ function main() {
       initialized: Boolean(parsed.initialized),
       data: parsed,
     };
-    return `模式: ${parsed.mode || 'managed'}, 类型: ${parsed.projectCategory || 'non-ui'}, 管理分身: ${parsed.managerEnabled === false ? '关闭' : '开启'}`;
+    return `模式: ${parsed.mode || 'managed'}, 类型: ${parsed.projectCategory || 'non-ui'}, 指令风格: ${parsed.commandStyle || commandStyle}, 管理分身: ${parsed.managerEnabled === false ? '关闭' : '开启'}`;
   });
 
   const isStealth = detectStealthMode(stateObj);
@@ -1440,7 +1459,7 @@ function main() {
       });
     }
 
-    check('首次初始化命令与技能 (first)', () => {
+    check('首次初始化命令与技能 (dc-init)', () => {
       const candidatePaths = [
         ...FIRST_REQUIRED_COMMANDS.map((c) => `.cursor/commands/${c}`),
         ...FIRST_REQUIRED_SKILLS.map((s) => `.cursor/skills/${s}/SKILL.md`),
@@ -1464,10 +1483,10 @@ function main() {
           assertValidSkill(path.join('.codex', 'skills', skill, 'SKILL.md'), skill);
         }
       }
-      return '首次初始化命令与技能 (/first / $first) 完整就绪';
+      return '首次初始化命令与技能 (/dc-init / $dc-init) 完整就绪';
     });
 
-    check('接续命令与技能 (jiexufenxi / jiexukaifa)', () => {
+    check(`接续命令与技能 (${CONT_REQUIRED_SKILLS.join(' / ')})`, () => {
       const candidatePaths = [
         ...CONT_REQUIRED_COMMANDS.map((c) => `.cursor/commands/${c}`),
         ...CONT_REQUIRED_SKILLS.map((s) => `.cursor/skills/${s}/SKILL.md`),
@@ -1491,10 +1510,10 @@ function main() {
           assertValidSkill(path.join('.codex', 'skills', skill, 'SKILL.md'), skill);
         }
       }
-      return '两阶段接续命令与技能完整就绪';
+      return `两阶段接续命令与技能 (${CONT_REQUIRED_SKILLS.map((s) => `/${s}`).join(' / ')}) 完整就绪`;
     });
 
-    check('更新命令与技能 (gengxin)', () => {
+    check(`更新命令与技能 (${UPDATE_REQUIRED_SKILLS.join(' / ')})`, () => {
       const candidatePaths = [
         ...UPDATE_REQUIRED_COMMANDS.map((c) => `.cursor/commands/${c}`),
         ...UPDATE_REQUIRED_SKILLS.map((s) => `.cursor/skills/${s}/SKILL.md`),
@@ -1518,7 +1537,34 @@ function main() {
           assertValidSkill(path.join('.codex', 'skills', skill, 'SKILL.md'), skill);
         }
       }
-      return '更新命令与技能完整就绪';
+      return `更新命令与技能 (${UPDATE_REQUIRED_SKILLS.map((s) => `/${s}`).join(' / ')}) 完整就绪`;
+    });
+
+    check(`文档同步命令与技能 (${SYNC_REQUIRED_SKILLS.join(' / ')})`, () => {
+      const candidatePaths = [
+        ...SYNC_REQUIRED_COMMANDS.map((c) => `.cursor/commands/${c}`),
+        ...SYNC_REQUIRED_SKILLS.map((s) => `.cursor/skills/${s}/SKILL.md`),
+        ...SYNC_REQUIRED_SKILLS.map((s) => `.codex/skills/${s}/SKILL.md`),
+      ];
+      const hasInManifest = candidatePaths.some((p) => Object.prototype.hasOwnProperty.call(manifestFiles, p));
+      const hasOnDisk = candidatePaths.some((p) => fs.existsSync(path.join(PROJECT_ROOT, p)));
+      if (!hasInManifest && !hasOnDisk) {
+        return '尚未安装（兼容旧版或待配套模板补充）';
+      }
+      if (configuredAdapters.includes('cursor')) {
+        for (const cmdFile of SYNC_REQUIRED_COMMANDS) {
+          assertNonEmptyFile(path.join('.cursor', 'commands', cmdFile));
+        }
+        for (const skill of SYNC_REQUIRED_SKILLS) {
+          assertValidSkill(path.join('.cursor', 'skills', skill, 'SKILL.md'), skill);
+        }
+      }
+      if (configuredAdapters.includes('codex')) {
+        for (const skill of SYNC_REQUIRED_SKILLS) {
+          assertValidSkill(path.join('.codex', 'skills', skill, 'SKILL.md'), skill);
+        }
+      }
+      return `文档同步命令与技能 (${SYNC_REQUIRED_SKILLS.map((s) => `/${s}`).join(' / ')}) 完整就绪`;
     });
 
     check('specs/ 文档驱动目录骨架', () => {
@@ -1538,6 +1584,9 @@ function main() {
         'progress.mjs',
         'continue.mjs',
         'update.mjs',
+        'command-style.mjs',
+        'doc-sync.mjs',
+        'worktree.mjs',
       ];
       for (const name of devTools) {
         assertExists(path.join('.dev-coach', 'scripts', name));
@@ -1563,11 +1612,13 @@ function main() {
     if (configuredAdapters.includes('cursor')) {
       check('Cursor 交付测试适配 (.cursor/commands 与规则/技能)', () => {
         assertNonEmptyFile(path.join('.cursor', 'rules', 'qa-coach.mdc'));
-        assertNonEmptyFile(path.join('.cursor', 'commands', 'ceshijiaofu.md'));
+        for (const cmdFile of QA_REQUIRED_COMMANDS) {
+          assertNonEmptyFile(path.join('.cursor', 'commands', cmdFile));
+        }
         for (const skill of QA_REQUIRED_SKILLS) {
           assertValidSkill(path.join('.cursor', 'skills', skill, 'SKILL.md'), skill);
         }
-        return `qa-coach 规则 + /ceshijiaofu 命令 + ${QA_REQUIRED_SKILLS.length} 个技能就绪`;
+        return `qa-coach 规则 + ${QA_REQUIRED_SKILLS.map((s) => `/${s}`).join(' / ')} 命令 + ${QA_REQUIRED_SKILLS.length} 个技能就绪`;
       });
     }
 
@@ -1577,7 +1628,7 @@ function main() {
         for (const skill of QA_REQUIRED_SKILLS) {
           assertValidSkill(path.join('.codex', 'skills', skill, 'SKILL.md'), skill);
         }
-        return `config.toml + ${QA_REQUIRED_SKILLS.length} 个交付测试技能就绪`;
+        return `config.toml + ${QA_REQUIRED_SKILLS.length} 个交付测试技能 (${QA_REQUIRED_SKILLS.map((s) => `$${s}`).join(' / ')}) 就绪`;
       });
     }
 
@@ -1591,6 +1642,41 @@ function main() {
         assertExists(path.join('.dev-coach', 'scripts', name));
       }
       return 'qa-check.mjs 与 doctor.mjs 就绪';
+    });
+  }
+
+  let docSyncInfo = null;
+  if (hasDev) {
+    check('文档与代码同步状态 (doc-sync.mjs)', () => {
+      const syncRes = checkDocSync(PROJECT_ROOT);
+      docSyncInfo = {
+        status: syncRes.status,
+        hasHardDrift: syncRes.hasHardDrift,
+        deadPathsCount: syncRes.deadPaths.length,
+        commandDriftCount: syncRes.commandDrift.length,
+        gitDriftModules: syncRes.gitDrift.staleModules,
+        legacyDocsCount: syncRes.legacyDocs.count,
+        legacyDocsTotalDiscovered: syncRes.legacyDocs.totalDiscovered,
+        legacyDocsTruncated: Boolean(syncRes.legacyDocs.truncated),
+        legacyDocsOmittedCount: syncRes.legacyDocs.omittedCount || 0,
+        truthSourcesCount: syncRes.legacyDocs.truthSources.length,
+      };
+      const legacyCountText = syncRes.legacyDocs.truncated
+        ? `${syncRes.legacyDocs.count}/${syncRes.legacyDocs.totalDiscovered} 份（截断省略 ${syncRes.legacyDocs.omittedCount} 份）`
+        : `${syncRes.legacyDocs.count} 份`;
+      if (syncRes.hasHardDrift) {
+        const reasons = [];
+        if (syncRes.deadPaths.length > 0) reasons.push(`${syncRes.deadPaths.length} 处死路径`);
+        if (syncRes.commandDrift.length > 0) reasons.push(`${syncRes.commandDrift.length} 处命令漂移`);
+        if (syncRes.gitDrift.hasDrift) {
+          reasons.push(`源码改动未同步 (${syncRes.gitDrift.staleModules.join('、')})`);
+        }
+        return {
+          status: 'warn',
+          detail: `检测到文档漂移（${reasons.join('、')}），可输入 /dc-tongbu 或 /dc-sync 对齐`,
+        };
+      }
+      return `status=${syncRes.status} | 模块文档 ${syncRes.moduleDocsCount} 份 | 存量文档 ${legacyCountText} / 真相源 ${syncRes.legacyDocs.truthSources.length} 个`;
     });
   }
 
@@ -1620,9 +1706,12 @@ function main() {
           warnings,
           adapters: configuredAdapters,
           modules: configuredModules,
+          commandStyle,
+          activeCommands: activeCommandSet.all,
           isStealth,
           config: configInfo,
           codexNesting,
+          docSync: docSyncInfo,
           nestingSummary,
           fixCodex: fixCodexResult,
           checks: results,

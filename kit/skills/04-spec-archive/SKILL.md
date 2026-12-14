@@ -1,6 +1,6 @@
 ---
 name: 04-spec-archive
-description: 里程碑证据验收与归档技能。当里程碑切片全部完成时触发，展示真实运行证据与白话验收清单；确认通过后合并 specs/current/、归档提案，并自然衔接下一里程碑或 /ceshijiaofu 交付整体测试。
+description: 里程碑证据验收与归档技能。当里程碑切片全部完成时触发，展示真实运行证据与白话验收清单；确认通过后合并 specs/current/、归档提案，并自然衔接下一里程碑或 /dc-ceshijiaofu（/dc-qa）交付整体测试。
 ---
 
 # 04-spec-archive：里程碑验收与文档归档
@@ -11,7 +11,7 @@ description: 里程碑证据验收与归档技能。当里程碑切片全部完�
 
 1. **运行真实检查（禁止凭记忆编造结果）**：
    - 运行项目的真实测试命令与完整构建命令，核对 `specs/active/<slug>/plan.md` 中所有切片均已是 `- [x]`。
-   - 若当前运行过里程碑进度追踪，执行 `node .dev-coach/scripts/progress.mjs status --json` 核对里程碑任务完成度与检查点记录。
+   - 若当前运行过里程碑进度追踪，执行 `node .dev-coach/scripts/progress.mjs status --slug <slug> --json` 核对里程碑任务完成度与检查点记录。
    - 如果是界面类或 Web 应用，确保启动命令可用并给出本机访问地址。
 2. **输出证据 + 3~5 条傻瓜式验收清单**：
    - 简明列出刚才跑过的真实测试/构建结果与 `coach-verifier` 复核结论（例如：“自动测试全部通过，页面打包无报错”）。
@@ -38,20 +38,26 @@ description: 里程碑证据验收与归档技能。当里程碑切片全部完�
    ```bash
    node .dev-coach/scripts/checkpoint.mjs save "验收归档: <里程碑/功能中文名称>"
    ```
-   *(若 `.dev-coach/milestone-progress.json` 存在活跃任务，确保全部任务已标为 `done` 且记录归档 checkpoint。)*
-4. **最终结构体检**：
+   *(若 `.dev-coach/milestone-progress.json` 或 `.dev-coach/milestones/<slug>.json` 存在活跃任务，确保全部任务已通过 `update-task --slug <slug>` 标为 `done` 且记录归档 `checkpoint --slug <slug>`。)*
+4. **最终结构体检与文档同步校验**：
    ```bash
    node .dev-coach/scripts/spec-check.mjs
+   node .dev-coach/scripts/doc-sync.mjs check --json
    ```
+   - 核对 `deadPaths`、`commandDrift` 与 `gitDrift` 均已同步无漂移；若发现漂移，先补齐 `specs/current/` 与 `specs/project.md` 并保存检查点再结束归档。
 
 ---
 
-## 第三阶段：清晰引导下一步（继续下一里程碑 或 `/ceshijiaofu`）
+## 第三阶段：清晰引导下一步（继续下一里程碑 / 需求池 / 挂起里程碑 或 `/dc-ceshijiaofu` / `/dc-qa`）
 
-用轻松、清晰的语气恭喜用户完成本里程碑交付，并给出两个直白选择（带阶段标识）：
+输出下一步引导前，先只读检查两处待办来源：
+1. 查看 `specs/backlog.md` 中是否有已登记的排队需求；
+2. 运行 `node .dev-coach/scripts/progress.mjs list-milestones --json` 检查是否还有其他 `planned`、`in_progress` 或 `blocked` 里程碑（并提示可通过 `node .dev-coach/scripts/progress.mjs switch-milestone --slug <slug>` 切回继续；若本次在独立 Git worktree 完成开发，合入主干后提醒可用 `node .dev-coach/scripts/worktree.mjs remove --slug <slug>` 清理临时工作树）。
+
+用轻松、清晰的语气恭喜用户完成本里程碑交付，如有排队需求或挂起里程碑一并列出，并给出两个直白选择（带阶段标识）：
 
 > 🎉 **本里程碑已正式验收并归档！**  
 > 📍 **当前阶段**：里程碑收口完成  
 > 👉 **下一步你想怎么走？**  
-> 1. **开启下一个里程碑**：直接告诉我下一批想做的新需求或新功能，我们继续按“需求 → 原型 → 架构 → 里程碑”稳步推进；  
-> 2. **全部功能已做完，准备上线交付**：输入 `/ceshijiaofu`（Codex 也可用 `$ceshijiaofu`），由独立测试裁判做一次完整“只测不改”的交付整体测试。
+> 1. **开启下一个里程碑**：直接告诉我下一批想做的新需求或新功能（也可从 `specs/backlog.md` 需求池或挂起/并行规划中的里程碑挑选继续），我们继续按“需求 → 原型 → 架构 → 里程碑”稳步推进；  
+> 2. **全部功能已做完，准备上线交付**：输入 `/dc-ceshijiaofu` 或 `/dc-qa`（Codex 也可用 `$dc-ceshijiaofu` / `$dc-qa`），由独立测试裁判做一次完整“只测不改”的交付整体测试。

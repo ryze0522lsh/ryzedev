@@ -1,11 +1,11 @@
 ---
-name: first
-description: 首次环境体检与白话初始化配置技能。当用户输入 /first、$first，或在刚部署完开发助手准备首次配置托管模式、项目形态、里程碑管理分身与进度同步偏好时触发。
+name: dc-init
+description: 首次环境体检与白话初始化配置技能。当用户输入 /dc-init、$dc-init，或在刚部署完开发助手准备首次配置托管模式、项目形态、指令风格（拼音/英文/双套并行）、里程碑管理分身与进度同步偏好时触发。
 ---
 
-# first：首次环境体检与白话初始化配置
+# dc-init：首次环境体检与白话初始化配置
 
-> 定位：在用户把开发助手部署到项目后，通过 `/first`（Codex 用 `$first`）完成一次**看得懂的一键体检 + 白话配置 + 自然开工**，无需记忆任何底层参数或手动改配置文件。
+> 定位：在用户把开发助手部署到项目后，通过统一入口 `/dc-init`（Codex 用 `$dc-init`）完成一次**看得懂的一键体检 + 白话配置 + 指令风格选定 + 自然开工**，无需记忆任何底层参数或手动改配置文件。
 
 ## 执行步骤
 
@@ -18,16 +18,16 @@ description: 首次环境体检与白话初始化配置技能。当用户输入 
    ```
 2. 根据真实输出，用 **3~5 句通俗大白话**（加清晰状态图标）向用户汇报体检卡片：
    - **基础环境**：Node.js（>=18）与 Git 是否就绪、当前仓库状态。
-   - **项目类型与当前模式**：全新项目（`new`）还是已有代码项目（`existing`），以及当前托管方式（`managed` 完整接入 / `stealth` 本机隐身）。
+   - **项目类型与当前模式**：全新项目（`new`）还是已有代码项目（`existing`），以及当前托管方式（`managed` 完整接入 / `stealth` 本机隐身）与当前指令风格（默认 `both` 双套并行）。
    - **套件与分身完整性**：规则、技能、命令、工具脚本及 4 个子分身角色（`coach-manager`、`coach-explorer`、`coach-worker`、`coach-verifier`）是否齐备。
    - **多端协作嵌套就绪度**：
-     - **Codex**：检查 `.codex/config.toml` 是否已启用 `multi_agent = true`、`max_depth >= 2`、`max_concurrent_threads_per_session >= 6` 及 `[agents.coach-manager]`。若尚未升级，用人话提示：“当前 Codex 还没打开两层分身协作，稍后确认后我可以帮你一键安全升级配置，不会动你原有的其他设置。”
+     - **Codex**：检查 `.codex/config.toml` 是否已启用 `multi_agent_v2 = true`、`max_depth >= 2`、`max_concurrent_threads_per_session >= 6` 及 `[agents.coach-manager]`。若尚未升级，用人话提示：“当前 Codex 还没打开两层分身协作，稍后确认后我可以帮你一键安全升级配置，不会动你原有的其他设置。”
      - **Cursor**：说明 Cursor 桌面端原生支持 `coach-manager` 一层嵌套协作；若在命令行版（Cursor CLI）运行，会自动静默切为波次扁平推进，不卡顿不报错。
 3. 若 `doctor.mjs` 报告套件文件缺失或异常，先给出明确修复方式（如运行 `node .dev-coach/scripts/update.mjs --force` 或重新运行 `bootstrap.mjs`）并在修复后再继续。
 
 ---
 
-### 第 2 步：白话初始配置（带 `(推荐)` 选项，一次不超过 4 题）
+### 第 2 步：白话初始配置（带 `(推荐)` 选项，一次讲清）
 
 向用户一次性抛出精简清晰的选择题（若某项在接续接管或已有配置中已明确，可标出当前值让用户一键确认“全按推荐的来”）：
 
@@ -39,13 +39,17 @@ description: 首次环境体检与白话初始化配置技能。当用户输入 
 3. **开发助手怎么存放自己的配置？（托管模式）**
    - A. `(推荐)` **完整接入（`managed`）**：适合自己新建或自己维护的项目，规则直接写入项目文档（已有 `stealth` 隐身接管项目默认保留 `stealth`）。
    - B. **本机隐身模式（`stealth`）**：接手他人或团队仓库时推荐，助手文件只留在本机隐藏，不改动原 `.gitignore` 与原 `AGENTS.md`。
-4. **写代码阶段要不要启用“里程碑分身管家（`coach-manager`）”与进度播报？**
+4. **后续日常快捷指令你想保留哪一套？（均统一以 `dc-` 开头）**
+   - A. `(推荐)` **拼音顺口版（`pinyin`）**：只保留 `/dc-init`、`/dc-jiexufenxi`、`/dc-jiexukaifa`、`/dc-tongbu`、`/dc-ceshijiaofu`、`/dc-gengxin`（共 6 个，敲 `/dc-` 列表最清爽）。
+   - B. **英文短词版（`en`）**：只保留 `/dc-init`、`/dc-analyze`、`/dc-takeover`、`/dc-sync`、`/dc-qa`、`/dc-update`（共 6 个，简短统一）。
+   - C. **中英双套并行（`both`）**：同时保留拼音与英文两套（共 11 个，怎么敲都能补全）。
+5. **写代码阶段要不要启用“里程碑分身管家（`coach-manager`）”与进度播报？**
    - A. `(推荐)` **开启里程碑管家 + 按波次播报（`wave`）**：需求/原型/架构/里程碑都在主对话里讨论清楚；确认开工后，由 `coach-manager` 统筹编码与测试，主对话保持清爽，每推进完一波只播报精简进度。
    - B. **开启管家，平时手动查进度（`manual`）**：推进期间尽量少打扰，想看进度时问我或打开本地看板查看。
    - C. **不开启分身管家 / 关闭自动播报（`off`）**：在主会话按波次顺序稳步推进，适合极简小改动。
 
 *(若体检发现 `.codex/config.toml` 尚未支持 `max_depth >= 2` / `coach-manager`，附加一个明确确认项：)*
-5. **是否顺便帮您安全升级 `.codex/config.toml` 以支持两层分身协作？**
+6. **是否顺便帮您安全升级 `.codex/config.toml` 以支持两层分身协作？**
    - A. `(推荐)` **确认安全升级**（运行 `doctor.mjs --fix-codex`，保留您原有的其他自定义配置）
    - B. **暂不修改 `.codex/config.toml`**（后续推进开发时将自动按兼容方式执行）
 
@@ -53,17 +57,20 @@ description: 首次环境体检与白话初始化配置技能。当用户输入 
 
 ### 第 3 步：持久化落盘与骨架同步
 
-1. **写入 `.dev-coach/config.json`**：
+1. **写入 `.dev-coach/config.json` 并同步切换本地指令风格**：
    ```bash
    node .dev-coach/scripts/progress.mjs init-config \
      --mode <managed|stealth> \
      --category <ui|non-ui> \
+     --command-style <pinyin|en|both> \
      --manager <true|false> \
      --sync <wave|manual|off> \
      --project-name "<项目名称>" \
      --project-type <new|existing> \
      --json
    ```
+   - `init-config` 会自动调用本地零依赖同步逻辑，按你选定的 `--command-style` 即时更新 Cursor/Codex 本地命令与技能目录，并清理未选中的那一套。
+   - 以后无论何时想换另一套指令，都可以离线重跑 `/dc-init`，或直接执行 `node .dev-coach/scripts/command-style.mjs --set <pinyin|en|both>` 无损互切。
 2. **按需同步托管模式与 Codex 配置**：
    - 若用户切换了 `managed` ↔ `stealth` 且项目已接入 `continue.mjs`（存在 `.dev-coach/continue-state.json`），执行：
      ```bash
@@ -76,13 +83,13 @@ description: 首次环境体检与白话初始化配置技能。当用户输入 
      （严禁未经用户确认覆盖已有自定义 `.codex/config.toml`。）
 3. **同步项目总览 `specs/project.md`**：
    - 更新 `specs/project.md` 中的**项目名称**与**项目形态**（`界面类` / `非界面类`），严禁修改任何业务源码。
-4. **复核体检**：再次运行 `node .dev-coach/scripts/doctor.mjs --json` 确认配置落地无误。
+4. **复核体检**：再次运行 `node .dev-coach/scripts/doctor.mjs --json` 确认配置落地与所选指令风格检查全部通过。
 
 ---
 
 ### 第 4 步：自然衔接开工与实时看板提示
 
-向用户输出一段简洁的完成提示（附带阶段标记与实时看板提示）：
+向用户输出一段简洁的完成提示（附带已生效的 `dc-` 指令速查、阶段标记与实时看板提示）：
 
 - 提示可选可视化看板：运行 `node .dev-coach/scripts/board.mjs` 即可在浏览器打开自动每 2 秒刷新一次的实时进度面板（`http://127.0.0.1:4173`）。
 - 根据 `projectType` 自然过渡到下一技能（不让用户自己找命令）：

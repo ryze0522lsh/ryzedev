@@ -24,7 +24,11 @@ description: 科学排障与最小修复技能。当用户反馈报错、白屏�
      node .dev-coach/scripts/progress.mjs alert --level breaker --message "<白话卡点简述>" --json
      ```
      然后用大白话告诉用户卡住的原因，并提示可以用 `07-time-machine` 回退到修复前的安全状态。
-5. **保存检查点并汇报证据**：
-   - 修复通过后执行：`node .dev-coach/scripts/checkpoint.mjs save "修复问题: <白话问题简述>"`。
-   - 若本轮修复源于 `/ceshijiaofu` 缺陷单确认后的回流修复，只修复用户确认的缺陷项，并在验证通过后提醒用户可新开干净会话再运行 `/ceshijiaofu`（`$ceshijiaofu`）做一次复测。
+5. **同步规格文档、保存检查点并汇报证据**：
+   - 若本次修 Bug 改变了软件的**对外行为、参数/接口约定、运行命令或模块结构**，在保存检查点前同步更新受影响的 `specs/current/<模块>.md` 与 `specs/project.md`，并运行文档同步检查确认无漂移：
+     ```bash
+     node .dev-coach/scripts/doc-sync.mjs check --json
+     ```
+   - 修复通过且文档对齐后执行：`node .dev-coach/scripts/checkpoint.mjs save "修复问题: <白话问题简述>"`。
+   - 若本轮修复源于 `/dc-ceshijiaofu`（或 `/dc-qa`）缺陷单确认后的回流修复，只修复用户确认的缺陷项，并在验证通过后提醒用户可新开干净会话再运行 `/dc-ceshijiaofu` 或 `/dc-qa`（Codex 用 `$dc-ceshijiaofu` / `$dc-qa`）做一次复测。
    - 用精简人话说明（附阶段提示）：**原来为什么出错、这次修了哪里、实测什么结果**，请用户再点一下确认。

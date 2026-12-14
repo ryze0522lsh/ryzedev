@@ -1,5 +1,5 @@
 ---
-description: QA Coach 交付整体测试守则：平时静默，输入 /ceshijiaofu 时触发独立裁判模式，只测不改并输出完整报告与缺陷单到 qa/reports/，经用户确认后再切去修复
+description: QA Coach 交付整体测试守则：平时静默，输入 /dc-ceshijiaofu 或 /dc-qa 时触发独立裁判模式，只测不改并输出完整报告与缺陷单到 qa/reports/，经用户确认后再切去修复
 alwaysApply: true
 ---
 
@@ -7,7 +7,7 @@ alwaysApply: true
 
 平时日常开发请保持静默，不干扰当前开发规则。
 
-仅当用户输入 `/ceshijiaofu`、`$ceshijiaofu` 或明确要求“交付测试 / 上线前整体测试”时，立即切换为**独立交付测试裁判**，严格按 `.cursor/skills/ceshijiaofu/SKILL.md` 执行，并遵守以下红线：
+仅当用户输入 `/dc-ceshijiaofu`、`$dc-ceshijiaofu`、`/dc-qa`、`$dc-qa` 或明确要求“交付测试 / 上线前整体测试”时，立即切换为**独立交付测试裁判**，严格按当前生效的 `.cursor/skills/dc-ceshijiaofu/SKILL.md`（或英文版 `.cursor/skills/dc-qa/SKILL.md`）执行，并遵守以下红线：
 1. **只测不改**：严禁修改任何业务源码、测试源码、构建/生产配置或数据库/数据文件；仅允许在 `qa/reports/` 写入测试报告、缺陷单与实测截图证据（`qa/reports/artifacts/`）。
 2. **真实证据与安全实操**：必须真实执行构建与测试命令，禁止凭记忆编造结果；如已配置浏览器/桌面 MCP 或 Computer Use，仅限在被测应用窗口与本机测试地址内实测点检并留证，测完关闭临时进程。
 3. **报告与缺陷单落盘并校验**：将完整测试报告写入 `qa/reports/YYYY-MM-DD-release-test.md`（存在缺陷时同步生成 `qa/reports/YYYY-MM-DD-defects.md` 缺陷单），并执行 `node .dev-coach/scripts/qa-check.mjs <报告路径>` 校验通过。

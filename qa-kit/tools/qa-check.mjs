@@ -210,7 +210,7 @@ function main() {
   const passErrors = [];
   if (opts.requirePass) {
     if (!hasReport && skeletonErrors.length === 0) {
-      passErrors.push('门禁拦截：尚未生成任何交付测试报告，请先执行 /ceshijiaofu');
+      passErrors.push('门禁拦截：尚未生成任何交付测试报告，请先执行 /dc-ceshijiaofu（或 /dc-qa）');
     } else if (inspection) {
       if (inspection.conclusion && inspection.conclusion !== '建议交付') {
         passErrors.push(`门禁拦截：当前结论为“${inspection.conclusion}”，未达到“建议交付”标准`);
@@ -256,8 +256,8 @@ function main() {
   if (!hasReport && skeletonErrors.length === 0) {
     console.log(
       opts.requirePass
-        ? '❌ 当前尚未生成交付测试报告，门禁未通过（请先输入 /ceshijiaofu 运行交付测试）。'
-        : 'ℹ️ 当前 qa/reports/ 下还没有交付测试报告，输入 /ceshijiaofu 即可生成首份报告。'
+        ? '❌ 当前尚未生成交付测试报告，门禁未通过（请先输入 /dc-ceshijiaofu 或 /dc-qa 运行交付测试）。'
+        : 'ℹ️ 当前 qa/reports/ 下还没有交付测试报告，输入 /dc-ceshijiaofu 或 /dc-qa 即可生成首份报告。'
     );
   } else if (hasReport && inspection) {
     const structText = inspection.valid ? '结构完整' : '结构/结论异常';

@@ -460,7 +460,14 @@ function main() {
     }
 
     const targetSlug = positional[0];
-    if (targetSlug && !/^[a-zA-Z0-9._-]+$/.test(targetSlug)) {
+    if (
+      targetSlug !== undefined &&
+      (!/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(targetSlug) ||
+        targetSlug === '.' ||
+        targetSlug === '..' ||
+        targetSlug.includes('..') ||
+        targetSlug.endsWith('.'))
+    ) {
       throw new Error(`非法的功能标识：${targetSlug}`);
     }
 
