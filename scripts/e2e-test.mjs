@@ -524,6 +524,29 @@ async function runExistingSteps(tmpRoot, cloneSource) {
     assert.equal(docAfterFirst.config.initialized, true);
     assert.equal(docAfterFirst.warnings, 0);
 
+    // doctor --target：从项目外目录指定 --target 校验应通过，非法目标目录应失败
+    const docByTarget = JSON.parse(
+      run(
+        process.execPath,
+        [path.join(newProj, '.dev-coach/scripts/doctor.mjs'), '--target', newProj, '--json'],
+        tmpRoot
+      )
+    );
+    assert.equal(docByTarget.ok, true);
+    assert.equal(docByTarget.warnings, 0);
+    run(
+      process.execPath,
+      [path.join(newProj, '.dev-coach/scripts/doctor.mjs'), '--target', path.join(tmpRoot, 'missing-dir'), '--json'],
+      tmpRoot,
+      true
+    );
+    run(
+      process.execPath,
+      [path.join(newProj, '.dev-coach/scripts/doctor.mjs'), '--target'],
+      tmpRoot,
+      true
+    );
+
     // doctor 负向校验：缺失 first 命令或 coach-manager 必须报错，恢复后通过
     const savedFirstCmd = fs.readFileSync(path.join(newProj, '.cursor/commands/first.md'));
     fs.rmSync(path.join(newProj, '.cursor/commands/first.md'));

@@ -562,7 +562,7 @@ check('工具脚本 --help CLI 冒烟检查', () => {
       stdio: ['ignore', 'pipe', 'pipe'],
     });
     if (rel === 'kit/tools/doctor.mjs') {
-      for (const flag of ['--json', '--fix-codex']) {
+      for (const flag of ['--target', '--json', '--fix-codex']) {
         if (!out.includes(flag)) {
           throw new Error(`kit/tools/doctor.mjs --help 缺少参数说明: ${flag}`);
         }

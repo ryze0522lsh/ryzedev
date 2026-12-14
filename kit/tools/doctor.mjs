@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 
-const PROJECT_ROOT = process.cwd();
+let PROJECT_ROOT = process.cwd();
 const VALID_ADAPTERS = new Set(['cursor', 'codex']);
 const VALID_MODULES = new Set(['dev', 'qa']);
 
@@ -1026,33 +1026,52 @@ function detectStealthMode(stateObj) {
 }
 
 function printHelp() {
-  console.log('用法: node .dev-coach/scripts/doctor.mjs [--json] [--fix-codex] [--help]');
-  console.log('检查当前项目空间的 Node.js、Git、配置状态、多 Agent 嵌套就绪度与 Cursor/Codex 适配完整性。');
+  console.log('用法: node .dev-coach/scripts/doctor.mjs [--target <目录>] [--json] [--fix-codex] [--help]');
+  console.log('检查指定项目空间的 Node.js、Git、配置状态、多 Agent 嵌套就绪度与 Cursor/Codex 适配完整性。');
   console.log('');
   console.log('选项:');
-  console.log('  --json       以机器可读 JSON 格式输出体检结果');
-  console.log('  --fix-codex  无损补齐 .codex/config.toml 的 2 层嵌套与 coach-manager 配置（保留现有自定义项）');
-  console.log('  --help       显示帮助说明');
+  console.log('  --target <目录>  指定待体检的项目根目录（默认为当前工作目录）');
+  console.log('  --json           以机器可读 JSON 格式输出体检结果');
+  console.log('  --fix-codex      无损补齐 .codex/config.toml 的 2 层嵌套与 coach-manager 配置（保留现有自定义项）');
+  console.log('  --help           显示帮助说明');
 }
 
 function parseCliArgs(argv) {
   let asJson = false;
   let fixCodex = false;
   let help = false;
+  let target = '';
+  let error = '';
   const unknown = [];
 
-  for (const arg of argv) {
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
     if (arg === '--help' || arg === '-h') {
       help = true;
     } else if (arg === '--json') {
       asJson = true;
     } else if (arg === '--fix-codex') {
       fixCodex = true;
+    } else if (arg === '--target') {
+      const next = argv[i + 1];
+      if (!next || next.startsWith('-')) {
+        error = '--target 缺少有效目录路径';
+      } else {
+        target = next;
+        i += 1;
+      }
+    } else if (arg.startsWith('--target=')) {
+      const val = arg.slice('--target='.length).trim();
+      if (!val) {
+        error = '--target 缺少有效目录路径';
+      } else {
+        target = val;
+      }
     } else {
       unknown.push(arg);
     }
   }
-  return { asJson, fixCodex, help, unknown };
+  return { asJson, fixCodex, help, target, error, unknown };
 }
 
 function assertExists(relPath) {
@@ -1137,6 +1156,14 @@ function main() {
     printHelp();
     process.exit(0);
   }
+  if (cli.error) {
+    if (cli.asJson) {
+      console.log(JSON.stringify({ ok: false, error: cli.error }, null, 2));
+    } else {
+      console.error(`❌ ${cli.error}`);
+    }
+    process.exit(1);
+  }
   if (cli.unknown.length > 0) {
     const errMsg = `未知参数: ${cli.unknown.join(' ')}（使用 --help 查看用法）`;
     if (cli.asJson) {
@@ -1145,6 +1172,19 @@ function main() {
       console.error(`❌ ${errMsg}`);
     }
     process.exit(1);
+  }
+  if (cli.target) {
+    const resolvedTarget = path.resolve(cli.target);
+    if (!fs.existsSync(resolvedTarget) || !fs.statSync(resolvedTarget).isDirectory()) {
+      const errMsg = `目标项目目录不存在或不是有效目录: ${resolvedTarget}`;
+      if (cli.asJson) {
+        console.log(JSON.stringify({ ok: false, error: errMsg }, null, 2));
+      } else {
+        console.error(`❌ ${errMsg}`);
+      }
+      process.exit(1);
+    }
+    PROJECT_ROOT = resolvedTarget;
   }
 
   let fixCodexResult = null;

@@ -106,3 +106,4 @@ node .dev-coach/scripts/spec-check.mjs <slug> --stage apply --require-approved -
 1. 确保 `coach-verifier`（或全量真实测试与构建命令）已通过且无越界改动。
 2. 运行 `node .dev-coach/scripts/progress.mjs status --json` 核对进度已达 100%。
 3. 立即过渡到 **`04-spec-archive`**，向用户呈现真实证据与白话验收清单。
+4. **试玩/预览链接规范**：严禁把自测时拉起但已关闭的临时本地端口链接（如已退出的 `http://127.0.0.1:xxxx`）贴给用户；仅当本地预览服务确实保持常驻运行时才提供可点击访问链接，否则必须给出可直接执行的启动/预览命令（如 `npm run preview` / `npm run dev`）或可直接双击打开的本地文件路径。
