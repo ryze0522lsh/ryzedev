@@ -33,6 +33,8 @@ function isValidSlug(slug) {
 const VALID_MODES = new Set(['managed', 'stealth']);
 const VALID_CATEGORIES = new Set(['ui', 'non-ui']);
 const VALID_PROJECT_TYPES = new Set(['new', 'existing']);
+const VALID_LAYOUT_STYLES = new Set(['en', 'zh']);
+const DEFAULT_LAYOUT_STYLE = 'en';
 const VALID_SYNC_MODES = new Set(['wave', 'manual', 'off']);
 const VALID_EXECUTION_MODES = new Set(['manager-nested', 'flat-fallback']);
 const VALID_TASK_STATUSES = new Set(['pending', 'in_progress', 'done', 'blocked']);
@@ -59,8 +61,9 @@ function printHelp() {
   console.log('管理 .dev-coach/config.json 初始配置与 .dev-coach/milestone-progress.json 里程碑实时进度。');
   console.log('');
   console.log('子命令:');
-  console.log('  init-config      [--mode managed|stealth] [--category ui|non-ui] [--command-style pinyin|en|both]');
-  console.log('                   [--agents cursor|codex|cursor,codex] [--manager true|false] [--sync wave|manual|off]');
+  console.log('  init-config      [--mode managed|stealth] [--category ui|non-ui] [--layout-style en|zh]');
+  console.log('                   [--command-style pinyin|en|both] [--agents cursor|codex|cursor,codex]');
+  console.log('                   [--manager true|false] [--sync wave|manual|off]');
   console.log('                   [--project-name "..."] [--project-type new|existing] [--poll-ms <N>] [--json]');
   console.log('  get-config       [--json]');
   console.log('  init-milestone   --slug <slug> --id <M1> --title "<标题>" [--mode manager-nested|flat-fallback]');
@@ -679,6 +682,7 @@ function buildDefaultConfig() {
       : path.basename(PROJECT_ROOT),
     projectType: stateType,
     projectCategory: 'non-ui',
+    layoutStyle: DEFAULT_LAYOUT_STYLE,
     adapters: defaultAdapters,
     commandStyle: stateCommandStyle,
     managerEnabled: true,
@@ -692,6 +696,7 @@ function buildDefaultConfig() {
 function sanitizeConfig(raw, defaults = buildDefaultConfig()) {
   const src = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
   const rawStyle = typeof src.commandStyle === 'string' ? src.commandStyle.trim().toLowerCase() : '';
+  const rawLayoutStyle = typeof src.layoutStyle === 'string' ? src.layoutStyle.trim().toLowerCase() : '';
   const rawAdapters = Array.isArray(src.adapters)
     ? ['cursor', 'codex'].filter((a) =>
         src.adapters.map((x) => String(x).trim().toLowerCase()).filter((x) => VALID_ADAPTERS.has(x)).includes(a)
@@ -707,6 +712,7 @@ function sanitizeConfig(raw, defaults = buildDefaultConfig()) {
         : defaults.projectName,
     projectType: VALID_PROJECT_TYPES.has(src.projectType) ? src.projectType : defaults.projectType,
     projectCategory: VALID_CATEGORIES.has(src.projectCategory) ? src.projectCategory : defaults.projectCategory,
+    layoutStyle: VALID_LAYOUT_STYLES.has(rawLayoutStyle) ? rawLayoutStyle : defaults.layoutStyle,
     adapters: rawAdapters.length > 0 ? rawAdapters : defaults.adapters,
     commandStyle: VALID_COMMAND_STYLES.has(rawStyle) ? rawStyle : defaults.commandStyle,
     managerEnabled:
@@ -842,6 +848,7 @@ function handleInitConfig(args) {
   const allowed = new Set([
     '--mode',
     '--category',
+    '--layout-style',
     '--agents',
     '--command-style',
     '--manager',
@@ -864,6 +871,14 @@ function handleInitConfig(args) {
   }
   if (opts['--category'] !== undefined && !VALID_CATEGORIES.has(opts['--category'])) {
     throw new Error('--category 必须为 ui 或 non-ui');
+  }
+  let parsedLayoutStyle;
+  if (opts['--layout-style'] !== undefined) {
+    const normLayout = opts['--layout-style'].trim().toLowerCase();
+    if (!VALID_LAYOUT_STYLES.has(normLayout)) {
+      throw new Error('--layout-style 必须为 en 或 zh');
+    }
+    parsedLayoutStyle = normLayout;
   }
   const parsedAdapters =
     opts['--agents'] !== undefined ? parseAdaptersList(opts['--agents']) : undefined;
@@ -897,6 +912,7 @@ function handleInitConfig(args) {
 
     if (opts['--mode'] !== undefined) base.mode = opts['--mode'];
     if (opts['--category'] !== undefined) base.projectCategory = opts['--category'];
+    if (parsedLayoutStyle !== undefined) base.layoutStyle = parsedLayoutStyle;
     if (parsedAdapters !== undefined) base.adapters = parsedAdapters;
     if (parsedCommandStyle !== undefined) base.commandStyle = parsedCommandStyle;
     if (parsedManager !== undefined) base.managerEnabled = parsedManager;
@@ -912,6 +928,7 @@ function handleInitConfig(args) {
       projectName: base.projectName,
       projectType: base.projectType,
       projectCategory: base.projectCategory,
+      layoutStyle: base.layoutStyle,
       adapters: base.adapters,
       commandStyle: base.commandStyle,
       managerEnabled: Boolean(base.managerEnabled),

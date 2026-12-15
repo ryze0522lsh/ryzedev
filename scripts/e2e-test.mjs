@@ -3289,6 +3289,117 @@ async function runExistingSteps(tmpRoot, cloneSource) {
     assert.equal(moveNormalRes.warning, undefined);
     assert.ok(!fs.existsSync(path.join(managedDowngradeProj, 'OLD_NOTES.md')), 'move 模式必须移走原旧文件');
 
+    // 12e. 回归断言：--layout-style en/zh 持久化与校验 + --include-retired 支持目录与单文件（0 残留旧说明目录）及无损还原
+    const layoutAndRetiredProj = path.join(tmpRoot, 'layout-and-retired-proj');
+    fs.mkdirSync(path.join(layoutAndRetiredProj, '旧说明'), { recursive: true });
+    fs.mkdirSync(path.join(layoutAndRetiredProj, 'scripts'), { recursive: true });
+    fs.mkdirSync(path.join(layoutAndRetiredProj, 'temp_tasks/old-run'), { recursive: true });
+    fs.writeFileSync(path.join(layoutAndRetiredProj, '旧说明/README.md'), '# Legacy Dir Readme\n', 'utf8');
+    fs.writeFileSync(path.join(layoutAndRetiredProj, '旧说明/25-wsl.md'), '# WSL Legacy Doc\n', 'utf8');
+    fs.writeFileSync(
+      path.join(layoutAndRetiredProj, 'scripts/wsl-dev.json'),
+      JSON.stringify({ guide: '旧说明/25-wsl.md' }, null, 2) + '\n',
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(layoutAndRetiredProj, 'temp_tasks/old-run/check.py'),
+      'DOC = "旧说明/README.md"\nprint(DOC)\n',
+      'utf8'
+    );
+
+    run(process.execPath, [path.join(REPO_ROOT, 'scripts/bootstrap.mjs'), '--target', layoutAndRetiredProj, '--agents', 'codex'], tmpRoot);
+
+    const zhCfgRes = JSON.parse(
+      run(
+        process.execPath,
+        [
+          '.dev-coach/scripts/progress.mjs',
+          'init-config',
+          '--mode',
+          'managed',
+          '--category',
+          'non-ui',
+          '--layout-style',
+          'zh',
+          '--agents',
+          'codex',
+          '--command-style',
+          'pinyin',
+          '--project-type',
+          'existing',
+          '--json',
+        ],
+        layoutAndRetiredProj
+      )
+    );
+    assert.equal(zhCfgRes.ok, true);
+    assert.equal(zhCfgRes.layoutStyle, 'zh');
+
+    const enCfgRes = JSON.parse(
+      run(
+        process.execPath,
+        ['.dev-coach/scripts/progress.mjs', 'init-config', '--layout-style', 'en', '--json'],
+        layoutAndRetiredProj
+      )
+    );
+    assert.equal(enCfgRes.ok, true);
+    assert.equal(enCfgRes.layoutStyle, 'en');
+    const persistedCfg = JSON.parse(
+      run(process.execPath, ['.dev-coach/scripts/progress.mjs', 'get-config', '--json'], layoutAndRetiredProj)
+    );
+    assert.equal(persistedCfg.layoutStyle, 'en');
+
+    const badLayoutOut = run(
+      process.execPath,
+      ['.dev-coach/scripts/progress.mjs', 'init-config', '--layout-style', 'jp', '--json'],
+      layoutAndRetiredProj,
+      true
+    );
+    assert.ok(badLayoutOut.includes('--layout-style'), `非法 --layout-style 应被拒绝，实际: ${badLayoutOut}`);
+
+    const preRetiredScan = JSON.parse(
+      run(process.execPath, ['.dev-coach/scripts/legacy-archive.mjs', 'scan', '--json'], layoutAndRetiredProj)
+    );
+    assert.ok(
+      preRetiredScan.protectedByReference.some((p) => p.path === '旧说明/25-wsl.md') &&
+        preRetiredScan.protectedByReference.some((p) => p.path === '旧说明/README.md'),
+      '未传入 --include-retired 时，退役脚本引用的旧文档应出现在 protectedByReference'
+    );
+
+    const zeroLeftoverRes = JSON.parse(
+      run(
+        process.execPath,
+        [
+          '.dev-coach/scripts/legacy-archive.mjs',
+          'archive',
+          '--mode',
+          'move',
+          '--include-retired',
+          'scripts/wsl-dev.json,temp_tasks/old-run',
+          '--json',
+        ],
+        layoutAndRetiredProj
+      )
+    );
+    assert.equal(zeroLeftoverRes.ok, true);
+    assert.equal(zeroLeftoverRes.mode, 'move');
+    assert.equal(zeroLeftoverRes.downgradedFromRecommended, false);
+    assert.equal(zeroLeftoverRes.zeroLeftoverDocDirs, true);
+    assert.deepEqual(zeroLeftoverRes.remainingDocDirs, []);
+    assert.ok(!fs.existsSync(path.join(layoutAndRetiredProj, '旧说明')), '旧说明目录应被完全清空并删除');
+    assert.ok(!fs.existsSync(path.join(layoutAndRetiredProj, 'scripts/wsl-dev.json')), '退役单文件应一并移入归档');
+    assert.ok(!fs.existsSync(path.join(layoutAndRetiredProj, 'temp_tasks/old-run')), '退役目录应一并移入归档');
+
+    const restoreRetiredRes = JSON.parse(
+      run(process.execPath, ['.dev-coach/scripts/legacy-archive.mjs', 'restore', '--json'], layoutAndRetiredProj)
+    );
+    assert.equal(restoreRetiredRes.ok, true);
+    assert.equal(restoreRetiredRes.verifiedSha256, true);
+    assert.ok(fs.existsSync(path.join(layoutAndRetiredProj, '旧说明/README.md')));
+    assert.ok(fs.existsSync(path.join(layoutAndRetiredProj, '旧说明/25-wsl.md')));
+    assert.ok(fs.existsSync(path.join(layoutAndRetiredProj, 'scripts/wsl-dev.json')));
+    assert.ok(fs.existsSync(path.join(layoutAndRetiredProj, 'temp_tasks/old-run/check.py')));
+
     console.log('✅ 12. 旧文档安全归档 (legacy-archive.mjs) 扫描/引用拦截/移动复制/排除/还原 E2E 测试通过');
 }
 

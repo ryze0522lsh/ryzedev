@@ -240,9 +240,15 @@ export function detectArchiveMode(targetDir) {
   return 'move';
 }
 
-function collectCodeCorpus(resolvedRoot) {
+function collectCodeCorpus(resolvedRoot, excludePaths = []) {
   const corpus = [];
   const visitedDirs = new Set();
+  const excludeNorms = [...new Set((excludePaths || []).map(normalizeRel).filter(Boolean))];
+  const isExcludedFromCorpus = (relPath) => {
+    const norm = normalizeRel(relPath);
+    if (!norm || excludeNorms.length === 0) return false;
+    return excludeNorms.some((ex) => norm === ex || norm.startsWith(`${ex}/`));
+  };
 
   function walk(dirAbs, depth) {
     if (depth > MAX_SUBDIR_DEPTH || visitedDirs.size >= MAX_WALK_DIRS) return;
@@ -275,6 +281,9 @@ function collectCodeCorpus(resolvedRoot) {
       }
       if (lst.isSymbolicLink()) continue;
 
+      const rel = normalizeRel(path.relative(resolvedRoot, full));
+      if (isExcludedFromCorpus(rel)) continue;
+
       if (lst.isDirectory()) {
         if (KIT_INFRA_DIRS.has(entry.name) || RUNTIME_ARTIFACT_DIRS.has(entry.name)) continue;
         if (entry.name.startsWith('.') && entry.name !== '.github') continue;
@@ -305,7 +314,6 @@ function collectCodeCorpus(resolvedRoot) {
       }
       if (!isTextBuffer(buf)) continue;
 
-      const rel = normalizeRel(path.relative(resolvedRoot, full));
       const isExec = EXEC_CODE_EXT_RE.test(entry.name) || isRootLauncher;
       corpus.push({
         rel,
@@ -572,6 +580,9 @@ export function scanLegacy(targetDir, options = {}) {
 
   const recommendedMode = detectArchiveMode(resolvedRoot);
   const mode = options.mode || recommendedMode;
+  const ignoreRefsFrom = Array.isArray(options.ignoreRefsFrom)
+    ? options.ignoreRefsFrom.map(normalizeRel).filter(Boolean)
+    : [];
 
   const conflictRules = [];
   const legacyDocs = [];
@@ -831,7 +842,7 @@ export function scanLegacy(targetDir, options = {}) {
   }
 
   // Hardcoded code reference scan
-  const corpus = collectCodeCorpus(resolvedRoot);
+  const corpus = collectCodeCorpus(resolvedRoot, ignoreRefsFrom);
   const protectedByReference = [];
   const protectedSeen = new Set();
 
@@ -1222,6 +1233,23 @@ function assertSafeArchiveRoot(resolvedRoot) {
   }
 }
 
+function computeRemainingDocDirs(resolvedRoot, pureDocDirs) {
+  const remainingDocDirs = [];
+  for (const d of pureDocDirs || []) {
+    const dirAbs = path.join(resolvedRoot, d.path);
+    try {
+      const lst = fs.lstatSync(dirAbs);
+      if (!lst.isSymbolicLink() && lst.isDirectory()) {
+        const entries = fs.readdirSync(dirAbs);
+        remainingDocDirs.push({ path: d.path, remainingCount: entries.length });
+      }
+    } catch {
+      // already removed
+    }
+  }
+  return remainingDocDirs;
+}
+
 export function archiveLegacy(targetDir, options = {}) {
   const resolvedRoot = path.resolve(targetDir || process.cwd());
   assertSafeArchiveRoot(resolvedRoot);
@@ -1235,9 +1263,10 @@ export function archiveLegacy(targetDir, options = {}) {
     ? '当前项目为 managed 模式（自动推荐 move），但本次显式使用了 --mode copy，原路径旧文件未被移动整理；如需真正整理旧文件，请改用 --mode move。'
     : null;
 
-  const scan = scanLegacy(resolvedRoot, { mode });
   const skipList = (options.skip || []).map(normalizeRel).filter(Boolean);
   const includeRetired = (options.includeRetired || []).map(normalizeRel).filter(Boolean);
+  const ignoreRefsFrom = includeRetired.filter((p) => p !== 'all' && p !== '*');
+  const scan = scanLegacy(resolvedRoot, { mode, ignoreRefsFrom });
 
   const selectedMap = new Map();
   const addCandidate = (relPath, category) => {
@@ -1257,7 +1286,7 @@ export function archiveLegacy(targetDir, options = {}) {
   }
 
   if (includeRetired.length > 0) {
-    const corpus = collectCodeCorpus(resolvedRoot);
+    const corpus = collectCodeCorpus(resolvedRoot, ignoreRefsFrom);
     const referencedRetiredSet = new Set(
       scan.retiredCandidates.filter((c) => c.referencedByCode).map((c) => c.path)
     );
@@ -1295,7 +1324,7 @@ export function archiveLegacy(targetDir, options = {}) {
       }
 
       if (!isSafeRelativeTarget(req)) {
-        throw new Error(`非法的 --include-retired 目录路径: ${req}`);
+        throw new Error(`非法的 --include-retired 路径: ${req}`);
       }
       const segs = req.split('/');
       if (segs.some((s) => KIT_INFRA_DIRS.has(s) || RUNTIME_ARTIFACT_DIRS.has(s) || s.startsWith('.'))) {
@@ -1311,13 +1340,19 @@ export function archiveLegacy(targetDir, options = {}) {
       } catch {
         continue;
       }
-      if (reqLst.isSymbolicLink() || !reqLst.isDirectory()) continue;
-      if (isSkippedPath(req, skipList)) continue;
-      const dirRefs = findReferencingFiles(buildDirRefRegexes(req), corpus, false);
-      if (dirRefs.length > 0) continue;
-      const files = collectFilesInRetiredDir(reqAbs, resolvedRoot, corpus, referencedRetiredSet);
-      for (const f of files) {
-        addCandidate(f.originalPath, f.category);
+      if (reqLst.isSymbolicLink() || isSkippedPath(req, skipList)) continue;
+      if (reqLst.isDirectory()) {
+        const dirRefs = findReferencingFiles(buildDirRefRegexes(req), corpus, false);
+        if (dirRefs.length > 0) continue;
+        const files = collectFilesInRetiredDir(reqAbs, resolvedRoot, corpus, referencedRetiredSet);
+        for (const f of files) {
+          addCandidate(f.originalPath, f.category);
+        }
+      } else if (reqLst.isFile()) {
+        const fileRefs = findReferencingFiles(buildFileRefRegexes(req, resolvedRoot), corpus, false);
+        if (fileRefs.length === 0) {
+          addCandidate(req, 'retired');
+        }
       }
     }
   }
@@ -1342,6 +1377,8 @@ export function archiveLegacy(targetDir, options = {}) {
   selected.sort((a, b) => a.originalPath.localeCompare(b.originalPath));
 
   if (selected.length === 0) {
+    const remainingDocDirs = computeRemainingDocDirs(resolvedRoot, scan.pureDocDirs);
+    const zeroLeftoverDocDirs = remainingDocDirs.length === 0;
     return {
       ok: true,
       target: resolvedRoot,
@@ -1360,6 +1397,8 @@ export function archiveLegacy(targetDir, options = {}) {
       skippedCount,
       protectedCount: scan.protectedByReference.length,
       removedEmptyDirs: [],
+      remainingDocDirs,
+      zeroLeftoverDocDirs,
       manifestPath: null,
     };
   }
@@ -1477,6 +1516,9 @@ export function archiveLegacy(targetDir, options = {}) {
   const manifestAbs = path.join(batchDir, 'manifest.json');
   fs.writeFileSync(manifestAbs, `${JSON.stringify(manifest, null, 2)}\n`, 'utf8');
 
+  const remainingDocDirs = computeRemainingDocDirs(resolvedRoot, scan.pureDocDirs);
+  const zeroLeftoverDocDirs = remainingDocDirs.length === 0;
+
   return {
     ok: true,
     target: resolvedRoot,
@@ -1496,6 +1538,8 @@ export function archiveLegacy(targetDir, options = {}) {
     skippedCount,
     protectedCount: scan.protectedByReference.length,
     removedEmptyDirs,
+    remainingDocDirs,
+    zeroLeftoverDocDirs,
     manifestPath: normalizeRel(path.relative(resolvedRoot, manifestAbs)),
   };
 }
@@ -1865,7 +1909,7 @@ function printHelp() {
   console.log('  --mode <move|copy>       显式指定归档模式（默认自动检测 stealth->copy / managed->move）');
   console.log('  --id <timestamp>         restore 时指定要还原的批次 ID（默认最新批次）');
   console.log('  --force                  restore 时允许覆盖已存在的冲突目标文件');
-  console.log('  --include-retired <path> archive 时额外纳入已确认退役的目录（可多次传入或逗号分隔）');
+  console.log('  --include-retired <path> archive 时额外纳入已确认退役的目录或单文件并忽略其自身引用（可多次传入或逗号分隔）');
   console.log('  --skip <path>            archive 时跳过指定相对路径或目录前缀（可多次传入或逗号分隔）');
   console.log('  --no-checkpoint          move 模式下跳过归档前 Git 保护检查点');
   console.log('  --json                   输出机器可读 JSON');
@@ -1984,8 +2028,12 @@ function formatHumanArchive(res) {
   if (res.warning) {
     console.log(`- ⚠️ 警告：${res.warning}`);
   }
+  const leftoverText = res.zeroLeftoverDocDirs
+    ? '已全部清空（0 残留）'
+    : `仍有残留：${(res.remainingDocDirs || []).map((d) => `${d.path}(${d.remainingCount})`).join(', ')}`;
   if (res.archivedCount === 0) {
     console.log(`- 模式：${res.mode} | 无需归档的可移动文件（已保护 ${res.protectedCount} 项，跳过 ${res.skippedCount} 项）`);
+    console.log(`- 旧说明目录状态：${leftoverText}`);
     return;
   }
   console.log(`- 批次 ID：${res.id} | 模式：${res.mode} | 已归档：${res.archivedCount} 个文件（${res.totalBytes} B）`);
@@ -1995,6 +2043,7 @@ function formatHumanArchive(res) {
   if (res.removedEmptyDirs.length > 0) {
     console.log(`- 已清理空目录：${res.removedEmptyDirs.join(', ')}`);
   }
+  console.log(`- 旧说明目录状态：${leftoverText}`);
 }
 
 function formatHumanList(res) {

@@ -1332,7 +1332,7 @@ function main() {
       initialized: Boolean(parsed.initialized),
       data: parsed,
     };
-    return `模式: ${parsed.mode || 'managed'}, 类型: ${parsed.projectCategory || 'non-ui'}, 指令风格: ${parsed.commandStyle || commandStyle}, 管理分身: ${parsed.managerEnabled === false ? '关闭' : '开启'}`;
+    return `模式: ${parsed.mode || 'managed'}, 类型: ${parsed.projectCategory || 'non-ui'}, 目录风格: ${parsed.layoutStyle || 'en'}, 指令风格: ${parsed.commandStyle || commandStyle}, 管理分身: ${parsed.managerEnabled === false ? '关闭' : '开启'}`;
   });
 
   const isStealth = detectStealthMode(stateObj);

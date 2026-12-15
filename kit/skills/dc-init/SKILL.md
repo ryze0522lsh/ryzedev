@@ -45,36 +45,41 @@ description: 首次环境体检、白话初始化配置与旧项目全盘盘查�
    - A. `(推荐)` **界面类项目（`ui`）**：网页、桌面界面或交互前端，后面会自动生成能在浏览器里直接点按体验的页面原型。
    - B. **非界面类项目（`non-ui`）**：纯后端接口、命令行工具、数据处理或自动化脚本，后面会生成文字流程图与交互示例原型。
 4. **开发助手怎么存放自己的配置？（托管模式）**
-   - A. `(推荐)` **完整接入（`managed`）**：适合自己新建或自己维护的项目，规则直接写入项目文档，并支持安全归档旧文档与重塑 `README.md`（已有 `stealth` 隐身接管项目默认保留 `stealth`）。
-   - B. **本机隐身模式（`stealth`）**：接手他人或团队仓库时推荐，助手文件只留在本机隐藏，不动原仓库已跟踪文件（旧资料自动降级为复制快照，保持 `git status` 零污染）。
-5. **后续日常快捷指令你想保留哪一套？（均统一以 `dc-` 开头）**
+   - A. `(推荐)` **完整接入（`managed`）**：适合自己新建或自己维护的项目，规则直接写入项目文档，并支持按统一标准架构重整业务目录、彻底归档旧文档与重塑 `README.md`（已有 `stealth` 隐身接管项目默认保留 `stealth`）。
+   - B. **本机隐身模式（`stealth`）**：接手他人或团队仓库时推荐，助手文件只留在本机隐藏，不动原仓库已跟踪文件与代码目录（旧资料自动降级为复制快照，保持 `git status` 零污染）。
+5. **项目代码文件夹你想统一成英文命名还是中文命名？（`--layout-style`，`specs/` 与 `qa/` 在所有项目保持统一路径）**
+   - A. `(推荐)` **英文标准结构（`en`）**：单模块项目用 `src/` + `scripts/`；多模块项目用 `apps/` + `packages/` + `scripts/`（搭配统一 `specs/` + `qa/`）
+   - B. **中文直白结构（`zh`）**：单模块项目用 `源码/` + `脚本/`；多模块项目用 `应用/` + `公共库/` + `脚本/`（搭配统一 `specs/` + `qa/`）
+   *(说明：`specs/`、`qa/`、`README.md`、`AGENTS.md` 与 `.dev-coach/legacy-archive/` 在所有项目始终保持固定统一路径，确保工具链与技能无缝识别。)*
+6. **后续日常快捷指令你想保留哪一套？（均统一以 `dc-` 开头）**
    - A. `(推荐)` **拼音顺口版（`pinyin`）**：只保留 `/dc-init`、`/dc-jiexufenxi`、`/dc-jiexukaifa`、`/dc-tongbu`、`/dc-ceshijiaofu`、`/dc-gengxin`（共 6 个，敲 `/dc-` 列表最清爽）。
    - B. **英文短词版（`en`）**：只保留 `/dc-init`、`/dc-analyze`、`/dc-takeover`、`/dc-sync`、`/dc-qa`、`/dc-update`（共 6 个，简短统一）。
    - C. **中英双套并行（`both`）**：同时保留拼音与英文两套（共 11 个，怎么敲都能补全）。
-6. **写代码阶段要不要启用“里程碑分身管家（`coach-manager`）”与进度播报？**
+7. **写代码阶段要不要启用“里程碑分身管家（`coach-manager`）”与进度播报？**
    - A. `(推荐)` **开启里程碑管家 + 按波次播报（`wave`）**：需求/原型/架构/里程碑都在主对话里讨论清楚；确认开工后，由 `coach-manager` 统筹编码与测试，主对话保持清爽，每推进完一波只播报精简进度。
    - B. **开启管家，平时手动查进度（`manual`）**：推进期间尽量少打扰，想看进度时问我或打开本地看板查看。
    - C. **不开启分身管家 / 关闭自动播报（`off`）**：在主会话按波次顺序稳步推进，适合极简小改动。
 
-*(若 `projectType === "existing"`（已有项目），附加一个明确确认项；具体归档清单在下一步由 AI 查清后出 1 张白话总结卡一键确认，不把技术分类题抛给新手：)*
-7. **是否盘查整个项目，重塑统一规范目录与两层 `AGENTS.md` 并安全收起旧文档/旧规则？**
-   - A. `(推荐)` **全盘盘查并出 1 张白话总结卡确认后执行**（AI 先只读查清源码引用与入口，确认后生成新版极简 `README.md`、两层 `AGENTS.md`、`specs/project.md` 与 `specs/current/`，并安全打包旧资料进 `.dev-coach/legacy-archive/`；`stealth` 模式自动降级为复制快照且写入 `.dev-coach/AGENTS.dev-coach.md`）
-   - B. **暂不整理原项目文档与 `AGENTS.md`**（仅更新配置、裁剪多余端与指令风格）
+*(若 `projectType === "existing"`（已有项目），附加一个明确确认项；具体重构映射与归档清零清单在下一步由 AI 查清后出 1 张白话映射确认卡一键确认，不把技术分类题抛给新手：)*
+8. **是否按所选标准架构一站式整理本项目（旧文档 0 残留清零归档 + 业务代码目录重组重构 + 全量测试验证）？**
+   - A. `(推荐)` **按标准架构一站式重组与归档（出 1 张映射卡确认后执行）**（`managed` 模式：将旧文档核真合并进 `specs/current/`、迁走活跃脚本引用并 0 残留清零旧说明目录；同步按所选 `en`/`zh` 标准结构重组业务代码目录并更新 `import`/软链接/外部服务路径，改完跑全量测试，3 轮未过自动无损回滚；`stealth` 模式自动降级为复制快照并写入 `.dev-coach/AGENTS.dev-coach.md`）
+   - B. **暂不整理原项目目录与文档**（仅更新配置、裁剪多余端与指令风格）
 
 *(若所选适配端包含 `codex` 且体检发现 `.codex/config.toml` 尚未支持 `max_depth >= 2` / `coach-manager`，附加一个明确确认项：)*
-8. **是否顺便帮您安全升级 `.codex/config.toml` 以支持两层分身协作？**
+9. **是否顺便帮您安全升级 `.codex/config.toml` 以支持两层分身协作？**
    - A. `(推荐)` **确认安全升级**（运行 `doctor.mjs --fix-codex`，保留您原有的其他自定义配置）
    - B. **暂不修改 `.codex/config.toml`**（后续推进开发时将自动按兼容方式执行）
 
 ---
 
-### 第 3 步：持久化落盘、全盘盘查与规范目录一站式重塑
+### 第 3 步：持久化落盘、全盘盘查与统一标准架构一站式重塑
 
 1. **写入 `.dev-coach/config.json` 并同步裁剪适配端与指令风格**：
    ```bash
    node .dev-coach/scripts/progress.mjs init-config \
      --mode <managed|stealth> \
      --category <ui|non-ui> \
+     --layout-style <en|zh> \
      --agents <codex|cursor|cursor,codex> \
      --command-style <pinyin|en|both> \
      --manager <true|false> \
@@ -83,7 +88,7 @@ description: 首次环境体检、白话初始化配置与旧项目全盘盘查�
      --project-type <new|existing> \
      --json
    ```
-   - `init-config` 会自动调用端裁剪逻辑清理未选中的工具端（例如选 `codex` 时只保留 `.codex/` 并自动移除未改动的 `.cursor/` 套件文件，选 `cursor` 时只保留 `.cursor/` 并自动移除未改动的 `.codex/` 文件；用户本地改过的文件会安全保留），并按 `--command-style` 即时更新剩余端的命令与技能目录。
+   - `init-config` 会自动调用端裁剪逻辑清理未选中的工具端（例如选 `codex` 时只保留 `.codex/` 并自动移除未改动的 `.cursor/` 套件文件，选 `cursor` 时只保留 `.cursor/` 并自动移除未改动的 `.codex/` 文件；用户本地改过的文件会安全保留），并按 `--command-style` 即时更新剩余端的命令与技能目录，同时持久化 `layoutStyle`（`en` / `zh`）。
    - 以后无论何时想换工具或指令风格，都可以离线重跑 `/dc-init`（或 `$dc-init`），或直接执行 `node .dev-coach/scripts/command-style.mjs --set <pinyin|en|both>` 无损互切。
 2. **按需补齐新增适配端、托管模式与 Codex 配置**：
    - 若上一步返回的 `adapterSync.needsAdapterSync === true`（例如原来只装了单端，这次改成了双端或切换到另一端），先执行一次同步补齐缺失端的套件文件：
@@ -99,12 +104,12 @@ description: 首次环境体检、白话初始化配置与旧项目全盘盘查�
      node .dev-coach/scripts/doctor.mjs --fix-codex
      ```
      （严禁未经用户确认覆盖已有自定义 `.codex/config.toml`。）
-3. **同步 `specs/project.md`、根目录 `README.md`、`AGENTS.md` 与存量归档**：
-   - 更新 `specs/project.md` 中的**项目名称**与**项目形态**（`界面类` / `非界面类`），严禁擅改任何业务源码。
+3. **同步 `specs/project.md`、标准目录骨架、根目录 `README.md`、`AGENTS.md` 与存量归档重构**：
+   - 更新 `specs/project.md` 中的**项目名称**、**项目形态**（`界面类` / `非界面类`）与**目录风格**（`en` / `zh`），严禁在未确认重构映射卡前擅改任何业务源码。
    - **分支 A：`projectType === "new"`（全新项目）**：
-     - 检查 `AGENTS.md` 是否已包含 `<!-- project-rules:start -->` ... `<!-- project-rules:end -->` 区块；若缺失则直接在 `AGENTS.md` 顶部补齐该区块（包含 4 个精简小节：① 项目定位与绝对红线、② 技术栈与唯一运行/验证命令、③ 核心目录与权威文档路由、④ 本项目避坑约定 ≤8 条；`managed` 模式部署时已默认注入），填入已确认的项目名称、形态与初始红线（待首轮需求与架构确认后再自动回填锁定技术栈、启动/测试命令与核心目录）。
-     - 若为 **`managed` 模式**且项目根目录尚无 `README.md`，按下方**极简 `README.md` 结构模板**生成约 30 行的项目首屏总览（`stealth` 模式不在根目录新建 `README.md`）。
-   - **分支 B：`projectType === "existing"`（接手旧项目 — 一站式盘查、1 卡确认、重塑与安全归档）**：
+     - 若为 **`managed` 模式**：按所选 `layoutStyle` 初始化标准代码骨架目录（`en` 创建 `src/` + `scripts/`；`zh` 创建 `源码/` + `脚本/`，均附最简占位说明或空目录），并检查 `AGENTS.md` 是否已包含 `<!-- project-rules:start -->` ... `<!-- project-rules:end -->` 区块（缺失则在顶部补齐 4 个精简小节：① 项目定位与绝对红线、② 技术栈与唯一运行/验证命令、③ 核心目录与权威文档路由、④ 本项目避坑约定 ≤8 条）；若根目录尚无 `README.md`，按下方**极简 `README.md` 结构模板**生成约 30 行的项目首屏总览。
+     - 若为 **`stealth` 模式**：不在根目录新建 `README.md` 或代码骨架目录。
+   - **分支 B：`projectType === "existing"`（接手旧项目 — 一站式标准架构重构与 0 残留归档）**：
      1. **全盘只读盘查（AI 替新手查清一切，严禁拍脑袋）**：真实运行以下只读命令，并读取现有 `AGENTS.md`、`README.md`（如有）、依赖清单（`package.json`、`pyproject.toml`、`requirements*`、`go.mod`、`Cargo.toml` 等）与核心入口/配置文件：
         ```bash
         node .dev-coach/scripts/continue.mjs analyze --source . --json
@@ -112,34 +117,48 @@ description: 首次环境体检、白话初始化配置与旧项目全盘盘查�
         node .dev-coach/scripts/legacy-archive.mjs scan --json
         ```
         AI 必须逐项核实清楚：
-        - **真实技术栈与运行/测试命令**（必须直接沿用现有真实技术栈，严禁重新锁定黄金栈）；
-        - **原位保护对象（绝对不动）**：正在运行的业务源码、配置文件、准文档真相源（SQL Schema、OpenAPI、`.env.example`、`docker-compose`、`Makefile`、依赖清单）、`legacy-archive.mjs scan` 检出的代码硬编码引用文件（`protectedByReference`）、运行产物目录（`runtimeArtifactDirs`，如 `outputs/`、`.runtime/`、`dist/`、`.venv/`）与符号链接（`symlinks`）；
-        - **待归档清理对象**：冲突旧规则（`conflictRules`，如子目录 `AGENTS.md`、`.cursorrules`）、旧 Markdown 文档（`legacyDocs`，含旧 `README.md`）与纯文档目录（`pureDocDirs`，如 `网站说明/`、`数据库说明/`）；对疑似退役目录（`retiredCandidates`），AI 必须用代码检索二次核实确实零活跃调用方后，才将其列入建议归档清单（否则保留在原位）。
-     2. **向新手只展示 1 张精简白话总结卡，用户 1 句确认即执行**（不抛“哪些要删/哪些保留”的技术选择题）：
-        - **保留原位不动的运行部分**：用大白话列出正在运行的模块、保护边界（源码/配置/真相源/代码引用文件/`outputs/` 等产物目录）与未确认退役的目录；
-        - **即将打包收起进 `.dev-coach/legacy-archive/` 的旧资料**：概括列出旧规则、旧文档、纯文档目录及经核实零引用的确认退役目录（说明会打 Git 保护点且自动写 `manifest.json` 排除出 Git，随时可一键 `legacy-archive.mjs restore` 原路径无损还原；若用户临时想跳过某项，可用 `--skip` 排除）；
-        - **即将生成/重塑的统一规范目录**：约 30 行新版 `README.md`（`managed` 模式）、两层精简 `AGENTS.md`（`managed` 模式先备份旧文件至 `before-reshape`；`stealth` 模式写入 `.dev-coach/AGENTS.dev-coach.md` 且降级为 `copy` 快照不动原跟踪文件）、核真后的 `specs/project.md` + 3~8 份白话模块文档 `specs/current/<模块>.md` + `specs/current/legacy-docs-index.md`。
+        - **真实技术栈与全套运行/测试/冒烟命令**（必须直接沿用现有真实技术栈，严禁重新锁定黄金栈）；
+        - **目标标准架构映射**（按所选 `en`/`zh` 与项目单/多模块形态决定：`en` 为单模块 `src/`+`scripts/` 或多模块 `apps/`+`packages/`+`scripts/`；`zh` 为单模块 `源码/`+`脚本/` 或多模块 `应用/`+`公共库/`+`脚本/`，找出所有待迁业务目录、入口与子目录内部引用：`import`、相对路径、`sys.path`、`PYTHONPATH`、配置文件、入口脚本、仓库内相对软链接及外部 systemd `.service` / cron）；
+        - **原位保留边界（不搬动实体）**：大体积运行产物/环境目录（`outputs/`、`.runtime/`、`dist/`、`.venv/`、`node_modules/`）、真正在用的跨盘/系统挂载软链接（如指向 `/mnt/...` 或独立外挂目录的软链接）、以及必须放根目录的标准文件（如 `dev` 启动器、`requirements*.in/lock`、`package.json`、`.gitignore` 等）；
+        - **旧文档引用的分类处置（做到根目录 0 残留旧说明目录）**：对 `legacy-archive.mjs scan` 检出的所有 `protectedByReference` 文件，逐一分辨引用方是“**仍在运行的活跃脚本/服务**（后续将把它的旧文档路径改指 `specs/current/` 或移除过时文档断言）”还是“**已退役的历史脚本/配置/临时任务**（后续连同它一起传入 `--include-retired` 彻底移入 `.dev-coach/legacy-archive/`）”。
+     2. **向新手只展示 1 张“标准架构重构映射确认卡”，用户 1 句确认即执行**（不把技术细节选择题抛给新手）：
+        - **业务代码目录重构映射**：清晰列出 `原目录 → 新标准目录`（如 `网站开发/ → apps/web/` 或 `应用/网站/`、`common/ → packages/common/` 或 `公共库/common/`、`联通功能开发/ → scripts/sync/` 或 `脚本/联通/` 等）；
+        - **旧文档 0 残留归档计划**：说明将把几百份旧文档核真合并重命名为 3~8 份 `specs/current/*.md`，把活跃脚本里的旧文档引用改指向 `specs/current/`，把已退役的历史脚本/临时任务与全部旧说明目录/散落旧文档/冲突规则**彻底移入 `.dev-coach/legacy-archive/`，确保根目录 0 残留旧说明目录**（支持 `legacy-archive.mjs restore` 一键原路径无损还原）；
+        - **同步修改的内部引用、软链接与外部服务清单**：概括列出将同步修正哪些入口脚本、相对软链接与外部 systemd/cron 路径；
+        - **安全兜底承诺**：先打重构前 Git 全量检查点并备份外部服务文件，重组后跑全套测试与冒烟验证，**若连续修复 3 轮仍未过，自动无损回滚到重构前状态**。
      3. **用户一句确认后按模式安全执行**：
-        - **`managed` 模式（完整接入）**：
-          1. **先写入核真后的权威规格**：更新 `specs/project.md`（真实技术栈与启动/测试命令），按实际业务模块拆写 **3~8 份**大白话 `specs/current/01-<模块>.md`（把原项目关键业务规则与运行约束完整沉淀进来，不再依赖旧文档原路径），并生成 `specs/current/legacy-docs-index.md`（记录旧文档原路径、归档去向、准文档真相源与过时冲突对照）。
-          2. **强制执行安全移动归档（严禁私自降级 `--mode copy`）**：
-             - **硬红线**：在 `managed` 模式下经用户确认后，**必须执行 `legacy-archive.mjs archive --mode move` 将无引用旧文档、冲突旧规则与确认零引用退役目录真正移入 `.dev-coach/legacy-archive/`**；严禁以“担心旧链接失效”“原项目有旧文档入口”或“保守起见”为由私自降级为 `--mode copy`，也严禁把无引用旧文档留在原路径继续维护！
-             - 工具会在移动前自动保存 Git 保护检查点、将 `.dev-coach/legacy-archive/` 写入 `.git/info/exclude`、原子移动并生成含 SHA-256 的 `manifest.json`、清理移空后的纯文档目录（仅当 AI 核实零引用时才传入 `--include-retired <目录>`，如有跳过项传入 `--skip <路径>`）：
+        - **`managed` 模式（完整标准重构 6 步闭环）**：
+          1. **打重构前全量保护点与外部备份**：
+             ```bash
+             node .dev-coach/scripts/checkpoint.mjs save "dc-init: 标准架构重构前保护点" --json
+             ```
+             若涉及修改仓库外的 systemd `.service` 或 cron 文件，必须先原样备份一份到 `.dev-coach/backups/`。
+          2. **按目标架构写入核真后的权威规格**：更新 `specs/project.md`（真实技术栈、启动/测试命令及重构后的新目录结构），按实际业务模块拆写 **3~8 份**标准命名的白话 `specs/current/01-<模块>.md`（把原项目关键业务规则与运行约束完整沉淀进来），并生成 `specs/current/legacy-docs-index.md`（记录旧文档原路径、归档去向、准文档真相源与过时冲突对照）。
+          3. **清零旧文档引用并强制 `--mode move` 彻底归档（硬校验 0 残留旧说明目录）**：
+             - 先把活跃脚本、配置或 `.service` 中引用旧说明目录/根目录旧文档的路径，统一迁移指向 `specs/current/<模块>.md`（或移除失效文档断言）；
+             - **硬红线**：在 `managed` 模式下经用户确认后，**必须将已确认退役的历史脚本/临时任务（目录或单文件均可）传入 `--include-retired`，强制执行 `legacy-archive.mjs archive --mode move` 把全部旧文档、冲突旧规则与已退役目录彻底移入 `.dev-coach/legacy-archive/`**；严禁以“担心旧链接失效”“原项目有旧文档入口”或“保守起见”为由私自降级为 `--mode copy`，也严禁把无引用旧文档留在原路径继续维护！
                ```bash
-               node .dev-coach/scripts/legacy-archive.mjs archive --mode move [--include-retired <已确认零引用目录>] [--skip <跳过路径>] --json
+               node .dev-coach/scripts/legacy-archive.mjs archive --mode move [--include-retired <已确认退役目录或文件列表>] [--skip <用户显式跳过路径>] --json
                ```
-             - **执行后硬核验**：必须检查返回 JSON 满足 `mode === "move"` 且 `downgradedFromRecommended !== true`（若此前 `scan` 报告 `summary.archivableCount > 0` 且未全量 `--skip`，还必须满足 `archivedCount > 0`）；若误跑成 `copy`，必须立即改用 `--mode move` 重跑，不得跳过。
-          3. **依据归档后的真实目录结构，备份并重塑两层 `AGENTS.md`**：先将旧 `AGENTS.md`（若存在）备份至 `.dev-coach/backups/AGENTS.md.before-reshape.<时间戳>.bak`（严禁丢失历史）；写入上层 `<!-- project-rules:start -->` ... `<!-- project-rules:end -->`（15~25 行高信号内容：① 项目定位与绝对红线、② 沿用现有真实技术栈与唯一运行/验证命令、③ 核心目录与原位保护边界 + 权威文档指针、④ 本项目避坑约定 ≤8 条）+ 下层 `<!-- dev-coach:start/end -->` 与 `<!-- qa-coach:start/end -->` 精简守则。**指针红线**：权威文档指针**必须指向 `specs/current/*.md`**（历史原件指向 `.dev-coach/legacy-archive/`），**严禁把已归档移走的旧文档路径写成现行入口**（仅少数因代码引用保护而留在原位的文件可按需备注“受代码引用原位保留”）。
-          4. **重塑根目录约 30 行极简 `README.md`**：按下方**极简 `README.md` 结构模板**生成新版 `README.md`（旧 `README.md` 已在归档批次内完整留存）。所有现行规范与模块说明统一指向 `specs/current/`，历史旧资料说明已收起至 `.dev-coach/legacy-archive/`，**严禁写出“业务原件继续在原路径维护”**。
-          5. **原项目冒烟/测试验证（防止弄坏）**：自动运行第 1 步摸清的项目真实冒烟命令或测试命令；**一旦发现归档影响了运行或测试，立即执行 `node .dev-coach/scripts/legacy-archive.mjs restore --json` 一键原路径无损还原并向用户如实汇报！**
+             - **执行后双项硬核验**：必须检查返回 JSON 同时满足 `mode === "move"`、`downgradedFromRecommended !== true` **且 `zeroLeftoverDocDirs === true`（`remainingDocDirs` 为空数组）**；若仍有残留旧说明目录，根据 `remainingDocDirs` 逐一处理残余引用后重跑直至清零；若误跑成 `copy`，必须立即改用 `--mode move` 重跑。
+          4. **按所选 `en`/`zh` 标准架构重组业务代码目录并同步修正全部引用**：
+             - 优先使用 `git mv`（非 Git 追踪或未跟踪目录用安全重命名）将业务代码目录移动/重命名到标准结构（`en`: `apps/` + `packages/` + `scripts/` 或 `src/` + `scripts/`；`zh`: `应用/` + `公共库/` + `脚本/` 或 `源码/` + `脚本/`），原位保留 `outputs/`、`.runtime/`、`.venv/` 与外部挂载软链接；
+             - 检索并批量修正所有内部代码 `import`、相对路径、`sys.path`、`PYTHONPATH`、配置文件、根目录入口（如 `./dev`）、脚本（如 `requirements*.in` 引用路径，若有）及仓库内相对软链接；
+             - 同步更新外部 systemd `.service` / cron 里的工作目录与脚本路径并重载（若无 `sudo` 权限写入系统目录，必须保留备份并在结尾输出精确的一条 `sudo` 命令请用户确认执行，不得谎称已生效）。
+          5. **按最终目录结构备份并重塑两层 `AGENTS.md` 与 ~30 行极简 `README.md`**：
+             - 先将旧 `AGENTS.md`（若存在）备份至 `.dev-coach/backups/AGENTS.md.before-reshape.<时间戳>.bak`（严禁丢失历史）；写入上层 `<!-- project-rules:start -->` ... `<!-- project-rules:end -->`（15~25 行高信号内容：① 项目定位与绝对红线、② 沿用现有真实技术栈与唯一运行/验证命令、③ 重构后的标准目录结构、原位保护边界与权威文档指针、④ 本项目避坑约定 ≤8 条）+ 下层 `<!-- dev-coach:start/end -->` 与 `<!-- qa-coach:start/end -->` 精简守则。**指针红线**：`AGENTS.md` 与 `README.md` 必须指向重构后的新代码目录与 `specs/current/*.md`（历史原件指向 `.dev-coach/legacy-archive/`），**严禁把已归档旧文档路径写成现行入口，严禁写出“业务原件继续在原路径维护”**。
+             - 按下方**极简 `README.md` 结构模板**生成约 30 行新版 `README.md`。
+          6. **全套测试/冒烟验证 + 3 轮熔断自动无损回滚**：
+             - 真实运行第 1 步摸清的全部测试命令、启动入口冒烟命令与服务健康检查；
+             - 若因路径漏改报错，允许修复最多 3 轮；**一旦连修 3 轮仍未全部通过，立即执行无损回滚**（先运行 `node .dev-coach/scripts/legacy-archive.mjs restore --json`、再运行 `node .dev-coach/scripts/checkpoint.mjs restore <前述重构前检查点标签> --json`、并还原 `.dev-coach/backups/` 中的外部服务备份）后向用户如实汇报问题与回滚结果！
         - **`stealth` 模式（隐身模式安全降级）**：
-          1. **严禁物理移走或修改 Git 已跟踪的原 `AGENTS.md` 与 `README.md`**，保持原仓库 `git status` 零污染。
+          1. **严禁重命名原业务代码目录、严禁物理移走或修改 Git 已跟踪的原 `AGENTS.md` 与 `README.md`**，保持原仓库 `git status` 零污染。
           2. 执行复制快照归档（自动写入 `.git/info/exclude` 排除 `.dev-coach/legacy-archive/`）：
              ```bash
-             node .dev-coach/scripts/legacy-archive.mjs archive --mode copy [--include-retired <已确认零引用目录>] [--skip <跳过路径>] --json
+             node .dev-coach/scripts/legacy-archive.mjs archive --mode copy [--include-retired <已确认退役目录或文件列表>] [--skip <跳过路径>] --json
              ```
-          3. 将重塑后的项目自身规则区块 + 精简守则写入 `.dev-coach/AGENTS.dev-coach.md`，并写入核真后的 `specs/project.md`、3~8 份 `specs/current/<模块>.md` 与 `specs/current/legacy-docs-index.md`（若用户明确希望改为完整纳管并清理旧文档，引导先执行 `node .dev-coach/scripts/continue.mjs mode --target . --set managed` 再重跑）。
-4. **复核体检与文档一致性检查**：运行以下命令确认配置落地、`AGENTS.md` 标记区块、所选指令风格及 `specs/` 路径引用全部通过：
+          3. 将重塑后的项目自身规则区块 + 精简守则写入 `.dev-coach/AGENTS.dev-coach.md`，并写入核真后的 `specs/project.md`、3~8 份 `specs/current/<模块>.md` 与 `specs/current/legacy-docs-index.md`（若用户明确希望改为完整纳管并执行标准目录重组重构，引导先执行 `node .dev-coach/scripts/continue.mjs mode --target . --set managed` 再重跑）。
+4. **复核体检与文档一致性检查**：运行以下命令确认配置落地、`AGENTS.md` 标记区块、所选目录风格、指令风格及 `specs/` 路径引用全部通过：
    ```bash
    node .dev-coach/scripts/doctor.mjs --json
    node .dev-coach/scripts/doc-sync.mjs check --json
@@ -154,11 +173,11 @@ description: 首次环境体检、白话初始化配置与旧项目全盘盘查�
 
 > **项目定位**：<一句话大白话说明这个项目做什么>
 
-## 功能模块与目录说明
+## 功能模块与标准目录结构
 
-- **运行中核心模块**：<大白话列出实际在跑的核心模块与用途>
-- **原位保护边界（禁止随意移动/删除）**：正在运行的业务源码、运行配置、准文档真相源（数据库 Schema、依赖清单、环境变量示例等）、被代码硬编码引用的文件，以及运行产物目录（如 `outputs/`、`.runtime/`、`dist/`、`.venv/`、`node_modules/`）。
-- **已退役 / 历史旧资料**：已停用且零代码引用的旧文档、冲突旧规则与确认退役目录已统一收起至 `.dev-coach/legacy-archive/`（含 `manifest.json` 校验清单，支持运行 `node .dev-coach/scripts/legacy-archive.mjs restore` 一键原路径无损还原）。
+- **核心业务与脚本目录**：<按所选 `en`（`src/` 或 `apps/` + `packages/` + `scripts/`）或 `zh`（`源码/` 或 `应用/` + `公共库/` + `脚本/`）大白话列出各核心目录用途>
+- **原位保护边界（禁止随意移动/删除）**：运行产物与环境目录（如 `outputs/`、`.runtime/`、`dist/`、`.venv/`、`node_modules/`）、跨盘挂载软链接与根目录入口/依赖清单。
+- **旧资料已统一清零归档**：历史旧文档、冲突旧规则与确认退役目录已全部收起至 `.dev-coach/legacy-archive/`（根目录 0 残留旧说明目录；含 `manifest.json` 校验清单，支持运行 `node .dev-coach/scripts/legacy-archive.mjs restore` 一键原路径无损还原）。
 
 ## 常用启动与测试命令
 
@@ -170,7 +189,7 @@ description: 首次环境体检、白话初始化配置与旧项目全盘盘查�
 | 路径 | 用途说明 |
 | :--- | :--- |
 | `AGENTS.md` | 两层精简守则（顶部项目自身规则最高优先 + 底部 Dev/QA 通用红线与路由） |
-| `specs/project.md` | 项目总览（形态、技术栈、运行与验证基准命令） |
+| `specs/project.md` | 项目总览（形态、目录风格、技术栈、运行与验证基准命令） |
 | `specs/current/` | 权威模块规格（3~8 份核心模块白话说明 + `legacy-docs-index.md` 旧资料溯源表） |
 | `specs/active/` | 进行中的需求边界、原型、架构与里程碑方案 |
 | `specs/archive/` | 已验收归档的历史变更提案 |

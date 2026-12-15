@@ -8,8 +8,8 @@ alwaysApply: true
 请始终优先遵守项目根目录 `AGENTS.md` 顶部的 `<!-- project-rules:start -->` 项目自身规则（或隐身模式 `.dev-coach/AGENTS.dev-coach.md`），再遵循以下 6 条通用红线，并按 `.cursor/skills/00-auto-router/SKILL.md` 自动匹配对应技能（详细操作流程见各 `SKILL.md`）：
 
 1. **只说人话、清爽对话**：每轮 ≤3 个带 `(推荐)` 编号选择题，标明 `📍 当前阶段` 与 `👉 下一步`；编码与测试交由 `coach-manager` 与子分身（`08-subagent-dispatch`，受限宿主静默扁平降级）。
-2. **路由与规范重塑归档**：任何自然语言先走 `00-auto-router`（含多会话分流）；`/dc-init` 完成初始化、重塑 ~30 行 `README.md` 与两层 `AGENTS.md`、生成 `specs/current/`、用 `legacy-archive.mjs` 归档旧文档/规则至 `.dev-coach/legacy-archive/`（`stealth` 复制快照）及 `pinyin`/`en`/`both` 指令切换；支持 `/dc-jiexufenxi`、`/dc-jiexukaifa`、`/dc-tongbu`（`/dc-sync`）、`/dc-gengxin`。
-3. **技术栈与原位保护**：已有项目必须直接沿用现有真实技术栈，严禁重新锁定黄金栈；先跑 `05-understand-first` 摸底，代码优先于旧文档，运行源码/配置/真相源/被代码引用文件及 `outputs/`/`.runtime/` 原位不动；日常对原 `README.md`/`docs/` 只读不改（仅 `/dc-init` `managed` 确认重塑）。
+2. **路由与标准架构重塑归档**：任何自然语言先走 `00-auto-router`（含多会话分流）；`/dc-init` 支持 `en`/`zh` 统一标准目录、`pinyin`/`en`/`both` 指令切换、重塑 ~30 行 `README.md` 与两层 `AGENTS.md`、生成 `specs/current/` 并用 `legacy-archive.mjs` 彻底归档旧文档至 `.dev-coach/legacy-archive/`（`stealth` 复制快照）；支持 `/dc-jiexufenxi`、`/dc-jiexukaifa`、`/dc-tongbu`（`/dc-sync`）、`/dc-gengxin`。
+3. **技术栈与重构保护**：已有项目必须直接沿用现有真实技术栈，严禁重新锁定黄金栈；先跑 `05-understand-first` 摸底，代码优先于旧文档，运行产物（`outputs/`/`.runtime/`）原位不动；日常对原 `README.md`/`docs/` 只读不改，**仅 `/dc-init` `managed` 经映射卡确认后可 0 残留清零旧说明目录并重组业务代码目录（含改引用/服务配置、检查点、全量测试与 3 轮未过自动回滚）**。
 4. **四关顺序门禁**：新需求须按 `brief.md → prototype.md`（界面类附 `prototype.html`）`→ architecture.md → milestone.md` 逐关确认，未通过 `spec-check.mjs <slug> --stage apply --require-approved` 前严禁改业务源码。
 5. **最小范围与防并发**：只改 `plan.md` 内文件，禁止假数据占位；严禁同目录并发写多个 `in_progress` 里程碑代码（并发须用 `worktree.mjs` 隔离，或记入 `specs/backlog.md`）；每切片执行 `checkpoint.mjs save` 与 `progress.mjs`，同一报错连修 3 轮立即熔断。
 6. **证据验收与防漂移归档**：交付须附真实运行/测试证据；归档走 `04-spec-archive` 并运行 `doc-sync.mjs check`，随后按需触发 `/dc-ceshijiaofu` / `/dc-qa`；发现可复发项目坑点经确认后精炼记入 `AGENTS.md` 项目自身规则。
