@@ -3248,6 +3248,47 @@ async function runExistingSteps(tmpRoot, cloneSource) {
       );
     }
 
+    // 12d. 回归断言：managed 模式下显式 --mode copy 时返回推荐与降级告警，改用 --mode move 后真正移走旧文件
+    const managedDowngradeProj = path.join(tmpRoot, 'legacy-archive-managed-downgrade');
+    fs.mkdirSync(path.join(managedDowngradeProj, '.dev-coach'), { recursive: true });
+    fs.writeFileSync(
+      path.join(managedDowngradeProj, '.dev-coach/config.json'),
+      JSON.stringify({ mode: 'managed' }, null, 2) + '\n',
+      'utf8'
+    );
+    fs.writeFileSync(path.join(managedDowngradeProj, 'OLD_NOTES.md'), '# Old Notes\n', 'utf8');
+
+    const copyDowngradeRes = JSON.parse(
+      run(
+        process.execPath,
+        [path.join(REPO_ROOT, 'kit/tools/legacy-archive.mjs'), 'archive', '--target', managedDowngradeProj, '--mode', 'copy', '--json'],
+        tmpRoot
+      )
+    );
+    assert.equal(copyDowngradeRes.ok, true);
+    assert.equal(copyDowngradeRes.mode, 'copy');
+    assert.equal(copyDowngradeRes.recommendedMode, 'move');
+    assert.equal(copyDowngradeRes.downgradedFromRecommended, true);
+    assert.ok(
+      typeof copyDowngradeRes.warning === 'string' && copyDowngradeRes.warning.includes('--mode move'),
+      `managed 降级 copy 必须输出清晰告警，实际: ${JSON.stringify(copyDowngradeRes)}`
+    );
+    assert.ok(fs.existsSync(path.join(managedDowngradeProj, 'OLD_NOTES.md')), 'copy 模式不应移走原文件');
+
+    const moveNormalRes = JSON.parse(
+      run(
+        process.execPath,
+        [path.join(REPO_ROOT, 'kit/tools/legacy-archive.mjs'), 'archive', '--target', managedDowngradeProj, '--mode', 'move', '--json'],
+        tmpRoot
+      )
+    );
+    assert.equal(moveNormalRes.ok, true);
+    assert.equal(moveNormalRes.mode, 'move');
+    assert.equal(moveNormalRes.recommendedMode, 'move');
+    assert.equal(moveNormalRes.downgradedFromRecommended, false);
+    assert.equal(moveNormalRes.warning, undefined);
+    assert.ok(!fs.existsSync(path.join(managedDowngradeProj, 'OLD_NOTES.md')), 'move 模式必须移走原旧文件');
+
     console.log('✅ 12. 旧文档安全归档 (legacy-archive.mjs) 扫描/引用拦截/移动复制/排除/还原 E2E 测试通过');
 }
 

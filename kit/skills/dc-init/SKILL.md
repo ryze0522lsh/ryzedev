@@ -121,14 +121,17 @@ description: 首次环境体检、白话初始化配置与旧项目全盘盘查�
         - **即将生成/重塑的统一规范目录**：约 30 行新版 `README.md`（`managed` 模式）、两层精简 `AGENTS.md`（`managed` 模式先备份旧文件至 `before-reshape`；`stealth` 模式写入 `.dev-coach/AGENTS.dev-coach.md` 且降级为 `copy` 快照不动原跟踪文件）、核真后的 `specs/project.md` + 3~8 份白话模块文档 `specs/current/<模块>.md` + `specs/current/legacy-docs-index.md`。
      3. **用户一句确认后按模式安全执行**：
         - **`managed` 模式（完整接入）**：
-          1. **备份并重塑两层 `AGENTS.md`**：先将旧 `AGENTS.md`（若存在）备份至 `.dev-coach/backups/AGENTS.md.before-reshape.<时间戳>.bak`（严禁丢失历史）；写入上层 `<!-- project-rules:start -->` ... `<!-- project-rules:end -->`（15~25 行高信号内容：① 项目定位与绝对红线、② 沿用现有真实技术栈与唯一运行/验证命令、③ 核心目录与原位保护边界+权威文档指针、④ 本项目避坑约定 ≤8 条）+ 下层 `<!-- dev-coach:start/end -->` 与 `<!-- qa-coach:start/end -->` 精简守则。
-          2. **写入核真后的权威规格**：更新 `specs/project.md`（真实技术栈与启动/测试命令），按实际业务模块拆写 **3~8 份**大白话 `specs/current/01-<模块>.md`（结构、入口、数据流、配置与注意事项），并生成 `specs/current/legacy-docs-index.md`（记录旧文档原路径、归档去向、准文档真相源与过时冲突对照）。
-          3. **执行安全归档**：运行 `legacy-archive.mjs archive --mode move`（工具会在移动前自动保存 Git 保护检查点、将 `.dev-coach/legacy-archive/` 写入 `.git/info/exclude`、原子移动并生成含 SHA-256 的 `manifest.json`、清理移空后的纯文档目录；仅当 AI 核实零引用时才传入 `--include-retired <目录>`，如有跳过项传入 `--skip <路径>`）：
-             ```bash
-             node .dev-coach/scripts/legacy-archive.mjs archive --mode move [--include-retired <已确认零引用目录>] [--skip <跳过路径>] --json
-             ```
-          4. **重塑根目录约 30 行极简 `README.md`**：按下方**极简 `README.md` 结构模板**生成新版 `README.md`（旧 `README.md` 已在归档批次内完整留存）。
-          5. **原项目冒烟/测试验证（防止弄坏）**：自动运行第 1 步摸清的项目真实冒烟命令或测试命令；**一旦发现归档影响了运行或测试，立即执行 `node .dev-coach/scripts/legacy-archive.mjs restore --json` 一键原路径还原并向用户如实汇报！**
+          1. **先写入核真后的权威规格**：更新 `specs/project.md`（真实技术栈与启动/测试命令），按实际业务模块拆写 **3~8 份**大白话 `specs/current/01-<模块>.md`（把原项目关键业务规则与运行约束完整沉淀进来，不再依赖旧文档原路径），并生成 `specs/current/legacy-docs-index.md`（记录旧文档原路径、归档去向、准文档真相源与过时冲突对照）。
+          2. **强制执行安全移动归档（严禁私自降级 `--mode copy`）**：
+             - **硬红线**：在 `managed` 模式下经用户确认后，**必须执行 `legacy-archive.mjs archive --mode move` 将无引用旧文档、冲突旧规则与确认零引用退役目录真正移入 `.dev-coach/legacy-archive/`**；严禁以“担心旧链接失效”“原项目有旧文档入口”或“保守起见”为由私自降级为 `--mode copy`，也严禁把无引用旧文档留在原路径继续维护！
+             - 工具会在移动前自动保存 Git 保护检查点、将 `.dev-coach/legacy-archive/` 写入 `.git/info/exclude`、原子移动并生成含 SHA-256 的 `manifest.json`、清理移空后的纯文档目录（仅当 AI 核实零引用时才传入 `--include-retired <目录>`，如有跳过项传入 `--skip <路径>`）：
+               ```bash
+               node .dev-coach/scripts/legacy-archive.mjs archive --mode move [--include-retired <已确认零引用目录>] [--skip <跳过路径>] --json
+               ```
+             - **执行后硬核验**：必须检查返回 JSON 满足 `mode === "move"` 且 `downgradedFromRecommended !== true`（若此前 `scan` 报告 `summary.archivableCount > 0` 且未全量 `--skip`，还必须满足 `archivedCount > 0`）；若误跑成 `copy`，必须立即改用 `--mode move` 重跑，不得跳过。
+          3. **依据归档后的真实目录结构，备份并重塑两层 `AGENTS.md`**：先将旧 `AGENTS.md`（若存在）备份至 `.dev-coach/backups/AGENTS.md.before-reshape.<时间戳>.bak`（严禁丢失历史）；写入上层 `<!-- project-rules:start -->` ... `<!-- project-rules:end -->`（15~25 行高信号内容：① 项目定位与绝对红线、② 沿用现有真实技术栈与唯一运行/验证命令、③ 核心目录与原位保护边界 + 权威文档指针、④ 本项目避坑约定 ≤8 条）+ 下层 `<!-- dev-coach:start/end -->` 与 `<!-- qa-coach:start/end -->` 精简守则。**指针红线**：权威文档指针**必须指向 `specs/current/*.md`**（历史原件指向 `.dev-coach/legacy-archive/`），**严禁把已归档移走的旧文档路径写成现行入口**（仅少数因代码引用保护而留在原位的文件可按需备注“受代码引用原位保留”）。
+          4. **重塑根目录约 30 行极简 `README.md`**：按下方**极简 `README.md` 结构模板**生成新版 `README.md`（旧 `README.md` 已在归档批次内完整留存）。所有现行规范与模块说明统一指向 `specs/current/`，历史旧资料说明已收起至 `.dev-coach/legacy-archive/`，**严禁写出“业务原件继续在原路径维护”**。
+          5. **原项目冒烟/测试验证（防止弄坏）**：自动运行第 1 步摸清的项目真实冒烟命令或测试命令；**一旦发现归档影响了运行或测试，立即执行 `node .dev-coach/scripts/legacy-archive.mjs restore --json` 一键原路径无损还原并向用户如实汇报！**
         - **`stealth` 模式（隐身模式安全降级）**：
           1. **严禁物理移走或修改 Git 已跟踪的原 `AGENTS.md` 与 `README.md`**，保持原仓库 `git status` 零污染。
           2. 执行复制快照归档（自动写入 `.git/info/exclude` 排除 `.dev-coach/legacy-archive/`）：

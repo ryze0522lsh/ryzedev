@@ -1225,10 +1225,15 @@ function assertSafeArchiveRoot(resolvedRoot) {
 export function archiveLegacy(targetDir, options = {}) {
   const resolvedRoot = path.resolve(targetDir || process.cwd());
   assertSafeArchiveRoot(resolvedRoot);
-  const mode = options.mode || detectArchiveMode(resolvedRoot);
+  const recommendedMode = detectArchiveMode(resolvedRoot);
+  const mode = options.mode || recommendedMode;
   if (mode !== 'move' && mode !== 'copy') {
     throw new Error(`不支持的归档模式: ${mode}（仅支持 move 或 copy）`);
   }
+  const downgradedFromRecommended = recommendedMode === 'move' && mode === 'copy';
+  const warning = downgradedFromRecommended
+    ? '当前项目为 managed 模式（自动推荐 move），但本次显式使用了 --mode copy，原路径旧文件未被移动整理；如需真正整理旧文件，请改用 --mode move。'
+    : null;
 
   const scan = scanLegacy(resolvedRoot, { mode });
   const skipList = (options.skip || []).map(normalizeRel).filter(Boolean);
@@ -1341,6 +1346,9 @@ export function archiveLegacy(targetDir, options = {}) {
       ok: true,
       target: resolvedRoot,
       mode,
+      recommendedMode,
+      downgradedFromRecommended,
+      ...(warning ? { warning } : {}),
       id: null,
       createdAt: null,
       checkpointTag: null,
@@ -1473,6 +1481,9 @@ export function archiveLegacy(targetDir, options = {}) {
     ok: true,
     target: resolvedRoot,
     mode,
+    recommendedMode,
+    downgradedFromRecommended,
+    ...(warning ? { warning } : {}),
     id,
     createdAt,
     checkpointTag,
@@ -1970,6 +1981,9 @@ function formatHumanScan(res) {
 
 function formatHumanArchive(res) {
   console.log('=== 旧文档归档执行结果 ===');
+  if (res.warning) {
+    console.log(`- ⚠️ 警告：${res.warning}`);
+  }
   if (res.archivedCount === 0) {
     console.log(`- 模式：${res.mode} | 无需归档的可移动文件（已保护 ${res.protectedCount} 项，跳过 ${res.skippedCount} 项）`);
     return;
