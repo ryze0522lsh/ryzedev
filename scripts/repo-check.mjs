@@ -367,6 +367,7 @@ check('Cursor/Codex 适配模板、QA 命令与规格模板完整性', () => {
     'prototype.md',
     'architecture.md',
     'milestone.md',
+    '沿用项目现有技术栈',
   ]) {
     if (!agentsEntry.includes(token)) {
       throw new Error(`kit/rules/agents-entry.md 缺少新工作流/初始化引用: ${token}`);
@@ -584,6 +585,8 @@ check('Cursor/Codex 适配模板、QA 命令与规格模板完整性', () => {
     'worktree.mjs create --slug',
     'specs/backlog.md',
     '先改文档再改代码',
+    '沿用项目当前真实技术栈',
+    '严禁套用全新项目黄金技术栈',
   ]) {
     if (!skillPropose.includes(token)) {
       throw new Error(`kit/skills/02-spec-propose/SKILL.md 缺少新工作流门禁引用: ${token}`);
