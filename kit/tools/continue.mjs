@@ -35,6 +35,7 @@ const RUNTIME_EXCLUDE_FILES = new Set([
   '.dev-coach/milestone-progress.json',
   '.dev-coach/milestones/',
   '.dev-coach/.state.lock',
+  '.dev-coach/legacy-archive/',
 ]);
 
 const SNAPSHOT_TAG = 'devcoach-orig-snapshot';

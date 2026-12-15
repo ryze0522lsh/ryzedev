@@ -15,8 +15,9 @@
 
 部署完成后，所有快捷指令统一以 `dc-` 开头；在对话中输入统一初始化入口 `/dc-init`（Codex 也支持 `$dc-init`），AI 会自动完成：
 1. **一键环境与多端嵌套体检**（检查 Node/Git、仓库形态、已安装适配端、套件完整性及 Cursor/Codex 协作嵌套配置）；
-2. **几道带 `(推荐)` 选项的白话选择题**（**当前使用的 AI 工具 `--agents codex|cursor|cursor,codex`**——自动只保留你选的工具配置并清理未用的一端、项目形态 `ui` 界面类 / `non-ui` 非界面类、托管模式 `managed`/`stealth`、**指令风格 `pinyin` 拼音版 / `en` 英文版 / `both` 双套并行**、是否开启里程碑管家 `coach-manager` 与进度同步偏好），持久化写入 `.dev-coach/config.json` 与 `specs/project.md`，并自动同步清理未用端与未选中指令风格文件（在按 `BOOTSTRAP.md` 部署时也会优先按当前宿主传入 `--agents codex` 或 `--agents cursor`；日后随时可重跑 `/dc-init` 或 `command-style.mjs` 离线无损互切；若启用 Codex 且需开启两层嵌套，征得同意后再安全运行 `doctor.mjs --fix-codex`）；
-3. **自然衔接开工**：全新项目直接进入需求讨论，已有项目先只读摸底结构。
+2. **几道带 `(推荐)` 选项的白话选择题**（**当前使用的 AI 工具 `--agents codex|cursor|cursor,codex`**——自动只保留你选的工具配置并清理未用的一端、项目形态 `ui` 界面类 / `non-ui` 非界面类、托管模式 `managed`/`stealth`、**指令风格 `pinyin` 拼音版 / `en` 英文版 / `both` 双套并行**、是否开启里程碑管家 `coach-manager` 与进度同步偏好），持久化写入 `.dev-coach/config.json` 与 `specs/project.md`，并自动裁剪清理未用端与未选中指令风格文件（日后随时可重跑 `/dc-init` 或 `command-style.mjs` 离线无损互切；若启用 Codex 且需开启两层嵌套，征得同意后再安全运行 `doctor.mjs --fix-codex`）；
+3. **已有项目一站式盘查、归档与规范重塑（纯新手友好，1 卡确认即执行）**：AI 主动调用 `continue.mjs analyze --source . --json`、`doc-sync.mjs scan-legacy --json` 与 `legacy-archive.mjs scan --json` 查清源码硬编码引用、入口与运行产物边界后，只展示 **1 张精简白话总结卡**：确认后在 `managed` 模式下先打 Git 保护检查点并将冲突旧规则、旧文档、纯文档目录及确认零引用的退役目录移至 `.dev-coach/legacy-archive/<时间戳>/`（自动写入 `.git/info/exclude`，附 `manifest.json` 支持一键 `restore`），同时生成/重塑根目录约 30 行极简 `README.md`、两层精简 `AGENTS.md`（先备份 `before-reshape`）、核真后的 `specs/project.md` 与 3~8 份 `specs/current/<模块>.md` + `legacy-docs-index.md`，最后自动跑项目冒烟/测试验证未弄坏（若 `stealth` 隐身模式则安全降级为复制快照进 `.dev-coach/legacy-archive/` 与写入 `.dev-coach/AGENTS.dev-coach.md`，不动原跟踪文件）；
+4. **自然衔接开工**：全新项目自动按 `kit/specs-init/readme-nav.md` 生成约 30 行 `README.md` 骨架（`managed` 模式）并直接进入需求讨论；已有项目完成规范重塑后直接推进新需求，后续日常开发用 `/dc-tongbu`（`/dc-sync`）防文档漂移。
 
 > **统一 `dc-` 指令对照表（`/dc-init` 过程中选定保留哪一套）**：
 > - 统一初始化入口：`/dc-init`（Codex `$dc-init`，始终保留）
@@ -98,9 +99,9 @@
    - 确认方向后输入 `/dc-jiexukaifa` 或 `/dc-takeover`（Codex 用 `$dc-jiexukaifa` / `$dc-takeover`）：
      - 若是远程仓库且未指定本地保存目录，默认自动拉取到当前工作区下的**仓库同名文件夹**（指定了目标目录则以指定目录为准）。
      - 若是本机老项目文件夹，直接安全接入（同时兼容未初始化 Git、0 提交空仓库、脏工作区，以及原本已跟踪 `AGENTS.md` 的目录，不破坏原文件）。
-   - **默认本机隐身托管（`stealth`）**：通过 `.git/info/exclude` 隐藏助手文件，**不修改原项目 `.gitignore`**，**不修改已跟踪 `AGENTS.md`**（守则存入 `.dev-coach/AGENTS.dev-coach.md`），`git status` 保持干净。
+   - **默认本机隐身托管（`stealth`）**：通过 `.git/info/exclude` 隐藏助手文件与 `.dev-coach/legacy-archive/`，**不修改原项目 `.gitignore`**，**不修改已跟踪 `AGENTS.md` 与 `README.md`**（守则存入 `.dev-coach/AGENTS.dev-coach.md`；旧资料归档自动降级为复制快照 `copy`，不物理移走原跟踪文件），`git status` 保持干净。
    - **底片快照 + 独立分支 + 基线试跑 + 存量文档核真**：自动打好 `devcoach-orig-snapshot` 原始底片快照并新建 `devcoach/continue-*` 独立工作分支（不动原默认主干）；在安全前提下试跑原版构建/测试并跳过常驻服务，生成 `specs/` 可用规格（含 `specs/current/legacy-docs-index.md` 与 `specs/backlog.md`）与白话《接盘交底报告》（`.dev-coach/reports/takeover-report.md`，明确区分“原项目已有问题”与“后续接续改动”）。
-   - **存量文档 1A/2A/3A 核真转化（`/dc-tongbu` / `/dc-sync`）**：面对已有项目的旧文档，按 **1A（按真实业务模块拆分为 3~8 份 `specs/current/<模块>.md` + `legacy-docs-index.md` 溯源冲突表）**、**2A（默认对原 `README.md`/`docs/` 只读不改，代码永远优先于旧文档）**、**3A（纳入 OpenAPI/Schema/`.env.example`/`docker-compose`/`Makefile`/依赖清单等准文档真相源）** 原则核真转化；日常修 Bug 或改代码后也可随时运行 `/dc-tongbu`（`/dc-sync`）防止文档漂移。
+   - **日常核真同步与切换完整纳管**：日常开发或存量文档补充核真用 `/dc-tongbu`（`/dc-sync`）按 **1A（3~8 份 `specs/current/<模块>.md` + `legacy-docs-index.md`）**、**2A（日常只读不改原 `README.md`/`docs/`，代码永远优先于旧文档）**、**3A（纳入准文档真相源）** 原则防漂移；若决定长期纳入团队仓库并收起旧文档，可切换为 `managed` 后运行 `/dc-init` 一次性重塑 `README.md`、`AGENTS.md`、`specs/` 并移动归档旧资料（源码、配置、真相源、代码硬编码引用文件及 `outputs/`/`.runtime/` 运行产物始终原位保护不动）。
    - **模式切换与零污染交差**：需要长期写入团队仓库时可随时切换为“完整纳管模式（`managed`）”；交差归还前支持一键执行 `clean-check` 零污染检查与 `shell-off` 一键脱壳清理。
 
 ---
@@ -134,16 +135,19 @@
 
 | 目录 / 文件 | 用途说明 |
 | :--- | :--- |
+| `README.md` | **人类第一眼总览（约 30 行）**：一句话定位、运行中模块 vs 已退役分区、原位保护边界、启动/测试命令、`specs/` 与 `.dev-coach/legacy-archive/` 导航（全新 `managed` 项目由 `kit/specs-init/readme-nav.md` 自动生成骨架；旧项目在 `/dc-init` 确认后重塑，且 `stealth` 模式不动原文件） |
 | `AGENTS.md`（或隐身模式 `.dev-coach/AGENTS.dev-coach.md`） | 采用**两层精简结构**：上层为项目自身规则（`<!-- project-rules:start/end -->`，最高优先级，新项目自动按模板生成、已有项目在 `/dc-init` 全盘盘查后重塑并支持随开发沉淀），下层为精简版 `dev-coach` / `qa-coach` 宪法与路由（隐身模式下绝不修改原仓库已跟踪 `AGENTS.md`） |
-| `.cursor/rules/dev-coach.mdc`、`qa-coach.mdc` & `.cursor/skills/` | Cursor 原生规则与核心技能（9 个内部路由技能 + `dc-init` + 5 组按 `commandStyle` 渲染的 `dc-*` 技能，默认 `both` 共 20 个，选定单一风格后为 15 个） |
+| `.cursor/rules/dev-coach.mdc`、`qa-coach.mdc` & `.cursor/skills/` | Cursor 原生规则与核心技能（9 个内部路由技能 + `dc-init` + 5 组按 `commandStyle` 渲染的 `dc-*` 技能，默认 `both` 共 20 个，选定单一风格后为 15 个；在 `/dc-init` 选择单端时自动裁剪未用端） |
 | `.cursor/agents/{coach-manager,coach-explorer,coach-worker,coach-verifier}.md` | Cursor 原生里程碑管理分身、只读侦察、隔离切片开发与独立审查子分身 |
 | `.cursor/commands/dc-*.md` | Cursor 原生 `/dc-init` 及按 `commandStyle` 生效的 `dc-` 命令入口（默认 `both` 11 个，选定 `pinyin`/`en` 后 6 个） |
 | `.codex/skills/`、`.codex/agents/` & `.codex/config.toml` | Codex 原生技能（同步支持 `$dc-init` 等命令，默认 `both` 共 20 个、单风格 15 个）、4 个子分身配置与多 Agent 两层嵌套配置（`max_depth = 2`、`max_concurrent_threads_per_session = 6`） |
-| `specs/` | 轻量文档驱动中心（`project.md`、`backlog.md`、`current/` 含 `legacy-docs-index.md`、`active/`、`archive/`） |
+| `specs/` | **唯一权威规格中心**（`project.md`、`backlog.md`、`current/` 含 3~8 份核心模块白话文档与 `legacy-docs-index.md`、`active/`、`archive/`） |
 | `qa/reports/` | 交付整体测试报告（`YYYY-MM-DD-release-test.md`）与缺陷单（`YYYY-MM-DD-defects.md`）存档目录 |
-| `.dev-coach/scripts/` | 零依赖本地工具箱（体检、多里程碑进度状态管理、指令风格切换、顺序规格门禁、文档防漂移同步 `doc-sync.mjs`、并行工作树隔离 `worktree.mjs`、交付测试门禁 `qa-check.mjs`、接续引擎、GitHub 更新器、时光机检查点、自动轮询看板） |
+| `.dev-coach/legacy-archive/<时间戳>/` | 旧项目打包收起的旧文档、冲突旧规则与确认零引用退役目录 + `manifest.json`（含原路径与 SHA-256，支持 `legacy-archive.mjs restore` 一键原路径无损还原；自动加入 `.git/info/exclude` 与 `checkpoint.mjs`/`continue.mjs` 排除列表，仅本机留底不污染业务提交） |
+| `.dev-coach/scripts/` | 零依赖本地工具箱（共 12 个：体检、多里程碑进度状态管理、指令风格切换、顺序规格门禁、文档防漂移同步 `doc-sync.mjs`、安全归档与还原 `legacy-archive.mjs`、并行工作树隔离 `worktree.mjs`、交付测试门禁 `qa-check.mjs`、接续引擎、GitHub 更新器、时光机检查点、自动轮询看板） |
 | `.dev-coach/config.json`、`milestone-progress.json` & `milestones/<slug>.json` | `/dc-init` 持久化配置（含 `commandStyle`）与按里程碑 `<slug>` 隔离的任务/子分身实时进度状态文件（均已排除出 Git 检查点） |
 | `.dev-coach/reports/takeover-report.md` | 接续接管后生成的白话《接盘交底报告》 |
+| 业务源码 / 配置 / 真相源 / `outputs/` / `.runtime/` | **原位保护不动**：正在运行的源码、配置、SQL/OpenAPI/依赖清单等真相源、被代码硬编码引用文件及运行产物目录原位保留并在 `README.md` 与 `AGENTS.md` 标明边界 |
 
 ---
 
@@ -196,6 +200,12 @@ node .dev-coach/scripts/doc-sync.mjs scan-legacy --json
 node .dev-coach/scripts/worktree.mjs create --slug <slug>
 node .dev-coach/scripts/worktree.mjs list --json
 node .dev-coach/scripts/worktree.mjs remove --slug <slug> [--delete-branch] [--force]
+
+# 11. 旧文档/旧规则/确认退役目录安全归档与一键无损还原（支持代码引用拦截与 stealth 复制快照）
+node .dev-coach/scripts/legacy-archive.mjs scan --json
+node .dev-coach/scripts/legacy-archive.mjs archive [--mode move|copy] [--include-retired <目录>] [--skip <路径>] --json
+node .dev-coach/scripts/legacy-archive.mjs list --json
+node .dev-coach/scripts/legacy-archive.mjs restore [--id <时间戳>] [--force] --json
 ```
 
 ---

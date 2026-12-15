@@ -16,9 +16,9 @@ const REPO_ROOT = path.resolve(__dirname, '..');
 function printUsage() {
   console.log('用法: node scripts/e2e-test.mjs [--suite=all|existing|continue] [--existing-only] [--help]');
   console.log('选项:');
-  console.log('  --suite=all       运行全部既有回归 (Steps 0-11) 与接续开发助手 5 层测试 (默认)');
-  console.log('  --existing-only   等价于 --suite=existing，仅运行既有 Dev+QA 回归测试 (Steps 0-11)');
-  console.log('  --suite=existing  仅运行既有 Dev+QA 回归测试 (Steps 0-11)');
+  console.log('  --suite=all       运行全部既有回归 (Steps 0-12) 与接续开发助手 5 层测试 (默认)');
+  console.log('  --existing-only   等价于 --suite=existing，仅运行既有 Dev+QA 回归测试 (Steps 0-12)');
+  console.log('  --suite=existing  仅运行既有 Dev+QA 回归测试 (Steps 0-12)');
   console.log('  --suite=continue  仅运行接续开发助手 (repo-continuation) 5 层端到端测试');
   console.log('  --help, -h        显示帮助并退出');
 }
@@ -343,6 +343,7 @@ function verifyCommonFiles(projDir, expectedAdapters) {
     '.dev-coach/scripts/command-style.mjs',
     '.dev-coach/scripts/doc-sync.mjs',
     '.dev-coach/scripts/worktree.mjs',
+    '.dev-coach/scripts/legacy-archive.mjs',
     '.dev-coach/scripts/qa-check.mjs',
     'specs/project.md',
     'specs/backlog.md',
@@ -364,6 +365,7 @@ function verifyCommonFiles(projDir, expectedAdapters) {
   assert.ok(manifestFiles['.dev-coach/scripts/worktree.mjs'], 'manifest 缺少 .dev-coach/scripts/worktree.mjs');
   assert.ok(manifestFiles['.dev-coach/scripts/qa-check.mjs'], 'manifest 缺少 .dev-coach/scripts/qa-check.mjs');
   assert.ok(manifestFiles['.dev-coach/scripts/update.mjs'], 'manifest 缺少 .dev-coach/scripts/update.mjs');
+  assert.ok(manifestFiles['.dev-coach/scripts/legacy-archive.mjs'], 'manifest 缺少 .dev-coach/scripts/legacy-archive.mjs');
 
   const hasCursor = expectedAdapters.includes('cursor');
   const hasCodex = expectedAdapters.includes('codex');
@@ -516,6 +518,21 @@ async function runExistingSteps(tmpRoot, cloneSource) {
     assert.equal(newState.projectType, 'new');
     assert.deepEqual(newState.adapters, ['cursor', 'codex']);
     assert.deepEqual(newState.modules, ['dev', 'qa']);
+    const newReadmePath = path.join(newProj, 'README.md');
+    assert.ok(fs.existsSync(newReadmePath), '全新 managed 项目应从 readme-nav.md 生成根目录 README.md');
+    const newReadmeRaw = fs.readFileSync(newReadmePath, 'utf8');
+    assert.ok(newReadmeRaw.includes('# new-project'), '新项目 README.md 应替换 {{PROJECT_NAME}} 为项目名');
+    assert.ok(newReadmeRaw.includes('specs/project.md'), '新项目 README.md 应包含 specs/project.md 导航');
+    assert.ok(newReadmeRaw.includes('.dev-coach/legacy-archive/'), '新项目 README.md 应包含 .dev-coach/legacy-archive/ 说明');
+    assert.ok(newReadmeRaw.includes('legacy-archive.mjs restore'), '新项目 README.md 应包含 legacy-archive.mjs restore 指引');
+    assert.ok(newReadmeRaw.trimEnd().split(/\r?\n/).length <= 35, '新项目 README.md 应保持极简 (<= 35 行)');
+    assert.equal(newState.createdReadmeMd, true, '新项目 state.json 应记录 createdReadmeMd: true');
+    assert.match(newState.readmeNavSha256 || '', /^[a-f0-9]{64}$/, '新项目 state.json 应记录 64 位十六进制 readmeNavSha256');
+    assert.equal(
+      newState.readmeNavSha256,
+      crypto.createHash('sha256').update(fs.readFileSync(newReadmePath)).digest('hex'),
+      'state.readmeNavSha256 应与生成的 README.md SHA-256 一致'
+    );
 
     const docBeforeFirst = JSON.parse(run(process.execPath, ['.dev-coach/scripts/doctor.mjs', '--json'], newProj));
     assert.equal(docBeforeFirst.ok, true);
@@ -561,6 +578,16 @@ async function runExistingSteps(tmpRoot, cloneSource) {
     assert.equal(docAfterFirst.config.exists, true);
     assert.equal(docAfterFirst.config.initialized, true);
     assert.equal(docAfterFirst.warnings, 0);
+    const devToolsCheck = (docAfterFirst.checks || []).find((c) => c.label === '开发工具脚本 (.dev-coach/scripts/)');
+    assert.ok(
+      devToolsCheck && devToolsCheck.ok && devToolsCheck.detail.includes('11 个零依赖开发工具全部就绪'),
+      `doctor.mjs 应校验 11 个开发工具就绪，实际: ${JSON.stringify(devToolsCheck)}`
+    );
+    const qaToolsCheck = (docAfterFirst.checks || []).find((c) => c.label === '交付测试工具脚本 (.dev-coach/scripts/)');
+    assert.ok(
+      qaToolsCheck && qaToolsCheck.ok && qaToolsCheck.detail.includes('qa-check.mjs'),
+      `doctor.mjs 应校验 qa-check.mjs 就绪，实际: ${JSON.stringify(qaToolsCheck)}`
+    );
 
     // doctor --target：从项目外目录指定 --target 校验应通过，非法目标目录应失败
     const docByTarget = JSON.parse(
@@ -596,9 +623,48 @@ async function runExistingSteps(tmpRoot, cloneSource) {
     run(process.execPath, ['.dev-coach/scripts/doctor.mjs'], newProj, true);
     fs.writeFileSync(path.join(newProj, '.cursor/agents/coach-manager.md'), savedManagerMd);
 
+    const savedLegacyArchiveTool = fs.readFileSync(path.join(newProj, '.dev-coach/scripts/legacy-archive.mjs'));
+    fs.rmSync(path.join(newProj, '.dev-coach/scripts/legacy-archive.mjs'));
+    run(process.execPath, ['.dev-coach/scripts/doctor.mjs'], newProj, true);
+    fs.writeFileSync(path.join(newProj, '.dev-coach/scripts/legacy-archive.mjs'), savedLegacyArchiveTool);
+
     run(process.execPath, ['.dev-coach/scripts/doctor.mjs'], newProj);
     run(process.execPath, ['.dev-coach/scripts/spec-check.mjs'], newProj);
     run(process.execPath, ['.dev-coach/scripts/spec-check.mjs', '--require-approved'], newProj, true);
+
+    // 1b. 用户编辑 README.md 后不被覆盖且判定为 existing；大小写不敏感 pre-existing readme.md 保持原样
+    const readmeEditedProj = path.join(tmpRoot, 'new-readme-edited');
+    fs.mkdirSync(readmeEditedProj, { recursive: true });
+    run(process.execPath, [path.join(REPO_ROOT, 'scripts/bootstrap.mjs'), '--target', readmeEditedProj], tmpRoot);
+    const editedReadmePath = path.join(readmeEditedProj, 'README.md');
+    assert.ok(fs.existsSync(editedReadmePath));
+    fs.appendFileSync(editedReadmePath, '\nCustom user section\n', 'utf8');
+    run(process.execPath, [path.join(REPO_ROOT, 'scripts/bootstrap.mjs'), '--target', readmeEditedProj], tmpRoot);
+    assert.ok(
+      fs.readFileSync(editedReadmePath, 'utf8').includes('Custom user section'),
+      '用户编辑后的 README.md 不得被二次 bootstrap 覆盖'
+    );
+    assert.equal(
+      JSON.parse(fs.readFileSync(path.join(readmeEditedProj, '.dev-coach/state.json'), 'utf8')).projectType,
+      'existing',
+      '用户编辑 README.md 后二次 bootstrap 应判定为 existing'
+    );
+
+    const readmeLowerProj = path.join(tmpRoot, 'new-readme-lower');
+    fs.mkdirSync(readmeLowerProj, { recursive: true });
+    fs.writeFileSync(path.join(readmeLowerProj, 'readme.md'), '# Lower\n', 'utf8');
+    run(process.execPath, [path.join(REPO_ROOT, 'scripts/bootstrap.mjs'), '--target', readmeLowerProj], tmpRoot);
+    assert.deepEqual(
+      fs.readdirSync(readmeLowerProj).filter((n) => n.toLowerCase() === 'readme.md'),
+      ['readme.md'],
+      '已有小写 readme.md 时不得再生成重复 README.md'
+    );
+    assert.equal(
+      fs.readFileSync(path.join(readmeLowerProj, 'readme.md'), 'utf8').replace(/\r\n/g, '\n'),
+      '# Lower\n',
+      '已有小写 readme.md 内容必须保持原样'
+    );
+
     console.log('✅ 1. 全新项目 BOOTSTRAP.md 克隆部署、/dc-init 配置与体检通过');
 
     // 2. 四关顺序门禁测试（需求 -> 原型[UI/非UI自适应] -> 架构 -> 里程碑 -> 开发，含越级/未确认阻断）
@@ -942,6 +1008,7 @@ async function runExistingSteps(tmpRoot, cloneSource) {
 
     const existingState = JSON.parse(fs.readFileSync(path.join(existingProj, '.dev-coach/state.json'), 'utf8'));
     assert.equal(existingState.projectType, 'existing');
+    assert.ok(!fs.existsSync(path.join(existingProj, 'README.md')), '存量项目 bootstrap 不应自动新建根目录 README.md');
     const existingAgents = fs.readFileSync(path.join(existingProj, 'AGENTS.md'), 'utf8');
     assert.ok(existingAgents.includes('# Existing Rules') && existingAgents.includes('Keep me intact.'));
     assert.ok(
@@ -1361,6 +1428,7 @@ async function runExistingSteps(tmpRoot, cloneSource) {
     const stealthStateV1 = JSON.parse(fs.readFileSync(path.join(stealthProj, '.dev-coach/state.json'), 'utf8'));
     assert.equal(stealthStateV1.sourceRepo, bareKitUrl);
     assert.equal(stealthStateV1.mode, 'stealth');
+    assert.ok(!fs.existsSync(path.join(stealthProj, 'README.md')), 'stealth 模式接管不得生成根目录 README.md');
 
     // 8b. 向模拟 GitHub 裸仓库推送 v1.2.0 更新（含新技能、agents-entry 变更与 update.mjs 自更新）
     const pkgV2 = JSON.parse(fs.readFileSync(path.join(workKitDir, 'package.json'), 'utf8'));
@@ -2139,6 +2207,19 @@ async function runExistingSteps(tmpRoot, cloneSource) {
       cnScanRes.truthSources.some((t) => t.relPath === '数据库说明/init.sql' && t.kind === 'schema'),
       'truthSources 应发现 数据库说明/init.sql'
     );
+    assert.ok(
+      Array.isArray(cnScanRes.conflictRules) &&
+        cnScanRes.conflictRules.some((r) => r.path === skippedMetaDoc && r.kind === 'legacy-rule'),
+      `cnScanRes.conflictRules 应包含 ${skippedMetaDoc} (legacy-rule)`
+    );
+    assert.ok(
+      Array.isArray(cnScanRes.docDirs) && cnScanRes.docDirs.length === 3,
+      `cnScanRes.docDirs 应包含 3 个中文文档目录，实际: ${JSON.stringify(cnScanRes.docDirs)}`
+    );
+    assert.ok(cnScanRes.docDirs.some((d) => d.path === '网站说明' && d.fileCount === 1 && d.mdCount === 1));
+    assert.ok(cnScanRes.docDirs.some((d) => d.path === '数据库说明' && d.fileCount === 2 && d.mdCount === 1));
+    assert.ok(cnScanRes.docDirs.some((d) => d.path === '运维说明' && d.fileCount === 1 && d.mdCount === 1));
+    assert.ok(Array.isArray(cnScanRes.runtimeArtifactDirs), 'cnScanRes 应返回 runtimeArtifactDirs 数组');
 
     const cnCheckRes = JSON.parse(
       run(process.execPath, ['.dev-coach/scripts/doc-sync.mjs', 'check', '--strict', '--json'], cnDocProj, true)
@@ -2242,6 +2323,19 @@ async function runExistingSteps(tmpRoot, cloneSource) {
       !largeScan75.truthSources.some((t) => t.relPath.startsWith('outputs/') || t.relPath.startsWith('.venv/')),
       'truthSources 不得扫描 outputs/ 或 .venv/ 目录'
     );
+    assert.ok(
+      Array.isArray(largeScan75.docDirs) && largeScan75.docDirs.length === 4,
+      `largeScan75.docDirs 应包含 4 个文档目录，实际: ${JSON.stringify(largeScan75.docDirs)}`
+    );
+    for (const dirName of ['备货说明', '数据库说明', '网站说明', '运维说明']) {
+      assert.ok(largeScan75.docDirs.some((d) => d.path === dirName), `largeScan75.docDirs 缺少 ${dirName}`);
+    }
+    assert.ok(
+      Array.isArray(largeScan75.runtimeArtifactDirs) &&
+        largeScan75.runtimeArtifactDirs.includes('outputs') &&
+        largeScan75.runtimeArtifactDirs.includes('.venv'),
+      `largeScan75.runtimeArtifactDirs 应包含 outputs 与 .venv，实际: ${JSON.stringify(largeScan75.runtimeArtifactDirs)}`
+    );
 
     // 追加文档至 510 份，验证达到上限时显式返回 totalDiscovered/omittedCount/truncated 并在 legacy-docs-index.md 输出告警
     for (let i = 26; i <= 460; i += 1) {
@@ -2293,6 +2387,49 @@ async function runExistingSteps(tmpRoot, cloneSource) {
       'utf8'
     );
     run(process.execPath, ['scripts/repo-check.mjs'], repoCheckProbeDir);
+
+    // 10g. 结构化规则/纯文档目录/运行产物识别，且含源码目录不得误判为纯文档目录
+    const scanStructProj = path.join(tmpRoot, 'doc-sync-struct-e2e');
+    fs.mkdirSync(path.join(scanStructProj, '数据库'), { recursive: true });
+    fs.mkdirSync(path.join(scanStructProj, '网站说明'), { recursive: true });
+    fs.mkdirSync(path.join(scanStructProj, 'outputs'), { recursive: true });
+    fs.mkdirSync(path.join(scanStructProj, '.runtime'), { recursive: true });
+    fs.writeFileSync(path.join(scanStructProj, '数据库/migrate.py'), 'print("migrate")\n', 'utf8');
+    fs.writeFileSync(path.join(scanStructProj, '数据库/README.md'), '# 数据库迁移代码说明\n', 'utf8');
+    fs.writeFileSync(path.join(scanStructProj, '网站说明/guide.md'), '# 网站使用指南\n', 'utf8');
+    fs.writeFileSync(path.join(scanStructProj, '网站说明/AGENTS.md'), '# Subdir Agents\n', 'utf8');
+    fs.writeFileSync(path.join(scanStructProj, '.cursorrules'), 'legacy cursor rule\n', 'utf8');
+    fs.writeFileSync(path.join(scanStructProj, 'outputs/out.log'), 'ok\n', 'utf8');
+    fs.writeFileSync(path.join(scanStructProj, '.runtime/pid'), '1001\n', 'utf8');
+    run(process.execPath, [path.join(REPO_ROOT, 'scripts/bootstrap.mjs'), '--target', scanStructProj], tmpRoot);
+    const structScanRes = JSON.parse(
+      run(process.execPath, ['.dev-coach/scripts/doc-sync.mjs', 'scan-legacy', '--json'], scanStructProj)
+    );
+    assert.equal(structScanRes.ok, true);
+    assert.ok(
+      structScanRes.conflictRules.some((r) => r.path === '.cursorrules' && r.kind === 'cursorrules'),
+      'scan-legacy conflictRules 应检出 .cursorrules'
+    );
+    assert.ok(
+      structScanRes.conflictRules.some((r) => r.path === '网站说明/AGENTS.md' && r.kind === 'subdir-agents'),
+      'scan-legacy conflictRules 应检出 网站说明/AGENTS.md (subdir-agents)'
+    );
+    assert.ok(
+      structScanRes.docDirs.some((d) => d.path === '网站说明' && d.mdCount === 1),
+      'scan-legacy docDirs 应检出 网站说明'
+    );
+    assert.ok(
+      !structScanRes.docDirs.some((d) => d.path === '数据库'),
+      '含 .py 源码的 数据库/ 目录不得误判为纯文档目录'
+    );
+    assert.ok(
+      !structScanRes.docs.some((d) => d.relPath === '数据库/README.md'),
+      '含 .py 源码目录中的 README.md 不得被当作纯文档归档扫描'
+    );
+    assert.ok(
+      structScanRes.runtimeArtifactDirs.includes('outputs') && structScanRes.runtimeArtifactDirs.includes('.runtime'),
+      `scan-legacy runtimeArtifactDirs 应包含 outputs 与 .runtime，实际: ${JSON.stringify(structScanRes.runtimeArtifactDirs)}`
+    );
 
     console.log('✅ 10. 文档同步与防漂移 (doc-sync.mjs + doctor.mjs) 全链路 E2E 测试通过');
 
@@ -2637,6 +2774,481 @@ async function runExistingSteps(tmpRoot, cloneSource) {
     assert.equal(removeFooBarRes.ok, true);
 
     console.log('✅ 11. 多会话里程碑隔离与 Git Worktree 并行开发全链路 E2E 测试通过');
+
+    // 12. 旧文档安全归档 (legacy-archive.mjs) 扫描/引用拦截/移动复制/排除/还原专项测试
+    const sha256OfFile = (absPath) => crypto.createHash('sha256').update(fs.readFileSync(absPath)).digest('hex');
+
+    // 12a. managed move 模式：代码引用保护 + 中文说明目录 + 冲突规则 + 退役目录 + 失效软链 + 检查点/exclude + 无损还原
+    const archiveMoveProj = path.join(tmpRoot, 'legacy-archive-move-e2e');
+    fs.mkdirSync(path.join(archiveMoveProj, 'src'), { recursive: true });
+    fs.mkdirSync(path.join(archiveMoveProj, 'docs/protected-sub'), { recursive: true });
+    fs.mkdirSync(path.join(archiveMoveProj, '网站说明'), { recursive: true });
+    fs.mkdirSync(path.join(archiveMoveProj, '运维说明/嵌套'), { recursive: true });
+    fs.mkdirSync(path.join(archiveMoveProj, '数据库说明'), { recursive: true });
+    fs.mkdirSync(path.join(archiveMoveProj, 'outputs'), { recursive: true });
+    fs.mkdirSync(path.join(archiveMoveProj, '.runtime'), { recursive: true });
+    fs.mkdirSync(path.join(archiveMoveProj, 'legacy_used'), { recursive: true });
+    fs.mkdirSync(path.join(archiveMoveProj, 'old_retired'), { recursive: true });
+
+    fs.writeFileSync(
+      path.join(archiveMoveProj, 'src/app.py'),
+      [
+        'API_DOC = "docs/api-guide.md"',
+        'SITE_DOC = "网站说明/被引用说明.md"',
+        'SUB_DOCS = "docs/protected-sub/"',
+        'LEGACY_DIR = "legacy_used"',
+        'def emit(out_dir): (out_dir / "README.md").write_text("sub output")',
+        'print("ok")',
+        '',
+      ].join('\n'),
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(archiveMoveProj, 'src/runner.service'),
+      [
+        '[Unit]',
+        'Description=Test runner',
+        'Documentation=file:///home/prod/repo/网站说明/服务引用说明.md',
+        'Documentation=file://localhost/home/prod/repo/网站说明/localhost-doc.md',
+        '',
+      ].join('\n'),
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(archiveMoveProj, 'src/config.json'),
+      JSON.stringify(
+        {
+          index: '.\\INDEX.md',
+          guide: '.\\网站说明\\escaped-guide.md',
+        },
+        null,
+        2
+      ) + '\n',
+      'utf8'
+    );
+    fs.writeFileSync(path.join(archiveMoveProj, 'src/AGENTS.md'), '# Subdir Active Agents\n', 'utf8');
+    fs.writeFileSync(path.join(archiveMoveProj, '.cursorrules'), 'legacy cursor rule\n', 'utf8');
+    fs.writeFileSync(path.join(archiveMoveProj, 'README.md'), '# Legacy Project Readme\n', 'utf8');
+    fs.writeFileSync(path.join(archiveMoveProj, 'INDEX.md'), '# Referenced Root Index\n', 'utf8');
+    fs.writeFileSync(path.join(archiveMoveProj, '旧总览.md'), '# 旧总览\n\n历史介绍。\n', 'utf8');
+    fs.writeFileSync(path.join(archiveMoveProj, 'docs/api-guide.md'), '# API Guide\n', 'utf8');
+    fs.writeFileSync(path.join(archiveMoveProj, 'docs/protected-sub/sub-doc.md'), '# Protected Sub Doc\n', 'utf8');
+    fs.writeFileSync(path.join(archiveMoveProj, 'docs/unused.md'), '# Unused Doc\n', 'utf8');
+    fs.writeFileSync(path.join(archiveMoveProj, '网站说明/首页说明.md'), '# 首页说明\n', 'utf8');
+    fs.writeFileSync(path.join(archiveMoveProj, '网站说明/被引用说明.md'), '# 被引用说明\n', 'utf8');
+    fs.writeFileSync(path.join(archiveMoveProj, '网站说明/服务引用说明.md'), '# 服务引用说明\n', 'utf8');
+    fs.writeFileSync(path.join(archiveMoveProj, '网站说明/escaped-guide.md'), '# Escaped Guide\n', 'utf8');
+    fs.writeFileSync(path.join(archiveMoveProj, '网站说明/localhost-doc.md'), '# Localhost URL Doc\n', 'utf8');
+    fs.writeFileSync(path.join(archiveMoveProj, '运维说明/部署.md'), '# 部署\n', 'utf8');
+    fs.writeFileSync(path.join(archiveMoveProj, '运维说明/嵌套/旧手册.md'), '# 旧手册\n', 'utf8');
+    fs.writeFileSync(
+      path.join(archiveMoveProj, '运维说明/架构图.png'),
+      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+    );
+    fs.writeFileSync(path.join(archiveMoveProj, '数据库说明/表结构.md'), '# 表结构\n', 'utf8');
+    fs.writeFileSync(path.join(archiveMoveProj, '数据库说明/init.sql'), 'CREATE TABLE t (id INT PRIMARY KEY);\n', 'utf8');
+    fs.writeFileSync(path.join(archiveMoveProj, 'outputs/report.txt'), 'runtime output\n', 'utf8');
+    fs.writeFileSync(path.join(archiveMoveProj, 'outputs/ignored.md'), '# Ignored Runtime Doc\n', 'utf8');
+    fs.writeFileSync(path.join(archiveMoveProj, '.runtime/state.pid'), '9999\n', 'utf8');
+    fs.writeFileSync(path.join(archiveMoveProj, 'legacy_used/helper.txt'), 'referenced helper\n', 'utf8');
+    fs.writeFileSync(path.join(archiveMoveProj, 'old_retired/notes.txt'), 'retired notes\n', 'utf8');
+    fs.symlinkSync(
+      path.join(archiveMoveProj, 'nonexistent-shared-dir'),
+      path.join(archiveMoveProj, 'shared'),
+      process.platform === 'win32' ? 'junction' : 'file'
+    );
+
+    run('git', ['init'], archiveMoveProj);
+    run('git', ['symbolic-ref', 'HEAD', 'refs/heads/main'], archiveMoveProj);
+    run('git', ['add', '-A'], archiveMoveProj);
+    run('git', ['-c', 'user.name=E2E', '-c', 'user.email=e2e@local', 'commit', '-m', 'init legacy repo'], archiveMoveProj);
+
+    run(process.execPath, [path.join(REPO_ROOT, 'scripts/bootstrap.mjs'), '--target', archiveMoveProj], tmpRoot);
+
+    const moveScanRes = JSON.parse(
+      run(process.execPath, ['.dev-coach/scripts/legacy-archive.mjs', 'scan', '--json'], archiveMoveProj)
+    );
+    assert.equal(moveScanRes.ok, true);
+    assert.equal(moveScanRes.mode, 'move');
+    assert.equal(moveScanRes.recommendedMode, 'move');
+    assert.ok(
+      moveScanRes.conflictRules.some(
+        (r) => r.path === 'src/AGENTS.md' && r.kind === 'subdir-agents' && r.activeContext === true
+      ),
+      'scan 应识别 src/AGENTS.md 并标记 activeContext: true'
+    );
+    assert.ok(
+      moveScanRes.conflictRules.some((r) => r.path === '.cursorrules' && r.kind === 'cursorrules'),
+      'scan 应识别 .cursorrules'
+    );
+    for (const protectedRel of [
+      'INDEX.md',
+      'docs/api-guide.md',
+      'docs/protected-sub/sub-doc.md',
+      '网站说明/被引用说明.md',
+      '网站说明/服务引用说明.md',
+      '网站说明/escaped-guide.md',
+      '网站说明/localhost-doc.md',
+      'legacy_used',
+    ]) {
+      assert.ok(
+        moveScanRes.protectedByReference.some((p) => p.path === protectedRel),
+        `scan 应将代码引用的 ${protectedRel} 列入 protectedByReference`
+      );
+    }
+    assert.ok(
+      !moveScanRes.protectedByReference.some((p) => p.path === 'README.md'),
+      '子目录写出的 (out_dir / "README.md") 不得误将根目录 README.md 标记为代码引用保护'
+    );
+    assert.ok(
+      moveScanRes.retiredCandidates.some((c) => c.path === 'legacy_used' && c.referencedByCode === true),
+      'legacy_used 应标记 referencedByCode: true'
+    );
+    assert.ok(
+      moveScanRes.retiredCandidates.some((c) => c.path === 'old_retired' && c.referencedByCode === false),
+      'old_retired 应标记 referencedByCode: false'
+    );
+    assert.ok(
+      moveScanRes.runtimeArtifactDirs.some((d) => d.path === 'outputs') &&
+        moveScanRes.runtimeArtifactDirs.some((d) => d.path === '.runtime'),
+      'scan 应识别 outputs 与 .runtime 运行产物目录'
+    );
+    assert.ok(
+      moveScanRes.symlinks.some((s) => s.path === 'shared' && s.broken === true),
+      'scan 应只读识别失效符号链接/联接 shared (broken: true)'
+    );
+    assert.ok(
+      !moveScanRes.legacyDocs.some((d) => d.path === 'outputs/ignored.md'),
+      'outputs/ignored.md 必须被运行产物目录排除'
+    );
+
+    const expectedMovePaths = [
+      '.cursorrules',
+      'src/AGENTS.md',
+      'README.md',
+      '旧总览.md',
+      'docs/unused.md',
+      '网站说明/首页说明.md',
+      '运维说明/部署.md',
+      '运维说明/嵌套/旧手册.md',
+      '运维说明/架构图.png',
+      '数据库说明/表结构.md',
+      'old_retired/notes.txt',
+    ];
+    const preArchiveHashes = new Map(
+      expectedMovePaths.map((rel) => [rel, sha256OfFile(path.join(archiveMoveProj, rel))])
+    );
+
+    const moveArchRes = JSON.parse(
+      run(
+        process.execPath,
+        ['.dev-coach/scripts/legacy-archive.mjs', 'archive', '--mode', 'move', '--include-retired', 'old_retired', '--json'],
+        archiveMoveProj
+      )
+    );
+    assert.equal(moveArchRes.ok, true);
+    assert.equal(moveArchRes.mode, 'move');
+    assert.equal(moveArchRes.checkpointStatus, 'created');
+    assert.ok(moveArchRes.checkpointTag, 'move 模式归档应返回 checkpointTag');
+    run('git', ['rev-parse', '--verify', moveArchRes.checkpointTag], archiveMoveProj);
+    assert.equal(moveArchRes.excludedGitIgnore, true);
+    const gitExcludeRaw = fs.readFileSync(path.join(archiveMoveProj, '.git/info/exclude'), 'utf8');
+    assert.ok(gitExcludeRaw.includes('.dev-coach/legacy-archive/'), '.git/info/exclude 必须包含 .dev-coach/legacy-archive/');
+    assert.equal(moveArchRes.archivedCount, expectedMovePaths.length);
+    assert.equal(moveArchRes.fileCount, expectedMovePaths.length);
+
+    const moveManifest = JSON.parse(fs.readFileSync(path.join(archiveMoveProj, moveArchRes.manifestPath), 'utf8'));
+    assert.equal(moveManifest.files.length, expectedMovePaths.length);
+    for (const rel of expectedMovePaths) {
+      assert.ok(!fs.existsSync(path.join(archiveMoveProj, rel)), `move 归档后原路径应已移走: ${rel}`);
+      const mEntry = moveManifest.files.find((f) => f.originalPath === rel);
+      assert.ok(mEntry, `manifest.json 缺少 ${rel}`);
+      assert.equal(mEntry.sha256, preArchiveHashes.get(rel), `${rel} manifest SHA-256 必须匹配原文件`);
+      assert.equal(
+        sha256OfFile(path.join(archiveMoveProj, mEntry.archivePath)),
+        preArchiveHashes.get(rel),
+        `${rel} 归档副本 SHA-256 必须匹配`
+      );
+    }
+
+    for (const removedDir of ['运维说明/嵌套', '运维说明', 'old_retired']) {
+      assert.ok(!fs.existsSync(path.join(archiveMoveProj, removedDir)), `已移空的旧目录应自底向上清理: ${removedDir}`);
+    }
+    for (const keptPath of [
+      'src/app.py',
+      'src/runner.service',
+      'src/config.json',
+      'INDEX.md',
+      'docs/api-guide.md',
+      'docs/protected-sub/sub-doc.md',
+      '网站说明/被引用说明.md',
+      '网站说明/服务引用说明.md',
+      '网站说明/escaped-guide.md',
+      '网站说明/localhost-doc.md',
+      '数据库说明/init.sql',
+      'outputs/report.txt',
+      'outputs/ignored.md',
+      '.runtime/state.pid',
+      'legacy_used/helper.txt',
+    ]) {
+      assert.ok(fs.existsSync(path.join(archiveMoveProj, keptPath)), `受保护/运行产物文件必须原位保留: ${keptPath}`);
+    }
+    assert.ok(fs.lstatSync(path.join(archiveMoveProj, 'shared')).isSymbolicLink(), '符号链接 shared 必须原位跳过不动');
+
+    // checkpoint.mjs save 不得将 .dev-coach/legacy-archive/ 纳入 Git 追踪，且磁盘 manifest 保留
+    run(process.execPath, ['.dev-coach/scripts/checkpoint.mjs', 'save', 'after legacy archive', '--json'], archiveMoveProj);
+    assert.equal(
+      run('git', ['-c', 'core.quotepath=false', 'ls-files', '--', '.dev-coach/legacy-archive/'], archiveMoveProj).trim(),
+      '',
+      'checkpoint.mjs save 不得暂存提交 .dev-coach/legacy-archive/'
+    );
+    assert.ok(
+      fs.existsSync(path.join(archiveMoveProj, moveArchRes.manifestPath)),
+      'checkpoint.mjs save 后归档 manifest.json 必须保留在磁盘'
+    );
+
+    const moveListRes = JSON.parse(
+      run(process.execPath, ['.dev-coach/scripts/legacy-archive.mjs', 'list', '--json'], archiveMoveProj)
+    );
+    assert.equal(moveListRes.ok, true);
+    assert.equal(moveListRes.batches.length, 1);
+    assert.equal(moveListRes.batches[0].id, moveArchRes.id);
+    assert.equal(moveListRes.batches[0].mode, 'move');
+    assert.equal(moveListRes.batches[0].fileCount, expectedMovePaths.length);
+
+    // 冲突检测：存在冲突目标且未加 --force 时必须中止且无部分写入
+    fs.writeFileSync(path.join(archiveMoveProj, 'README.md'), '# Conflict README\n', 'utf8');
+    const conflictOut = run(
+      process.execPath,
+      ['.dev-coach/scripts/legacy-archive.mjs', 'restore', '--id', moveArchRes.id, '--json'],
+      archiveMoveProj,
+      true
+    );
+    const conflictRes = JSON.parse(conflictOut);
+    assert.equal(conflictRes.ok, false);
+    assert.ok(
+      conflictRes.error.includes('冲突') && conflictRes.error.includes('--force'),
+      `冲突还原中止信息应包含 冲突 与 --force，实际: ${conflictRes.error}`
+    );
+    assert.ok(!fs.existsSync(path.join(archiveMoveProj, '旧总览.md')), '冲突中止时不得发生部分文件还原');
+    assert.ok(!fs.existsSync(path.join(archiveMoveProj, 'docs/unused.md')), '冲突中止时不得发生部分文件还原');
+    fs.rmSync(path.join(archiveMoveProj, 'README.md'));
+
+    // 无冲突一键原路径无损还原
+    const moveRestoreRes = JSON.parse(
+      run(
+        process.execPath,
+        ['.dev-coach/scripts/legacy-archive.mjs', 'restore', '--id', moveArchRes.id, '--json'],
+        archiveMoveProj
+      )
+    );
+    assert.equal(moveRestoreRes.ok, true);
+    assert.equal(moveRestoreRes.restoredCount, expectedMovePaths.length);
+    assert.equal(moveRestoreRes.verifiedSha256, true);
+    assert.equal(moveRestoreRes.cleanedBatchDir, true);
+    for (const rel of expectedMovePaths) {
+      const full = path.join(archiveMoveProj, rel);
+      assert.ok(fs.existsSync(full), `还原后应恢复原文件: ${rel}`);
+      assert.equal(sha256OfFile(full), preArchiveHashes.get(rel), `还原后 ${rel} SHA-256 必须与归档前一致`);
+    }
+    const moveListEmpty = JSON.parse(
+      run(process.execPath, ['.dev-coach/scripts/legacy-archive.mjs', 'list', '--json'], archiveMoveProj)
+    );
+    assert.deepEqual(moveListEmpty.batches, [], 'move 模式还原并清理空批次目录后 list 应为空');
+
+    // 12b. stealth copy 模式：自动识别 copy 模式、工作区零污染、restore --force 覆盖且保留快照
+    const stealthCopyProj = path.join(tmpRoot, 'legacy-archive-copy-e2e');
+    fs.mkdirSync(path.join(stealthCopyProj, 'src'), { recursive: true });
+    fs.mkdirSync(path.join(stealthCopyProj, 'docs'), { recursive: true });
+    fs.writeFileSync(path.join(stealthCopyProj, 'src/index.js'), 'export const stealth = true;\n', 'utf8');
+    fs.writeFileSync(path.join(stealthCopyProj, 'README.md'), '# Original Stealth Readme\n', 'utf8');
+    fs.writeFileSync(path.join(stealthCopyProj, 'docs/guide.md'), '# Original Guide\n', 'utf8');
+    fs.writeFileSync(path.join(stealthCopyProj, '.cursorrules'), 'stealth cursor rule\n', 'utf8');
+
+    run('git', ['init'], stealthCopyProj);
+    run('git', ['symbolic-ref', 'HEAD', 'refs/heads/main'], stealthCopyProj);
+    run('git', ['add', '-A'], stealthCopyProj);
+    run('git', ['-c', 'user.name=E2E', '-c', 'user.email=e2e@local', 'commit', '-m', 'init stealth repo'], stealthCopyProj);
+
+    const copyTrackedPaths = ['README.md', 'docs/guide.md', '.cursorrules'];
+    const preCopyHashes = new Map(
+      copyTrackedPaths.map((rel) => [rel, sha256OfFile(path.join(stealthCopyProj, rel))])
+    );
+
+    run(
+      process.execPath,
+      [
+        path.join(REPO_ROOT, 'kit/tools/continue.mjs'),
+        'takeover',
+        '--source',
+        stealthCopyProj,
+        '--mode',
+        'stealth',
+        '--skip-probe',
+        '--json',
+      ],
+      tmpRoot
+    );
+    assert.equal(
+      run('git', ['-c', 'core.quotepath=false', 'status', '--porcelain'], stealthCopyProj).trim(),
+      '',
+      'stealth takeover 后工作区必须保持干净'
+    );
+
+    const copyScanRes = JSON.parse(
+      run(process.execPath, ['.dev-coach/scripts/legacy-archive.mjs', 'scan', '--json'], stealthCopyProj)
+    );
+    assert.equal(copyScanRes.mode, 'copy');
+    assert.equal(copyScanRes.recommendedMode, 'copy');
+
+    const copyArchRes = JSON.parse(
+      run(
+        process.execPath,
+        ['.dev-coach/scripts/legacy-archive.mjs', 'archive', '--mode', 'copy', '--json'],
+        stealthCopyProj
+      )
+    );
+    assert.equal(copyArchRes.ok, true);
+    assert.equal(copyArchRes.mode, 'copy');
+    assert.equal(copyArchRes.checkpointStatus, 'skipped_copy_mode');
+    assert.equal(copyArchRes.excludedGitIgnore, true);
+    assert.equal(copyArchRes.archivedCount, copyTrackedPaths.length);
+    assert.equal(
+      run('git', ['-c', 'core.quotepath=false', 'status', '--porcelain'], stealthCopyProj).trim(),
+      '',
+      'copy 模式归档不得污染工作区 git status'
+    );
+    for (const rel of copyTrackedPaths) {
+      assert.equal(
+        sha256OfFile(path.join(stealthCopyProj, rel)),
+        preCopyHashes.get(rel),
+        `copy 模式归档不得改动原文件 ${rel}`
+      );
+    }
+
+    // 修改 README.md 验证无 --force 中止，--force 还原并保留 copy 快照
+    fs.writeFileSync(path.join(stealthCopyProj, 'README.md'), '# Modified Locally\n', 'utf8');
+    const copyConflictOut = run(
+      process.execPath,
+      ['.dev-coach/scripts/legacy-archive.mjs', 'restore', '--json'],
+      stealthCopyProj,
+      true
+    );
+    const copyConflictRes = JSON.parse(copyConflictOut);
+    assert.equal(copyConflictRes.ok, false);
+    assert.ok(copyConflictRes.error.includes('冲突'));
+    assert.equal(
+      fs.readFileSync(path.join(stealthCopyProj, 'README.md'), 'utf8').replace(/\r\n/g, '\n'),
+      '# Modified Locally\n'
+    );
+
+    const copyForceRestoreRes = JSON.parse(
+      run(
+        process.execPath,
+        ['.dev-coach/scripts/legacy-archive.mjs', 'restore', '--force', '--json'],
+        stealthCopyProj
+      )
+    );
+    assert.equal(copyForceRestoreRes.ok, true);
+    assert.equal(copyForceRestoreRes.mode, 'copy');
+    assert.equal(copyForceRestoreRes.restoredCount, copyTrackedPaths.length);
+    assert.equal(copyForceRestoreRes.verifiedSha256, true);
+    assert.equal(copyForceRestoreRes.cleanedBatchDir, false);
+    assert.equal(
+      sha256OfFile(path.join(stealthCopyProj, 'README.md')),
+      preCopyHashes.get('README.md'),
+      'copy 模式 --force 还原后 README.md 必须恢复原始 SHA-256'
+    );
+    assert.ok(
+      fs.existsSync(path.join(stealthCopyProj, copyArchRes.manifestPath)),
+      'copy 模式还原后应保留归档快照与 manifest.json'
+    );
+
+    // 12c. 回归断言：".\\README.md" 与 file://localhost / 小写盘符 file:///c:/... 保护根目录 README.md，而 (out_dir / "README.md") 不误保护
+    const escapedReadmeProj = path.join(tmpRoot, 'legacy-archive-escaped-readme');
+    fs.mkdirSync(path.join(escapedReadmeProj, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(escapedReadmeProj, 'README.md'), '# Root Readme\n', 'utf8');
+    fs.writeFileSync(
+      path.join(escapedReadmeProj, 'src/app.py'),
+      'def emit(out_dir): (out_dir / "README.md").write_text("sub")\n',
+      'utf8'
+    );
+    const scanOutDirOnly = JSON.parse(
+      run(
+        process.execPath,
+        [path.join(REPO_ROOT, 'kit/tools/legacy-archive.mjs'), 'scan', '--target', escapedReadmeProj, '--json'],
+        tmpRoot
+      )
+    );
+    assert.ok(
+      !scanOutDirOnly.protectedByReference.some((p) => p.path === 'README.md'),
+      '(out_dir / "README.md") 单独出现时不得误保护根目录 README.md'
+    );
+
+    fs.writeFileSync(
+      path.join(escapedReadmeProj, 'src/cfg.json'),
+      JSON.stringify({ readme: '.\\README.md' }) + '\n',
+      'utf8'
+    );
+    const scanEscapedBackslash = JSON.parse(
+      run(
+        process.execPath,
+        [path.join(REPO_ROOT, 'kit/tools/legacy-archive.mjs'), 'scan', '--target', escapedReadmeProj, '--json'],
+        tmpRoot
+      )
+    );
+    assert.ok(
+      scanEscapedBackslash.protectedByReference.some((p) => p.path === 'README.md'),
+      'JSON/JS/Python 转义相对路径 ".\\\\README.md" 必须保护根目录 README.md'
+    );
+
+    fs.rmSync(path.join(escapedReadmeProj, 'src/cfg.json'));
+    const resolvedEscapedRoot = fs.realpathSync(escapedReadmeProj).replace(/\\/g, '/');
+    const localhostUrl = resolvedEscapedRoot.startsWith('/')
+      ? `file://localhost${resolvedEscapedRoot}/README.md`
+      : `file://localhost/${resolvedEscapedRoot}/README.md`;
+    fs.writeFileSync(
+      path.join(escapedReadmeProj, 'src/runner.service'),
+      `[Unit]\nDocumentation=${localhostUrl}\n`,
+      'utf8'
+    );
+    const scanLocalhostRoot = JSON.parse(
+      run(
+        process.execPath,
+        [path.join(REPO_ROOT, 'kit/tools/legacy-archive.mjs'), 'scan', '--target', escapedReadmeProj, '--json'],
+        tmpRoot
+      )
+    );
+    assert.ok(
+      scanLocalhostRoot.protectedByReference.some((p) => p.path === 'README.md'),
+      `file://localhost URL (${localhostUrl}) 必须保护根目录 README.md`
+    );
+
+    if (process.platform === 'win32' && /^[A-Za-z]:/.test(resolvedEscapedRoot)) {
+      const flippedDrive =
+        resolvedEscapedRoot[0] === resolvedEscapedRoot[0].toUpperCase()
+          ? resolvedEscapedRoot[0].toLowerCase()
+          : resolvedEscapedRoot[0].toUpperCase();
+      const flippedUrl = `file:///${flippedDrive}${resolvedEscapedRoot.slice(1)}/README.md`;
+      fs.writeFileSync(
+        path.join(escapedReadmeProj, 'src/runner.service'),
+        `[Unit]\nDocumentation=${flippedUrl}\n`,
+        'utf8'
+      );
+      const scanWinDriveCase = JSON.parse(
+        run(
+          process.execPath,
+          [path.join(REPO_ROOT, 'kit/tools/legacy-archive.mjs'), 'scan', '--target', escapedReadmeProj, '--json'],
+          tmpRoot
+        )
+      );
+      assert.ok(
+        scanWinDriveCase.protectedByReference.some((p) => p.path === 'README.md'),
+        `Windows 盘符大小写不同的 file:/// URL (${flippedUrl}) 必须保护根目录 README.md`
+      );
+    }
+
+    console.log('✅ 12. 旧文档安全归档 (legacy-archive.mjs) 扫描/引用拦截/移动复制/排除/还原 E2E 测试通过');
 }
 
 async function main() {

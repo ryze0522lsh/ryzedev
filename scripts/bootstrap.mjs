@@ -291,11 +291,30 @@ function copyIfMissing(srcPath, targetRoot, relPath, transformFn, options = {}) 
   return true;
 }
 
-function detectProjectType(targetRoot) {
+function findRootReadmeName(targetRoot) {
+  if (!fs.existsSync(targetRoot)) return null;
+  return fs.readdirSync(targetRoot).find((name) => name.toLowerCase() === 'readme.md') || null;
+}
+
+function detectProjectType(targetRoot, existingState = null) {
   if (!fs.existsSync(targetRoot)) return 'new';
   const entries = fs.readdirSync(targetRoot);
-  const hasExistingCode = entries.some((name) => !IGNORED_ENTRIES.has(name));
-  return hasExistingCode ? 'existing' : 'new';
+  for (const name of entries) {
+    if (IGNORED_ENTRIES.has(name)) continue;
+    if (
+      name.toLowerCase() === 'readme.md' &&
+      existingState &&
+      existingState.createdReadmeMd === true &&
+      typeof existingState.readmeNavSha256 === 'string'
+    ) {
+      const full = path.join(targetRoot, name);
+      if (fs.lstatSync(full).isFile() && sha256(fs.readFileSync(full)) === existingState.readmeNavSha256) {
+        continue;
+      }
+    }
+    return 'existing';
+  }
+  return 'new';
 }
 
 function hasAgentsKitMarkers(content) {
@@ -385,7 +404,7 @@ export function renderProjectRulesBlock(projectName, projectRulesTemplate = '') 
   const raw =
     projectRulesTemplate ||
     fs.readFileSync(path.join(KIT_DIR, 'rules', 'project-rules-template.md'), 'utf8');
-  return raw.replace(/\{\{PROJECT_NAME\}\}/g, projectName || 'my-project');
+  return raw.replace(/\{\{PROJECT_NAME\}\}/g, () => projectName || 'my-project');
 }
 
 export function buildAgentsDevCoachContent(devEntry, qaEntry) {
@@ -542,7 +561,7 @@ export function deployKit(rawOptions = {}) {
     (existingState && typeof existingState.projectName === 'string' && existingState.projectName.trim()) ||
     path.basename(targetRoot) ||
     'my-project';
-  const projectType = detectProjectType(targetRoot);
+  const projectType = detectProjectType(targetRoot, existingState);
   const manifest = {};
 
   if (!quiet) {
@@ -644,7 +663,7 @@ export function deployKit(rawOptions = {}) {
     path.join(KIT_DIR, 'specs-init', 'project.md'),
     targetRoot,
     path.join('specs', 'project.md'),
-    (raw) => raw.replace(/\{\{PROJECT_NAME\}\}/g, projectName),
+    (raw) => raw.replace(/\{\{PROJECT_NAME\}\}/g, () => projectName),
     trackOpts
   );
   copyIfMissing(
@@ -675,6 +694,32 @@ export function deployKit(rawOptions = {}) {
     null,
     trackOpts
   );
+
+  const existingReadmeName = findRootReadmeName(targetRoot);
+  const prevCreatedReadmeMd = Boolean(existingState && existingState.createdReadmeMd);
+  const prevReadmeNavSha256 =
+    existingState && typeof existingState.readmeNavSha256 === 'string'
+      ? existingState.readmeNavSha256
+      : null;
+  let createdReadmeMd = prevCreatedReadmeMd && Boolean(existingReadmeName);
+  let readmeNavSha256 = createdReadmeMd ? prevReadmeNavSha256 : null;
+
+  const readmeNavSrc = path.join(KIT_DIR, 'specs-init', 'readme-nav.md');
+  if (
+    mode === 'managed' &&
+    projectType === 'new' &&
+    !existingReadmeName &&
+    !protectedPaths.has('README.md') &&
+    fs.existsSync(readmeNavSrc)
+  ) {
+    const renderedReadme = fs
+      .readFileSync(readmeNavSrc, 'utf8')
+      .replace(/\{\{PROJECT_NAME\}\}/g, () => projectName);
+    fs.writeFileSync(path.join(targetRoot, 'README.md'), renderedReadme, 'utf8');
+    createdFiles.add('README.md');
+    createdReadmeMd = true;
+    readmeNavSha256 = sha256(renderedReadme);
+  }
 
   deployTools(path.join(KIT_DIR, 'tools'), targetRoot, manifest, trackOpts);
 
@@ -741,6 +786,8 @@ export function deployKit(rawOptions = {}) {
     mode,
     commandStyle,
     createdAgentsMd,
+    createdReadmeMd,
+    readmeNavSha256,
     adapters: agents,
     modules: [...PAIRED_MODULES],
     sourceRepo:
@@ -803,6 +850,8 @@ export function deployKit(rawOptions = {}) {
     mode,
     commandStyle,
     createdAgentsMd,
+    createdReadmeMd,
+    readmeNavSha256,
     adapters: agents,
     modules: [...PAIRED_MODULES],
     state: statePayload,

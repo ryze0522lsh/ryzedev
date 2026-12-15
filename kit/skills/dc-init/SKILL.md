@@ -1,13 +1,13 @@
 ---
 name: dc-init
-description: 首次环境体检、白话初始化配置与旧项目 AGENTS.md 盘查重塑技能。当用户输入 /dc-init、$dc-init，或在刚部署完开发助手、或已有项目重跑初始化配置托管模式、项目形态、指令风格（拼音/英文/双套并行）与重塑两层 AGENTS.md 时触发。
+description: 首次环境体检、白话初始化配置与旧项目全盘盘查归档重塑技能。当用户输入 /dc-init、$dc-init，或在刚部署完开发助手、或已有项目重跑初始化配置托管模式、项目形态、指令风格（拼音/英文/双套并行）、重塑极简 README.md / 两层 AGENTS.md / specs/current/ 并安全归档旧文档与旧规则时触发。
 ---
 
-# dc-init：首次环境体检与白话初始化配置
+# dc-init：首次环境体检、白话配置与规范目录一站式重塑
 
-> 定位：在用户把开发助手部署到项目后，通过统一入口 `/dc-init`（Codex 务必使用 `$dc-init`）完成一次**看得懂的一键体检 + 白话配置 + 指令风格选定 +（已有项目）全盘盘查重塑 `AGENTS.md` + 自然开工**，无需记忆任何底层参数或手动改配置文件。
+> 定位：在用户把开发助手部署到项目后，通过统一入口 `/dc-init`（Codex 务必使用 `$dc-init`）一次性完成**看得懂的一键体检 + 白话配置 +（已有项目）全盘盘查、1 张白话总结卡确认、生成新版极简 `README.md` 与两层 `AGENTS.md`、生成核真后的 `specs/project.md` 与 3~8 份 `specs/current/<模块>.md` + `legacy-docs-index.md`、打包收起旧文档/旧规则/确认退役目录到 `.dev-coach/legacy-archive/`、并验证原项目仍可正常运行**，无需记忆底层参数或手动改配置文件。日常开发后续防漂移则交给 `/dc-tongbu`（`/dc-sync`）。
 
-> **反跳过红线**：**严禁因为项目已存在 `AGENTS.md` 或 `.dev-coach/config.json` 已标记 `initialized: true` 而跳过本技能！** 只要用户输入 `/dc-init`（Codex 务必使用 `$dc-init`，而非 Codex 内置 `/init`），就必须完整走完体检、配置复核，并对已有项目执行全盘盘查与 `AGENTS.md` 重塑确认（尤其是 `AGENTS.md` 顶部尚未升级为 `<!-- project-rules:start -->` 两层结构时）。
+> **反跳过红线**：**严禁因为项目已存在 `AGENTS.md`、`README.md` 或 `.dev-coach/config.json` 已标记 `initialized: true` 而跳过本技能！** 只要用户输入 `/dc-init`（Codex 务必使用 `$dc-init`，而非 Codex 内置 `/init`），就必须完整走完体检、配置复核，并对已有项目执行全盘盘查、规范重塑与安全归档确认（尤其是 `AGENTS.md` 顶部尚未升级为 `<!-- project-rules:start -->` 两层结构，或尚未整理统一 `README.md` 与 `specs/current/` 时）。
 
 ## 执行步骤
 
@@ -18,10 +18,10 @@ description: 首次环境体检、白话初始化配置与旧项目 AGENTS.md �
    node .dev-coach/scripts/doctor.mjs --json
    node .dev-coach/scripts/progress.mjs get-config --json
    ```
-2. 根据真实输出，同时检查 `AGENTS.md` 是否已包含 `<!-- project-rules:start -->` 两层结构，用 **3~5 句通俗大白话**（加清晰状态图标）向用户汇报体检卡片：
+2. 根据真实输出，同时检查 `AGENTS.md` 是否已包含 `<!-- project-rules:start -->` 两层结构以及根目录 `README.md` 状态，用 **3~5 句通俗大白话**（加清晰状态图标）向用户汇报体检卡片：
    - **基础环境**：Node.js（>=18）与 Git 是否就绪、当前仓库状态。
-   - **项目类型与当前模式**：全新项目（`new`）还是已有代码项目（`existing`），以及当前已安装的 AI 工具适配端（`仅 Codex` / `仅 Cursor` / `Cursor + Codex 双端`，若存在当前未使用的端目录，提示可在下一步一键清理）、当前托管方式（`managed` 完整接入 / `stealth` 本机隐身）与当前指令风格（默认 `both` 双套并行）。
-   - **`AGENTS.md` 结构状态**：若已有项目缺少 `<!-- project-rules:start -->` 标记区块，明确提示“当前 `AGENTS.md` 尚未重塑为两层结构，本轮将全盘盘查并出重塑草案”（若已有则提示可按需复查）。
+   - **项目类型与当前模式**：全新项目（`new`）还是已有代码项目（`existing`），以及当前已安装的 AI 工具适配端（`仅 Codex` / `仅 Cursor` / `Cursor + Codex 双端`，若存在未选端目录，提示可在下一步自动裁剪清理）、当前托管方式（`managed` 完整接入 / `stealth` 本机隐身）与当前指令风格（默认 `both` 双套并行）。
+   - **规范目录与 `AGENTS.md` 状态**：若已有项目缺少 `<!-- project-rules:start -->` 两层区块或尚未建立统一的 `README.md` / `specs/current/`，明确提示“本轮将全盘盘查并在 1 张白话总结卡确认后一站式重塑规范目录与安全归档旧资料”。
    - **套件与分身完整性**：规则、技能、命令、工具脚本及 4 个子分身角色（`coach-manager`、`coach-explorer`、`coach-worker`、`coach-verifier`）是否齐备。
    - **多端协作嵌套就绪度**：
      - **Codex**：检查 `.codex/config.toml` 是否已启用 `multi_agent_v2 = true`、`max_depth >= 2`、`max_concurrent_threads_per_session >= 6` 及 `[agents.coach-manager]`。若尚未升级，用人话提示：“当前 Codex 还没打开两层分身协作，稍后确认后我可以帮你一键安全升级配置，不会动你原有的其他设置。”
@@ -36,17 +36,17 @@ description: 首次环境体检、白话初始化配置与旧项目 AGENTS.md �
 
 1. **项目叫什么名字？**
    - 默认取当前目录名或 `.dev-coach/state.json` 里的 `projectName`（直接回车或说“按默认的”即可）。
-2. **你平时主要用哪款 AI 编程工具？（只保留所需配置，自动清理不需要的一端）**
+2. **你平时主要用哪款 AI 编程工具？（只保留所需配置，自动裁剪清理不需要的一端）**
    - *(根据当前宿主给出默认推荐：在 Codex 中把 A 设为 `codex (推荐)`；在 Cursor 中把 B 设为 `cursor (推荐)`)*
    - A. **`codex`（仅 Codex）**：只保留/安装 `.codex/` 配置，自动清理不需要的 `.cursor/` 套件文件；
    - B. **`cursor`（仅 Cursor）**：只保留/安装 `.cursor/` 配置，自动清理不需要的 `.codex/` 套件文件；
    - C. **`cursor,codex`（两款都用）**：同时保留 Cursor 与 Codex 双端配置。
 3. **这个项目属于哪种形态？（决定后续先给你看哪种原型）**
-   - A. `(推荐)` **界面类项目（`ui`）**：网页、桌面界面或交互前端，后面会自动生成能在浏览器里直接点着看的页面原型。
+   - A. `(推荐)` **界面类项目（`ui`）**：网页、桌面界面或交互前端，后面会自动生成能在浏览器里直接点按体验的页面原型。
    - B. **非界面类项目（`non-ui`）**：纯后端接口、命令行工具、数据处理或自动化脚本，后面会生成文字流程图与交互示例原型。
 4. **开发助手怎么存放自己的配置？（托管模式）**
-   - A. `(推荐)` **完整接入（`managed`）**：适合自己新建或自己维护的项目，规则直接写入项目文档（已有 `stealth` 隐身接管项目默认保留 `stealth`）。
-   - B. **本机隐身模式（`stealth`）**：接手他人或团队仓库时推荐，助手文件只留在本机隐藏，不改动原 `.gitignore` 与原 `AGENTS.md`。
+   - A. `(推荐)` **完整接入（`managed`）**：适合自己新建或自己维护的项目，规则直接写入项目文档，并支持安全归档旧文档与重塑 `README.md`（已有 `stealth` 隐身接管项目默认保留 `stealth`）。
+   - B. **本机隐身模式（`stealth`）**：接手他人或团队仓库时推荐，助手文件只留在本机隐藏，不动原仓库已跟踪文件（旧资料自动降级为复制快照，保持 `git status` 零污染）。
 5. **后续日常快捷指令你想保留哪一套？（均统一以 `dc-` 开头）**
    - A. `(推荐)` **拼音顺口版（`pinyin`）**：只保留 `/dc-init`、`/dc-jiexufenxi`、`/dc-jiexukaifa`、`/dc-tongbu`、`/dc-ceshijiaofu`、`/dc-gengxin`（共 6 个，敲 `/dc-` 列表最清爽）。
    - B. **英文短词版（`en`）**：只保留 `/dc-init`、`/dc-analyze`、`/dc-takeover`、`/dc-sync`、`/dc-qa`、`/dc-update`（共 6 个，简短统一）。
@@ -56,10 +56,10 @@ description: 首次环境体检、白话初始化配置与旧项目 AGENTS.md �
    - B. **开启管家，平时手动查进度（`manual`）**：推进期间尽量少打扰，想看进度时问我或打开本地看板查看。
    - C. **不开启分身管家 / 关闭自动播报（`off`）**：在主会话按波次顺序稳步推进，适合极简小改动。
 
-*(若 `projectType === "existing"`（已有项目），附加一个明确确认项：)*
-7. **是否盘查整个项目并重塑 `AGENTS.md` 为两层精简结构？（顶部项目自身规则最高优先 + 底部精简宪法路由，旧文件自动备份）**
-   - A. `(推荐)` **全盘盘查并重塑 `AGENTS.md`**（先只读盘查并展示对比草案，你确认后再备份落盘；`stealth` 模式写入 `.dev-coach/AGENTS.dev-coach.md`）
-   - B. **暂不改写现有 `AGENTS.md`**（仅更新配置与指令风格）
+*(若 `projectType === "existing"`（已有项目），附加一个明确确认项；具体归档清单在下一步由 AI 查清后出 1 张白话总结卡一键确认，不把技术分类题抛给新手：)*
+7. **是否盘查整个项目，重塑统一规范目录与两层 `AGENTS.md` 并安全收起旧文档/旧规则？**
+   - A. `(推荐)` **全盘盘查并出 1 张白话总结卡确认后执行**（AI 先只读查清源码引用与入口，确认后生成新版极简 `README.md`、两层 `AGENTS.md`、`specs/project.md` 与 `specs/current/`，并安全打包旧资料进 `.dev-coach/legacy-archive/`；`stealth` 模式自动降级为复制快照且写入 `.dev-coach/AGENTS.dev-coach.md`）
+   - B. **暂不整理原项目文档与 `AGENTS.md`**（仅更新配置、裁剪多余端与指令风格）
 
 *(若所选适配端包含 `codex` 且体检发现 `.codex/config.toml` 尚未支持 `max_depth >= 2` / `coach-manager`，附加一个明确确认项：)*
 8. **是否顺便帮您安全升级 `.codex/config.toml` 以支持两层分身协作？**
@@ -68,9 +68,9 @@ description: 首次环境体检、白话初始化配置与旧项目 AGENTS.md �
 
 ---
 
-### 第 3 步：持久化落盘与骨架同步
+### 第 3 步：持久化落盘、全盘盘查与规范目录一站式重塑
 
-1. **写入 `.dev-coach/config.json` 并同步切换本地适配端与指令风格**：
+1. **写入 `.dev-coach/config.json` 并同步裁剪适配端与指令风格**：
    ```bash
    node .dev-coach/scripts/progress.mjs init-config \
      --mode <managed|stealth> \
@@ -83,7 +83,7 @@ description: 首次环境体检、白话初始化配置与旧项目 AGENTS.md �
      --project-type <new|existing> \
      --json
    ```
-   - `init-config` 会自动清理未选中的工具端（例如选 `codex` 时只保留 `.codex/` 并自动移除未改动的 `.cursor/` 套件文件，选 `cursor` 时只保留 `.cursor/` 并自动移除未改动的 `.codex/` 文件；用户本地改过的文件会安全保留），并按 `--command-style` 即时更新剩余端的命令与技能目录。
+   - `init-config` 会自动调用端裁剪逻辑清理未选中的工具端（例如选 `codex` 时只保留 `.codex/` 并自动移除未改动的 `.cursor/` 套件文件，选 `cursor` 时只保留 `.cursor/` 并自动移除未改动的 `.codex/` 文件；用户本地改过的文件会安全保留），并按 `--command-style` 即时更新剩余端的命令与技能目录。
    - 以后无论何时想换工具或指令风格，都可以离线重跑 `/dc-init`（或 `$dc-init`），或直接执行 `node .dev-coach/scripts/command-style.mjs --set <pinyin|en|both>` 无损互切。
 2. **按需补齐新增适配端、托管模式与 Codex 配置**：
    - 若上一步返回的 `adapterSync.needsAdapterSync === true`（例如原来只装了单端，这次改成了双端或切换到另一端），先执行一次同步补齐缺失端的套件文件：
@@ -99,32 +99,88 @@ description: 首次环境体检、白话初始化配置与旧项目 AGENTS.md �
      node .dev-coach/scripts/doctor.mjs --fix-codex
      ```
      （严禁未经用户确认覆盖已有自定义 `.codex/config.toml`。）
-3. **同步项目总览 `specs/project.md` 与 `AGENTS.md` 项目自身规则（新项目生成 / 旧项目全盘盘查并重塑）**：
-   - 更新 `specs/project.md` 中的**项目名称**与**项目形态**（`界面类` / `非界面类`），严禁修改任何业务源码。
-   - 根据 `projectType` 处理两层 `AGENTS.md`（上层 `<!-- project-rules:start -->` 项目自身规则最高优先 + 下层精简 `dev-coach` / `qa-coach` 宪法与路由）：
-     - **分支 A：`projectType === "new"`（全新项目）**：
-       - 检查 `AGENTS.md` 是否已包含 `<!-- project-rules:start -->` ... `<!-- project-rules:end -->` 区块；若缺失则按 `kit/rules/project-rules-template.md` 结构补齐到 `AGENTS.md` 顶部，填入已确认的项目名称、形态与初始红线（待首轮需求与架构确认后再自动回填锁定技术栈、启动/测试命令与核心目录）。
-     - **分支 B：`projectType === "existing"`（接手旧项目 — 全盘盘查并重塑整个 `AGENTS.md`）**：
-       1. **全盘只读盘查（严禁拍脑袋）**：真实运行以下只读盘查命令，并查看现有 `AGENTS.md`（如有）、依赖清单（`package.json`、`pyproject.toml`、`requirements*`、`go.mod`、`Cargo.toml` 等）与核心入口/配置文件：
-          ```bash
-          node .dev-coach/scripts/continue.mjs analyze --target . --json
-          node .dev-coach/scripts/doc-sync.mjs scan-legacy --json
-          ```
-          完整摸清**现有真实技术栈（必须直接沿用，严禁套用黄金栈重新锁定）**、唯一启动/构建/测试命令、核心源码目录、原有权威业务文档（路径指针）以及环境/数据/安全红线。
-       2. **按两层标准起草重塑版 `AGENTS.md` 草案**：
-          - 上层 `<!-- project-rules:start -->` ... `<!-- project-rules:end -->`（控制在 ~15~25 行高信号内容）：① **项目定位与绝对红线**（保留原 `AGENTS.md` 有效业务约束 + 补齐盘查出的环境/数据/只读文档红线）；② **项目技术栈与唯一运行 / 验证入口**（沿用现有真实技术栈与真实命令）；③ **核心目录与权威文档路由**（`specs/` 与原有权威文档仅留路径指针，长篇细节不塞进 `AGENTS.md`）；④ **本项目避坑约定**（≤8 条，每条 1 句话）。
-          - 下层保留 `<!-- dev-coach:start -->` ... `<!-- dev-coach:end -->` 与 `<!-- qa-coach:start -->` ... `<!-- qa-coach:end -->` 精简宪法与路由区块。
-       3. **白话展示重塑对比，经用户确认后备份并落盘**：
-          - 向用户汇报：**保留了哪些原有规则、新盘查补齐了哪些项目规则、精简或移出了哪些过时/冗余长文**；
-          - **`managed` 模式**：先将旧 `AGENTS.md` 备份至 `.dev-coach/backups/AGENTS.md.before-reshape.<时间戳>.bak`（严禁丢失历史），经用户确认后写入重塑后的完整 `AGENTS.md`，并同步更新 `specs/project.md` 中的真实技术栈与启动/测试命令；
-          - **`stealth` 隐身模式**：严禁改动原项目根目录已跟踪的 `AGENTS.md`，改为将重塑后的项目自身规则区块 + 精简守则写入 `.dev-coach/AGENTS.dev-coach.md`（若用户明确希望改写根目录 `AGENTS.md`，先引导运行 `continue.mjs mode --target . --set managed` 再执行）。
-4. **复核体检**：再次运行 `node .dev-coach/scripts/doctor.mjs --json` 确认配置落地、`AGENTS.md` 标记区块及所选指令风格检查全部通过。
+3. **同步 `specs/project.md`、根目录 `README.md`、`AGENTS.md` 与存量归档**：
+   - 更新 `specs/project.md` 中的**项目名称**与**项目形态**（`界面类` / `非界面类`），严禁擅改任何业务源码。
+   - **分支 A：`projectType === "new"`（全新项目）**：
+     - 检查 `AGENTS.md` 是否已包含 `<!-- project-rules:start -->` ... `<!-- project-rules:end -->` 区块；若缺失则直接在 `AGENTS.md` 顶部补齐该区块（包含 4 个精简小节：① 项目定位与绝对红线、② 技术栈与唯一运行/验证命令、③ 核心目录与权威文档路由、④ 本项目避坑约定 ≤8 条；`managed` 模式部署时已默认注入），填入已确认的项目名称、形态与初始红线（待首轮需求与架构确认后再自动回填锁定技术栈、启动/测试命令与核心目录）。
+     - 若为 **`managed` 模式**且项目根目录尚无 `README.md`，按下方**极简 `README.md` 结构模板**生成约 30 行的项目首屏总览（`stealth` 模式不在根目录新建 `README.md`）。
+   - **分支 B：`projectType === "existing"`（接手旧项目 — 一站式盘查、1 卡确认、重塑与安全归档）**：
+     1. **全盘只读盘查（AI 替新手查清一切，严禁拍脑袋）**：真实运行以下只读命令，并读取现有 `AGENTS.md`、`README.md`（如有）、依赖清单（`package.json`、`pyproject.toml`、`requirements*`、`go.mod`、`Cargo.toml` 等）与核心入口/配置文件：
+        ```bash
+        node .dev-coach/scripts/continue.mjs analyze --source . --json
+        node .dev-coach/scripts/doc-sync.mjs scan-legacy --json
+        node .dev-coach/scripts/legacy-archive.mjs scan --json
+        ```
+        AI 必须逐项核实清楚：
+        - **真实技术栈与运行/测试命令**（必须直接沿用现有真实技术栈，严禁重新锁定黄金栈）；
+        - **原位保护对象（绝对不动）**：正在运行的业务源码、配置文件、准文档真相源（SQL Schema、OpenAPI、`.env.example`、`docker-compose`、`Makefile`、依赖清单）、`legacy-archive.mjs scan` 检出的代码硬编码引用文件（`protectedByReference`）、运行产物目录（`runtimeArtifactDirs`，如 `outputs/`、`.runtime/`、`dist/`、`.venv/`）与符号链接（`symlinks`）；
+        - **待归档清理对象**：冲突旧规则（`conflictRules`，如子目录 `AGENTS.md`、`.cursorrules`）、旧 Markdown 文档（`legacyDocs`，含旧 `README.md`）与纯文档目录（`pureDocDirs`，如 `网站说明/`、`数据库说明/`）；对疑似退役目录（`retiredCandidates`），AI 必须用代码检索二次核实确实零活跃调用方后，才将其列入建议归档清单（否则保留在原位）。
+     2. **向新手只展示 1 张精简白话总结卡，用户 1 句确认即执行**（不抛“哪些要删/哪些保留”的技术选择题）：
+        - **保留原位不动的运行部分**：用大白话列出正在运行的模块、保护边界（源码/配置/真相源/代码引用文件/`outputs/` 等产物目录）与未确认退役的目录；
+        - **即将打包收起进 `.dev-coach/legacy-archive/` 的旧资料**：概括列出旧规则、旧文档、纯文档目录及经核实零引用的确认退役目录（说明会打 Git 保护点且自动写 `manifest.json` 排除出 Git，随时可一键 `legacy-archive.mjs restore` 原路径无损还原；若用户临时想跳过某项，可用 `--skip` 排除）；
+        - **即将生成/重塑的统一规范目录**：约 30 行新版 `README.md`（`managed` 模式）、两层精简 `AGENTS.md`（`managed` 模式先备份旧文件至 `before-reshape`；`stealth` 模式写入 `.dev-coach/AGENTS.dev-coach.md` 且降级为 `copy` 快照不动原跟踪文件）、核真后的 `specs/project.md` + 3~8 份白话模块文档 `specs/current/<模块>.md` + `specs/current/legacy-docs-index.md`。
+     3. **用户一句确认后按模式安全执行**：
+        - **`managed` 模式（完整接入）**：
+          1. **备份并重塑两层 `AGENTS.md`**：先将旧 `AGENTS.md`（若存在）备份至 `.dev-coach/backups/AGENTS.md.before-reshape.<时间戳>.bak`（严禁丢失历史）；写入上层 `<!-- project-rules:start -->` ... `<!-- project-rules:end -->`（15~25 行高信号内容：① 项目定位与绝对红线、② 沿用现有真实技术栈与唯一运行/验证命令、③ 核心目录与原位保护边界+权威文档指针、④ 本项目避坑约定 ≤8 条）+ 下层 `<!-- dev-coach:start/end -->` 与 `<!-- qa-coach:start/end -->` 精简守则。
+          2. **写入核真后的权威规格**：更新 `specs/project.md`（真实技术栈与启动/测试命令），按实际业务模块拆写 **3~8 份**大白话 `specs/current/01-<模块>.md`（结构、入口、数据流、配置与注意事项），并生成 `specs/current/legacy-docs-index.md`（记录旧文档原路径、归档去向、准文档真相源与过时冲突对照）。
+          3. **执行安全归档**：运行 `legacy-archive.mjs archive --mode move`（工具会在移动前自动保存 Git 保护检查点、将 `.dev-coach/legacy-archive/` 写入 `.git/info/exclude`、原子移动并生成含 SHA-256 的 `manifest.json`、清理移空后的纯文档目录；仅当 AI 核实零引用时才传入 `--include-retired <目录>`，如有跳过项传入 `--skip <路径>`）：
+             ```bash
+             node .dev-coach/scripts/legacy-archive.mjs archive --mode move [--include-retired <已确认零引用目录>] [--skip <跳过路径>] --json
+             ```
+          4. **重塑根目录约 30 行极简 `README.md`**：按下方**极简 `README.md` 结构模板**生成新版 `README.md`（旧 `README.md` 已在归档批次内完整留存）。
+          5. **原项目冒烟/测试验证（防止弄坏）**：自动运行第 1 步摸清的项目真实冒烟命令或测试命令；**一旦发现归档影响了运行或测试，立即执行 `node .dev-coach/scripts/legacy-archive.mjs restore --json` 一键原路径还原并向用户如实汇报！**
+        - **`stealth` 模式（隐身模式安全降级）**：
+          1. **严禁物理移走或修改 Git 已跟踪的原 `AGENTS.md` 与 `README.md`**，保持原仓库 `git status` 零污染。
+          2. 执行复制快照归档（自动写入 `.git/info/exclude` 排除 `.dev-coach/legacy-archive/`）：
+             ```bash
+             node .dev-coach/scripts/legacy-archive.mjs archive --mode copy [--include-retired <已确认零引用目录>] [--skip <跳过路径>] --json
+             ```
+          3. 将重塑后的项目自身规则区块 + 精简守则写入 `.dev-coach/AGENTS.dev-coach.md`，并写入核真后的 `specs/project.md`、3~8 份 `specs/current/<模块>.md` 与 `specs/current/legacy-docs-index.md`（若用户明确希望改为完整纳管并清理旧文档，引导先执行 `node .dev-coach/scripts/continue.mjs mode --target . --set managed` 再重跑）。
+4. **复核体检与文档一致性检查**：运行以下命令确认配置落地、`AGENTS.md` 标记区块、所选指令风格及 `specs/` 路径引用全部通过：
+   ```bash
+   node .dev-coach/scripts/doctor.mjs --json
+   node .dev-coach/scripts/doc-sync.mjs check --json
+   ```
+
+---
+
+### 附录：极简 `README.md` 结构模板（约 30 行，目标项目内可直接照此生成/重塑）
+
+```markdown
+# <项目名称>
+
+> **项目定位**：<一句话大白话说明这个项目做什么>
+
+## 功能模块与目录说明
+
+- **运行中核心模块**：<大白话列出实际在跑的核心模块与用途>
+- **原位保护边界（禁止随意移动/删除）**：正在运行的业务源码、运行配置、准文档真相源（数据库 Schema、依赖清单、环境变量示例等）、被代码硬编码引用的文件，以及运行产物目录（如 `outputs/`、`.runtime/`、`dist/`、`.venv/`、`node_modules/`）。
+- **已退役 / 历史旧资料**：已停用且零代码引用的旧文档、冲突旧规则与确认退役目录已统一收起至 `.dev-coach/legacy-archive/`（含 `manifest.json` 校验清单，支持运行 `node .dev-coach/scripts/legacy-archive.mjs restore` 一键原路径无损还原）。
+
+## 常用启动与测试命令
+
+- **启动 / 运行**：`<唯一真实启动命令>`
+- **构建 / 测试**：`<唯一真实测试或冒烟命令>`
+
+## 项目规范与报告导航
+
+| 路径 | 用途说明 |
+| :--- | :--- |
+| `AGENTS.md` | 两层精简守则（顶部项目自身规则最高优先 + 底部 Dev/QA 通用红线与路由） |
+| `specs/project.md` | 项目总览（形态、技术栈、运行与验证基准命令） |
+| `specs/current/` | 权威模块规格（3~8 份核心模块白话说明 + `legacy-docs-index.md` 旧资料溯源表） |
+| `specs/active/` | 进行中的需求边界、原型、架构与里程碑方案 |
+| `specs/archive/` | 已验收归档的历史变更提案 |
+| `specs/backlog.md` | 待展开需求池 |
+| `qa/reports/` | 交付整体测试报告与缺陷单 |
+| `.dev-coach/legacy-archive/` | 历史旧文档/旧规则/退役目录本机归档（已自动排除出 Git，支持一键 `restore`） |
+```
 
 ---
 
 ### 第 4 步：自然衔接开工与实时看板提示
 
-向用户输出一段简洁的完成提示（附带已生效的 `dc-` 指令速查、阶段标记与实时看板提示）：
+向用户输出一段简洁的完成提示（附带已生效的 `dc-` 指令速查、后续日常防漂移提示 `/dc-tongbu` / `/dc-sync`、阶段标记与实时看板提示）：
 
 - 提示可选可视化看板：运行 `node .dev-coach/scripts/board.mjs` 即可在浏览器打开自动每 2 秒刷新一次的实时进度面板（`http://127.0.0.1:4173`）。
 - 根据 `projectType` 自然过渡到下一技能（不让用户自己找命令）：
@@ -133,6 +189,5 @@ description: 首次环境体检、白话初始化配置与旧项目 AGENTS.md �
     > 👉 **下一步**：直接告诉我你想做什么产品或功能，我用最多 3 个小问题帮你把想法理清楚！  
     *(随即按 `01-grill-beginner` 展开首轮追问。)*
   - **`projectType === "existing"`（已有项目）**：
-    > 📍 **当前阶段**：初始化完成 → 即将进入 **已有项目只读摸底**  
-    > 👉 **下一步**：我先花十几秒只读看懂你现有的代码结构和启动方式，再一起定下一步改动计划。  
-    *(随即按 `05-understand-first` 执行只读摸底。)*
+    > 📍 **当前阶段**：初始化与规范目录重塑完成 → 即将进入 **需求分析或后续开发**  
+    > 👉 **下一步**：我已为你整理好 `README.md`、`AGENTS.md` 与 `specs/current/`（旧资料安全收起在 `.dev-coach/legacy-archive/`，原项目已验证可正常跑通）。你可以直接告诉我接下来想改什么功能，日常改完代码也可以用 `/dc-tongbu`（`/dc-sync`）防文档漂移；若本轮尚未完成模块梳理，立即衔接 `05-understand-first` 补齐。

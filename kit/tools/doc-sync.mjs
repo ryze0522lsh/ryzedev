@@ -36,6 +36,71 @@ const TRUTH_SKIP_DIRS = new Set([
   '__pypackages__',
 ]);
 
+const RUNTIME_ARTIFACT_DIR_NAMES = new Set([
+  'outputs',
+  'output',
+  '.runtime',
+  'dist',
+  'build',
+  'target',
+  '.next',
+  '.nuxt',
+  'out',
+  '.venv',
+  'venv',
+  'env',
+  'node_modules',
+  'logs',
+  'log',
+  'tmp',
+  'temp',
+  'coverage',
+  '__pycache__',
+  '.pytest_cache',
+  '.mypy_cache',
+  '.ruff_cache',
+  '.tox',
+  '.cache',
+  'site-packages',
+  '__pypackages__',
+  '.turbo',
+  '.parcel-cache',
+]);
+
+const CODE_FILE_EXT_RE =
+  /\.(?:py|[cm]?[jt]sx?|go|rs|java|kt|rb|php|cs|c|cpp|h|hpp|vue|svelte|sh|bash|zsh|ps1|bat|cmd)$/i;
+
+const CODE_MANIFEST_NAME_RE =
+  /^(?:package\.json|pyproject\.toml|go\.mod|cargo\.toml|makefile|dockerfile|docker-compose\.ya?ml|compose\.ya?ml)$/i;
+
+const CLAU_RULE_BASE = `${['clau', 'de'].join('')}.md`;
+const CLAU_LOCAL_RULE_BASE = `${['clau', 'de'].join('')}.local.md`;
+const WIND_RULE_BASE = `.${['wind', 'surf'].join('')}rules`;
+const CLINE_RULE_BASE = `.${['cl', 'ine'].join('')}rules`;
+const COPILOT_RULE_NAME = `${['co', 'pilot'].join('')}-instructions.md`;
+
+const ROOT_CONFLICT_RULE_MAP = new Map([
+  ['.cursorrules', 'cursorrules'],
+  ['.cursorrules.md', 'cursorrules'],
+  ['gemini.md', 'legacy-rule'],
+  [CLAU_RULE_BASE, 'legacy-rule'],
+  [CLAU_LOCAL_RULE_BASE, 'legacy-rule'],
+  [WIND_RULE_BASE, 'legacy-rule'],
+  [CLINE_RULE_BASE, 'legacy-rule'],
+]);
+
+const SUBDIR_CONFLICT_RULE_MAP = new Map([
+  ['agents.md', 'subdir-agents'],
+  ['agents.override.md', 'subdir-agents'],
+  ['.cursorrules', 'cursorrules'],
+  ['.cursorrules.md', 'cursorrules'],
+  ['gemini.md', 'legacy-rule'],
+  [CLAU_RULE_BASE, 'legacy-rule'],
+  [CLAU_LOCAL_RULE_BASE, 'legacy-rule'],
+  [WIND_RULE_BASE, 'legacy-rule'],
+  [CLINE_RULE_BASE, 'legacy-rule'],
+]);
+
 const LEGACY_DOC_MAX_SCAN = 500;
 const LEGACY_DOC_DISCOVERY_CAP = 5000;
 const LEGACY_DOC_MAX_DIRS = 2000;
@@ -272,17 +337,16 @@ function extractCommandRefs(rawText) {
 }
 
 function resolveEntryKind(fullPath, dirent) {
-  if (dirent.isDirectory()) return 'dir';
-  if (dirent.isFile()) return 'file';
-  if (dirent.isSymbolicLink()) {
-    try {
-      const st = fs.statSync(fullPath);
-      if (st.isDirectory()) return 'dir';
-      if (st.isFile()) return 'file';
-    } catch {
-      return 'broken';
-    }
+  if (dirent && dirent.isSymbolicLink()) return 'symlink';
+  let lst;
+  try {
+    lst = fs.lstatSync(fullPath);
+  } catch {
+    return 'broken';
   }
+  if (lst.isSymbolicLink()) return 'symlink';
+  if (lst.isDirectory()) return 'dir';
+  if (lst.isFile()) return 'file';
   return 'other';
 }
 
@@ -299,18 +363,107 @@ function isDocSubdirName(name) {
   return DOC_SUBDIR_RE.test(name) || NON_ASCII_DOC_SUBDIR_RE.test(name);
 }
 
+function inspectDirClassification(dirAbs, projectRoot) {
+  let fileCount = 0;
+  let mdCount = 0;
+  let hasCodeFiles = false;
+  const subdirRules = [];
+
+  let rootLst;
+  try {
+    rootLst = fs.lstatSync(dirAbs);
+  } catch {
+    return { fileCount, mdCount, hasCodeFiles, subdirRules };
+  }
+  if (rootLst.isSymbolicLink() || !rootLst.isDirectory()) {
+    return { fileCount, mdCount, hasCodeFiles, subdirRules };
+  }
+
+  const visitedDirs = new Set();
+  const queue = [{ abs: dirAbs, depth: 0 }];
+  let inspectedEntries = 0;
+  const maxEntries = 2000;
+  const maxDepth = 6;
+
+  for (let qi = 0; qi < queue.length; qi += 1) {
+    if (inspectedEntries >= maxEntries || visitedDirs.size >= 500) break;
+    const { abs, depth } = queue[qi];
+    if (depth > maxDepth) continue;
+    const key = realDirKey(abs);
+    if (!key || visitedDirs.has(key)) continue;
+    visitedDirs.add(key);
+
+    let entries = [];
+    try {
+      entries = fs.readdirSync(abs, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
+    } catch {
+      continue;
+    }
+
+    for (const entry of entries) {
+      inspectedEntries += 1;
+      if (inspectedEntries > maxEntries) break;
+      if (entry.isSymbolicLink()) continue;
+
+      const full = path.join(abs, entry.name);
+      let lst;
+      try {
+        lst = fs.lstatSync(full);
+      } catch {
+        continue;
+      }
+      if (lst.isSymbolicLink()) continue;
+
+      if (lst.isDirectory()) {
+        if (entry.name.startsWith('.') || SKIP_DIRS.has(entry.name) || RUNTIME_ARTIFACT_DIR_NAMES.has(entry.name)) {
+          continue;
+        }
+        if (depth < maxDepth) {
+          queue.push({ abs: full, depth: depth + 1 });
+        }
+        continue;
+      }
+
+      if (!lst.isFile()) continue;
+      fileCount += 1;
+      const lower = entry.name.toLowerCase();
+      const ruleKind = SUBDIR_CONFLICT_RULE_MAP.get(lower);
+      if (ruleKind) {
+        subdirRules.push({
+          path: normalizeRel(path.relative(projectRoot, full)),
+          kind: ruleKind,
+        });
+      }
+      if (/\.mdx?$/i.test(entry.name) && !ruleKind) {
+        mdCount += 1;
+      }
+      if (CODE_FILE_EXT_RE.test(entry.name) || CODE_MANIFEST_NAME_RE.test(entry.name)) {
+        hasCodeFiles = true;
+      }
+    }
+  }
+
+  return { fileCount, mdCount, hasCodeFiles, subdirRules };
+}
+
 function walkMarkdownFiles(dirAbs, projectRoot, state, visitedDirs = new Set(), depth = 0) {
   if (
     depth > 8 ||
     state.totalDiscovered >= state.maxDiscoveryCount ||
-    visitedDirs.size >= state.maxVisitedDirs ||
-    !fs.existsSync(dirAbs)
+    visitedDirs.size >= state.maxVisitedDirs
   ) {
     if (state.totalDiscovered >= state.maxDiscoveryCount || visitedDirs.size >= state.maxVisitedDirs) {
       state.discoveryCapHit = true;
     }
     return;
   }
+  let dirLst;
+  try {
+    dirLst = fs.lstatSync(dirAbs);
+  } catch {
+    return;
+  }
+  if (dirLst.isSymbolicLink() || !dirLst.isDirectory()) return;
   const dirKey = realDirKey(dirAbs);
   if (!dirKey || visitedDirs.has(dirKey)) return;
   visitedDirs.add(dirKey);
@@ -326,8 +479,16 @@ function walkMarkdownFiles(dirAbs, projectRoot, state, visitedDirs = new Set(), 
       state.discoveryCapHit = true;
       break;
     }
+    if (entry.isSymbolicLink()) continue;
     if (entry.name.startsWith('.') || SKIP_DIRS.has(entry.name)) continue;
     const full = path.join(dirAbs, entry.name);
+    let lst;
+    try {
+      lst = fs.lstatSync(full);
+    } catch {
+      continue;
+    }
+    if (lst.isSymbolicLink()) continue;
     const kind = resolveEntryKind(full, entry);
     if (kind === 'dir') {
       walkMarkdownFiles(full, projectRoot, state, visitedDirs, depth + 1);
@@ -371,18 +532,38 @@ function classifyRuntimeSummary(fileName) {
 function collectTruthSources(projectRoot) {
   const sources = [];
   const seen = new Set();
+  const realRoot = realDirKey(projectRoot);
+  if (!realRoot) return sources;
+  const realRootPrefix = realRoot.endsWith(path.sep) ? realRoot : `${realRoot}${path.sep}`;
+
   const addSource = (relPath, kind, summary) => {
     const norm = normalizeRel(relPath);
-    if (seen.has(norm)) return false;
+    if (!norm || seen.has(norm)) return false;
+    const segs = norm.split('/');
+    let cur = projectRoot;
+    for (let i = 0; i < segs.length - 1; i += 1) {
+      if (!segs[i] || segs[i] === '.' || segs[i] === '..') return false;
+      cur = path.join(cur, segs[i]);
+      let dirLst;
+      try {
+        dirLst = fs.lstatSync(cur);
+      } catch {
+        return false;
+      }
+      if (dirLst.isSymbolicLink() || !dirLst.isDirectory()) return false;
+    }
     const full = path.join(projectRoot, norm);
-    if (!fs.existsSync(full)) return false;
     let stat;
     try {
-      stat = fs.statSync(full);
+      stat = fs.lstatSync(full);
     } catch {
       return false;
     }
-    if (!stat.isFile()) return false;
+    if (stat.isSymbolicLink() || !stat.isFile()) return false;
+    const realFull = realDirKey(full);
+    if (!realFull || realFull === realRoot || !realFull.startsWith(realRootPrefix)) {
+      return false;
+    }
     seen.add(norm);
     sources.push({
       relPath: norm,
@@ -429,7 +610,14 @@ function collectTruthSources(projectRoot) {
   for (let qi = 0; qi < queue.length; qi += 1) {
     if (visitedDirs.size >= maxVisitedDirs) break;
     const { dirAbs, depth } = queue[qi];
-    if (depth > maxDepth || !fs.existsSync(dirAbs)) continue;
+    if (depth > maxDepth) continue;
+    let dirLst;
+    try {
+      dirLst = fs.lstatSync(dirAbs);
+    } catch {
+      continue;
+    }
+    if (dirLst.isSymbolicLink() || !dirLst.isDirectory()) continue;
     const key = realDirKey(dirAbs);
     if (!key || visitedDirs.has(key)) continue;
     visitedDirs.add(key);
@@ -442,8 +630,16 @@ function collectTruthSources(projectRoot) {
     }
 
     for (const entry of entries) {
+      if (entry.isSymbolicLink()) continue;
       if (entry.name.startsWith('.') || TRUTH_SKIP_DIRS.has(entry.name)) continue;
       const full = path.join(dirAbs, entry.name);
+      let lst;
+      try {
+        lst = fs.lstatSync(full);
+      } catch {
+        continue;
+      }
+      if (lst.isSymbolicLink()) continue;
       const kind = resolveEntryKind(full, entry);
       if (kind === 'dir') {
         if (depth < maxDepth && visitedDirs.size + queue.length < maxVisitedDirs * 2) {
@@ -549,8 +745,44 @@ export function scanLegacyDocs(projectRoot, options = {}) {
     discoveryCapHit: false,
   };
   const rootDirsToScan = [];
+  const conflictRules = [];
+  const docDirs = [];
+  const runtimeArtifactDirs = [];
 
   if (fs.existsSync(resolvedRoot)) {
+    const cursorRulesDir = path.join(resolvedRoot, '.cursor', 'rules');
+    try {
+      const crLst = fs.lstatSync(cursorRulesDir);
+      if (!crLst.isSymbolicLink() && crLst.isDirectory()) {
+        const ruleFiles = fs.readdirSync(cursorRulesDir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
+        for (const rf of ruleFiles) {
+          if (rf.isSymbolicLink()) continue;
+          const rfFull = path.join(cursorRulesDir, rf.name);
+          try {
+            const rfLst = fs.lstatSync(rfFull);
+            if (rfLst.isSymbolicLink() || !rfLst.isFile()) continue;
+          } catch {
+            continue;
+          }
+          if (/\.mdc$/i.test(rf.name) && rf.name !== 'dev-coach.mdc' && rf.name !== 'qa-coach.mdc') {
+            conflictRules.push({ path: `.cursor/rules/${rf.name}`, kind: 'legacy-rule' });
+          }
+        }
+      }
+    } catch {
+      // ignore missing .cursor/rules
+    }
+
+    const copilotRulePath = path.join(resolvedRoot, '.github', COPILOT_RULE_NAME);
+    try {
+      const cpLst = fs.lstatSync(copilotRulePath);
+      if (!cpLst.isSymbolicLink() && cpLst.isFile()) {
+        conflictRules.push({ path: `.github/${COPILOT_RULE_NAME}`, kind: 'legacy-rule' });
+      }
+    } catch {
+      // ignore missing
+    }
+
     let rootEntries = [];
     try {
       rootEntries = fs.readdirSync(resolvedRoot, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
@@ -558,9 +790,31 @@ export function scanLegacyDocs(projectRoot, options = {}) {
       rootEntries = [];
     }
     for (const entry of rootEntries) {
-      if (entry.name.startsWith('.') || SKIP_DIRS.has(entry.name)) continue;
+      if (entry.isSymbolicLink()) continue;
       const full = path.join(resolvedRoot, entry.name);
+      let lst;
+      try {
+        lst = fs.lstatSync(full);
+      } catch {
+        continue;
+      }
+      if (lst.isSymbolicLink()) continue;
       const kind = resolveEntryKind(full, entry);
+
+      if (kind === 'dir' && RUNTIME_ARTIFACT_DIR_NAMES.has(entry.name)) {
+        runtimeArtifactDirs.push(entry.name);
+        continue;
+      }
+      if (kind === 'file') {
+        const rootRuleKind = ROOT_CONFLICT_RULE_MAP.get(entry.name.toLowerCase());
+        if (rootRuleKind) {
+          conflictRules.push({ path: entry.name, kind: rootRuleKind });
+          continue;
+        }
+      }
+
+      if (entry.name.startsWith('.') || SKIP_DIRS.has(entry.name)) continue;
+
       if (kind === 'file') {
         if (/\.mdx?$/i.test(entry.name) && !SKIP_ROOT_DOC_RE.test(entry.name)) {
           if (!scanState.seenRel.has(entry.name)) {
@@ -571,8 +825,21 @@ export function scanLegacyDocs(projectRoot, options = {}) {
             }
           }
         }
-      } else if (kind === 'dir' && isDocSubdirName(entry.name)) {
-        rootDirsToScan.push(full);
+      } else if (kind === 'dir') {
+        const info = inspectDirClassification(full, resolvedRoot);
+        for (const r of info.subdirRules) {
+          conflictRules.push(r);
+        }
+        if (isDocSubdirName(entry.name) && !info.hasCodeFiles) {
+          rootDirsToScan.push(full);
+          if (info.mdCount > 0) {
+            docDirs.push({
+              path: entry.name,
+              fileCount: info.fileCount,
+              mdCount: info.mdCount,
+            });
+          }
+        }
       }
     }
   }
@@ -664,6 +931,14 @@ export function scanLegacyDocs(projectRoot, options = {}) {
   const omittedCount = Math.max(0, scanState.totalDiscovered - docs.length);
   const truncated = scanState.discoveryCapHit || scanState.totalDiscovered > scanState.docEntries.length;
 
+  const dedupRulesMap = new Map();
+  for (const r of conflictRules) {
+    if (!dedupRulesMap.has(r.path)) dedupRulesMap.set(r.path, r);
+  }
+  const dedupConflictRules = [...dedupRulesMap.values()].sort((a, b) => a.path.localeCompare(b.path));
+  const sortedDocDirs = [...docDirs].sort((a, b) => a.path.localeCompare(b.path));
+  const sortedRuntimeArtifactDirs = [...new Set(runtimeArtifactDirs)].sort((a, b) => a.localeCompare(b));
+
   return {
     count: docs.length,
     totalDiscovered: scanState.totalDiscovered,
@@ -676,6 +951,9 @@ export function scanLegacyDocs(projectRoot, options = {}) {
     totalStaleCommands,
     docs,
     truthSources,
+    conflictRules: dedupConflictRules,
+    docDirs: sortedDocDirs,
+    runtimeArtifactDirs: sortedRuntimeArtifactDirs,
   };
 }
 
@@ -976,6 +1254,15 @@ function formatHumanScanLegacy(res) {
   console.log(`- 准文档真相源：${res.truthSources.length} 个`);
   for (const ts of res.truthSources) {
     console.log(`  * [${ts.kind}] ${ts.relPath} — ${ts.summary}`);
+  }
+  if (Array.isArray(res.conflictRules) && res.conflictRules.length > 0) {
+    console.log(`- 历史冲突规则：${res.conflictRules.length} 项 (${res.conflictRules.map((r) => r.path).join(', ')})`);
+  }
+  if (Array.isArray(res.docDirs) && res.docDirs.length > 0) {
+    console.log(`- 纯文档目录：${res.docDirs.length} 个 (${res.docDirs.map((d) => `${d.path}[${d.mdCount}md/${d.fileCount}文件]`).join(', ')})`);
+  }
+  if (Array.isArray(res.runtimeArtifactDirs) && res.runtimeArtifactDirs.length > 0) {
+    console.log(`- 运行产物/跳过目录：${res.runtimeArtifactDirs.join(', ')}`);
   }
 }
 

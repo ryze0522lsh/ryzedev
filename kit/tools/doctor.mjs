@@ -1587,6 +1587,7 @@ function main() {
         'command-style.mjs',
         'doc-sync.mjs',
         'worktree.mjs',
+        'legacy-archive.mjs',
       ];
       for (const name of devTools) {
         assertExists(path.join('.dev-coach', 'scripts', name));

@@ -13,6 +13,7 @@ const RUNTIME_EXCLUDE_FILES = [
   '.dev-coach/milestone-progress.json',
   '.dev-coach/milestones/',
   '.dev-coach/.state.lock',
+  '.dev-coach/legacy-archive/',
 ];
 
 function runGit(args, options = {}) {

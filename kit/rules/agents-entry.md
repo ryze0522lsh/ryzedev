@@ -9,7 +9,7 @@
 ## 6 条工程硬红线
 1. **技术栈策略**：已有项目必须**沿用项目现有技术栈**，严禁重新选型或套用黄金栈；仅全新空白项目按 `02-spec-propose` 自动锁定黄金栈。
 2. **四关顺序门禁**：新需求须经 `01-grill-beginner` → `02-spec-propose` 在 `specs/active/<slug>/` 逐关确认 `brief.md` → `prototype.md` → `architecture.md` → `milestone.md`（+ `plan.md` + `changes.md`）；未通过 `spec-check.mjs <slug> --stage apply --require-approved` 前严禁改业务源码。
-3. **先懂后改与旧文档只读**：面对已有代码先执行 `05-understand-first`；代码永远优先于旧文档，默认对原 `README.md`/`docs/` 只读不改。
+3. **先懂后改与原位保护**：面对已有代码先执行 `05-understand-first`；代码永远优先于旧文档，运行源码、配置、真相源、被代码引用文件及 `outputs/`/`.runtime/` 等运行产物原位保护不动。日常开发对原 `README.md`/`docs/` 默认只读不改；仅 `/dc-init` 经确认后可生成/重塑极简 `README.md` 与两层 `AGENTS.md`，并用 `legacy-archive.mjs` 将无引用旧文档/冲突规则/确认退役目录收起至 `.dev-coach/legacy-archive/`（`managed` 移动并先打检查点；`stealth` 降级为复制快照，不动原跟踪文件）。
 4. **最小爆炸半径与并发护栏**：严禁改动 `plan.md` 范围外文件或写占位假代码；严禁同一工作目录对多个 `in_progress` 里程碑并发写代码（并发须用 `worktree.mjs` 物理隔离）。
 5. **切片存档与 3 轮熔断**：每通过 1 个切片运行 `checkpoint.mjs save`；同一报错连修 3 轮仍未过立即停止，引导 `07-time-machine` 无损回退。
 6. **证据验收与规矩沉淀**：交付必须附真实运行/测试证据与白话验收步骤；归档走 `04-spec-archive` 并运行 `doc-sync.mjs check`；发现可复发项目坑点时征得确认后精炼追加至上方项目自身规则。
@@ -18,8 +18,8 @@
 - **默认路由入口**：收到任何自然语言需求，先读 `00-auto-router` 判断阶段（含多会话新需求分流），再按需加载技能：
   - 日常流程：`01-grill-beginner`、`02-spec-propose`、`03-spec-apply`、`04-spec-archive`、`05-understand-first`、`06-bug-fix`、`07-time-machine`、`08-subagent-dispatch`（Cursor 在 `.cursor/skills/`，Codex 在 `.codex/skills/`）。
 - **统一 `dc-` 指令速查**：
-  - 初始化与项目规则生成/旧项目 `AGENTS.md` 盘查重塑：`dc-init`（`/dc-init` · `$dc-init`）
+  - 初始化、统一目录重塑与旧资料归档：`dc-init`（`/dc-init` · `$dc-init`）
   - 存量项目分析/接管：`dc-jiexufenxi`（`/dc-jiexufenxi` · `$dc-jiexufenxi` · `/dc-analyze` · `$dc-analyze`）→ `dc-jiexukaifa`（`/dc-jiexukaifa` · `$dc-jiexukaifa` · `/dc-takeover` · `$dc-takeover`）
   - 文档防漂移与旧文档核真转化：`dc-tongbu`（`/dc-tongbu` · `$dc-tongbu` · `/dc-sync` · `$dc-sync`）
   - 套件检查更新：`dc-gengxin`（`/dc-gengxin` · `$dc-gengxin` · `/dc-update` · `$dc-update`）
-- **真相与工具位置**：规格真相见 `specs/project.md`、`specs/current/`、`specs/active/`、`specs/backlog.md`；零依赖工具见 `.dev-coach/scripts/`（`doctor.mjs`、`progress.mjs`、`command-style.mjs`、`spec-check.mjs`、`doc-sync.mjs`、`worktree.mjs`、`checkpoint.mjs`、`board.mjs`、`continue.mjs`、`update.mjs`，用法见对应技能或 `--help`）。
+- **真相与工具位置**：总览见 `README.md`，规格真相见 `specs/project.md`、`specs/current/`（含 `legacy-docs-index.md`）、`specs/active/`、`specs/archive/`、`specs/backlog.md`，测试报告见 `qa/reports/`，旧资料归档见 `.dev-coach/legacy-archive/`；零依赖工具见 `.dev-coach/scripts/`（`doctor.mjs`、`progress.mjs`、`command-style.mjs`、`spec-check.mjs`、`doc-sync.mjs`、`legacy-archive.mjs`、`worktree.mjs`、`checkpoint.mjs`、`board.mjs`、`continue.mjs`、`update.mjs`，用法见对应技能或 `--help`）。

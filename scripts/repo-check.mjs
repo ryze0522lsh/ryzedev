@@ -82,6 +82,7 @@ const REQUIRED_FILES = [
   'kit/specs-init/active-readme.md',
   'kit/specs-init/archive-readme.md',
   'kit/specs-init/backlog.md',
+  'kit/specs-init/readme-nav.md',
   'kit/tools/doctor.mjs',
   'kit/tools/spec-check.mjs',
   'kit/tools/checkpoint.mjs',
@@ -92,6 +93,7 @@ const REQUIRED_FILES = [
   'kit/tools/command-style.mjs',
   'kit/tools/doc-sync.mjs',
   'kit/tools/worktree.mjs',
+  'kit/tools/legacy-archive.mjs',
   ...REQUIRED_SKILLS.map((s) => `kit/skills/${s}/SKILL.md`),
   'qa-kit/rules/qa-agents-entry.md',
   'qa-kit/rules/qa-cursor-rule.mdc',
@@ -99,6 +101,22 @@ const REQUIRED_FILES = [
   'qa-kit/qa-init/reports-readme.md',
   'qa-kit/tools/qa-check.mjs',
   ...QA_REQUIRED_SKILLS.map((s) => `qa-kit/skills/${s}/SKILL.md`),
+];
+
+const CLI_TARGETS = [
+  'scripts/bootstrap.mjs',
+  'kit/tools/doctor.mjs',
+  'kit/tools/spec-check.mjs',
+  'kit/tools/checkpoint.mjs',
+  'kit/tools/board.mjs',
+  'kit/tools/progress.mjs',
+  'kit/tools/continue.mjs',
+  'kit/tools/update.mjs',
+  'kit/tools/command-style.mjs',
+  'kit/tools/doc-sync.mjs',
+  'kit/tools/worktree.mjs',
+  'kit/tools/legacy-archive.mjs',
+  'qa-kit/tools/qa-check.mjs',
 ];
 
 const checks = [];
@@ -253,6 +271,7 @@ check('Cursor/Codex 适配模板、QA 命令与规格模板完整性', () => {
     'spec-check.mjs',
     'doc-sync.mjs',
     'worktree.mjs',
+    'legacy-archive.mjs',
     'specs/backlog.md',
     '08-subagent-dispatch',
     '扁平',
@@ -357,6 +376,8 @@ check('Cursor/Codex 适配模板、QA 命令与规格模板完整性', () => {
     'progress.mjs',
     'doc-sync.mjs',
     'worktree.mjs',
+    'legacy-archive.mjs',
+    '.dev-coach/legacy-archive/',
     'specs/backlog.md',
     'coach-manager',
     'prototype.md',
@@ -408,7 +429,7 @@ check('Cursor/Codex 适配模板、QA 命令与规格模板完整性', () => {
     }
   }
   const cmdFirst = fs.readFileSync(path.join(REPO_ROOT, 'kit/commands/dc-init.md'), 'utf8');
-  for (const token of ['.cursor/skills/dc-init/SKILL.md', 'doctor.mjs', 'progress.mjs', '--agents', '--command-style', '重塑', 'project-rules:start']) {
+  for (const token of ['.cursor/skills/dc-init/SKILL.md', 'doctor.mjs', 'progress.mjs', 'legacy-archive.mjs', '--agents', '--command-style', '重塑', 'project-rules:start']) {
     if (!cmdFirst.includes(token)) {
       throw new Error(`kit/commands/dc-init.md 缺少关键引用: ${token}`);
     }
@@ -431,6 +452,8 @@ check('Cursor/Codex 适配模板、QA 命令与规格模板完整性', () => {
     '推荐',
     'continue.mjs analyze',
     'doc-sync.mjs scan-legacy',
+    'legacy-archive.mjs',
+    '.dev-coach/legacy-archive/',
     '重塑',
     'project-rules:start',
     'before-reshape',
@@ -699,6 +722,12 @@ check('Cursor/Codex 适配模板、QA 命令与规格模板完整性', () => {
   if (!backlogInit.includes('需求池') || !backlogInit.includes('待展开需求')) {
     throw new Error('kit/specs-init/backlog.md 缺少需求池或待展开需求模板结构');
   }
+  const readmeNavInit = fs.readFileSync(path.join(REPO_ROOT, 'kit/specs-init/readme-nav.md'), 'utf8');
+  for (const token of ['{{PROJECT_NAME}}', '.dev-coach/legacy-archive/', 'legacy-archive.mjs restore', 'specs/current/', 'qa/reports/']) {
+    if (!readmeNavInit.includes(token)) {
+      throw new Error(`kit/specs-init/readme-nav.md 缺少关键模板结构: ${token}`);
+    }
+  }
 
   const qaCursorRule = fs.readFileSync(path.join(REPO_ROOT, 'qa-kit/rules/qa-cursor-rule.mdc'), 'utf8');
   if (!/^---\r?\n[\s\S]*alwaysApply:\s*true[\s\S]*\r?\n---/m.test(qaCursorRule)) {
@@ -832,20 +861,7 @@ check('禁用词与定位约束全仓审计 (纯新手 / 仅 Cursor+Codex)', () 
 });
 
 check('工具脚本 --help CLI 冒烟检查', () => {
-  const cliTargets = [
-    'scripts/bootstrap.mjs',
-    'kit/tools/doctor.mjs',
-    'kit/tools/spec-check.mjs',
-    'kit/tools/checkpoint.mjs',
-    'kit/tools/board.mjs',
-    'kit/tools/progress.mjs',
-    'kit/tools/continue.mjs',
-    'kit/tools/update.mjs',
-    'kit/tools/command-style.mjs',
-    'kit/tools/doc-sync.mjs',
-    'kit/tools/worktree.mjs',
-    'qa-kit/tools/qa-check.mjs',
-  ];
+  const cliTargets = CLI_TARGETS;
   for (const rel of cliTargets) {
     const out = execFileSync(process.execPath, [path.join(REPO_ROOT, rel), '--help'], {
       cwd: REPO_ROOT,
@@ -921,6 +937,13 @@ check('工具脚本 --help CLI 冒烟检查', () => {
         }
       }
     }
+    if (rel === 'kit/tools/legacy-archive.mjs') {
+      for (const token of ['scan', 'archive', 'list', 'restore', '--mode', '--target', '--json']) {
+        if (!out.includes(token)) {
+          throw new Error(`kit/tools/legacy-archive.mjs --help 缺少子命令/参数说明: ${token}`);
+        }
+      }
+    }
   }
   return `${cliTargets.length} 个脚本 --help 全部退出 0`;
 });
@@ -957,11 +980,35 @@ check('源仓库文档与代码一致性交叉审计 (README / BOOTSTRAP / archi
     }
   }
 
-  // 2. kit/tools/*.mjs 与 qa-kit/tools/*.mjs 全部工具脚本名均出现在 BOOTSTRAP.md 与 docs/architecture.md
-  const toolFiles = [
-    ...fs.readdirSync(path.join(REPO_ROOT, 'kit', 'tools')).filter((f) => f.endsWith('.mjs')),
-    ...fs.readdirSync(path.join(REPO_ROOT, 'qa-kit', 'tools')).filter((f) => f.endsWith('.mjs')),
-  ].sort();
+  // 2. kit/tools/*.mjs 与 qa-kit/tools/*.mjs 全部工具脚本名均出现在 BOOTSTRAP.md 与 docs/architecture.md，并校验 12 工具全覆盖
+  const devToolFiles = fs.readdirSync(path.join(REPO_ROOT, 'kit', 'tools')).filter((f) => f.endsWith('.mjs')).sort();
+  const qaToolFiles = fs.readdirSync(path.join(REPO_ROOT, 'qa-kit', 'tools')).filter((f) => f.endsWith('.mjs')).sort();
+  if (devToolFiles.length !== 11 || qaToolFiles.length !== 1) {
+    throw new Error(`工具脚本数量异常: kit/tools=${devToolFiles.length} (期望 11), qa-kit/tools=${qaToolFiles.length} (期望 1)`);
+  }
+  for (const f of devToolFiles) {
+    const rel = `kit/tools/${f}`;
+    if (!REQUIRED_FILES.includes(rel)) {
+      throw new Error(`REQUIRED_FILES 缺少工具脚本: ${rel}`);
+    }
+    if (!CLI_TARGETS.includes(rel)) {
+      throw new Error(`CLI_TARGETS 缺少工具脚本: ${rel}`);
+    }
+  }
+  for (const f of qaToolFiles) {
+    const rel = `qa-kit/tools/${f}`;
+    if (!REQUIRED_FILES.includes(rel)) {
+      throw new Error(`REQUIRED_FILES 缺少工具脚本: ${rel}`);
+    }
+    if (!CLI_TARGETS.includes(rel)) {
+      throw new Error(`CLI_TARGETS 缺少工具脚本: ${rel}`);
+    }
+  }
+  const doctorSrc = fs.readFileSync(path.join(REPO_ROOT, 'kit', 'tools', 'doctor.mjs'), 'utf8');
+  if (!doctorSrc.includes('legacy-archive.mjs')) {
+    throw new Error('kit/tools/doctor.mjs 未将 legacy-archive.mjs 纳入开发工具校验清单');
+  }
+  const toolFiles = [...devToolFiles, ...qaToolFiles].sort();
   for (const rel of ['BOOTSTRAP.md', 'docs/architecture.md']) {
     const content = docContents.get(rel);
     for (const toolFile of toolFiles) {
