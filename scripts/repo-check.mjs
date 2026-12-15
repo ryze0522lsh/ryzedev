@@ -434,6 +434,8 @@ check('Cursor/Codex 适配模板、QA 命令与规格模板完整性', () => {
     'project-rules:start',
     'before-reshape',
     '.dev-coach/AGENTS.dev-coach.md',
+    '反跳过红线',
+    '内置 `/init`',
   ]) {
     if (!skillFirst.includes(token)) {
       throw new Error(`kit/skills/dc-init/SKILL.md 缺少关键引用: ${token}`);
