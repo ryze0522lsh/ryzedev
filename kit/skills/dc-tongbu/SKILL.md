@@ -39,7 +39,7 @@ node .dev-coach/scripts/doc-sync.mjs check --json
    node .dev-coach/scripts/doc-sync.mjs check --strict --json
    node .dev-coach/scripts/spec-check.mjs
    ```
-   确认 `deadPaths`、`commandDrift` 与预期漂移清零后向用户汇报结果。
+   确认 `deadPaths`、`commandDrift` 与预期漂移清零后向用户汇报结果（若运行命令或项目规则有变化，可提示一并精炼更新 `AGENTS.md` 顶部 `<!-- project-rules:start -->` 区块，长篇细节留 `specs/current/`）。
 
 ---
 

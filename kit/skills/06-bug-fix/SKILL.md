@@ -29,6 +29,7 @@ description: 科学排障与最小修复技能。当用户反馈报错、白屏�
      ```bash
      node .dev-coach/scripts/doc-sync.mjs check --json
      ```
+   - 若这个 Bug 属于“下次开发还会反复踩的项目级坑点”（或启动/验证命令有变），用 1 句话问用户是否精炼追加 1 条避坑约定到 `AGENTS.md` 顶部 `<!-- project-rules:start -->`（`stealth` 模式改记 `.dev-coach/AGENTS.dev-coach.md`）。
    - 修复通过且文档对齐后执行：`node .dev-coach/scripts/checkpoint.mjs save "修复问题: <白话问题简述>"`。
    - 若本轮修复源于 `/dc-ceshijiaofu`（或 `/dc-qa`）缺陷单确认后的回流修复，只修复用户确认的缺陷项，并在验证通过后提醒用户可新开干净会话再运行 `/dc-ceshijiaofu` 或 `/dc-qa`（Codex 用 `$dc-ceshijiaofu` / `$dc-qa`）做一次复测。
    - 用精简人话说明（附阶段提示）：**原来为什么出错、这次修了哪里、实测什么结果**，请用户再点一下确认。

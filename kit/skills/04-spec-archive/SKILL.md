@@ -45,6 +45,7 @@ description: 里程碑证据验收与归档技能。当里程碑切片全部完�
    node .dev-coach/scripts/doc-sync.mjs check --json
    ```
    - 核对 `deadPaths`、`commandDrift` 与 `gitDrift` 均已同步无漂移；若发现漂移，先补齐 `specs/current/` 与 `specs/project.md` 并保存检查点再结束归档。
+   - 若本次交付变更了运行/测试命令或暴露出下次还会踩的项目级避坑点，用 1 句话询问用户是否顺手精炼记入 `AGENTS.md` 顶部 `<!-- project-rules:start -->`（保持 ≤8 条，长篇细节放 `specs/current/`；`stealth` 模式下改记 `.dev-coach/AGENTS.dev-coach.md`）。
 
 ---
 

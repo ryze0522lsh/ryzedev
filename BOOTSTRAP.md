@@ -31,7 +31,7 @@ node .dev-coach-tmp/scripts/bootstrap.mjs --target .
 > - 禁止在开发助手源仓库目录自身内执行 `--target .`。
 
 该脚本会自动完成以下全部工作（纯文件复制，不修改系统全局环境，不覆盖已有业务代码）：
-- 在项目根目录 `AGENTS.md` 中幂等注入配套守则（`dev-coach` 与 `qa-coach` 独立标记区块，保留原有内容）。
+- 在项目根目录 `AGENTS.md` 采用**两层结构**幂等部署：全新 `AGENTS.md` 自动按 `kit/rules/project-rules-template.md` 在顶部生成 `<!-- project-rules:start/end -->`（最高优先级的项目自身规则），并在下方增量注入精简版 `dev-coach` 与 `qa-coach` 宪法与路由区块（若项目已有 `AGENTS.md` 则先原样保留，待 `/dc-init` 全盘盘查并经确认后再重塑）。
 - 部署 **Cursor** 适配层：`.cursor/rules/`、`.cursor/skills/*/SKILL.md`（核心 9 个自动路由技能 + `dc-init` + 5 组按 `--command-style` 渲染的 `dc-` 指令技能，默认 `both` 双套并行为 20 个，选定单套后为 15 个）、`.cursor/agents/*.md`（4 个子分身：`coach-manager`、`coach-explorer`、`coach-worker`、`coach-verifier`）及 `.cursor/commands/dc-*.md`（默认 `both` 含 `/dc-init` 与 5 组拼音/英文双套共 11 个，在 `/dc-init` 选定单套后自动精简为 6 个）。
 - 部署 **Codex** 适配层：`.codex/skills/*/SKILL.md`（同步支持 `$dc-init` 等入口，默认 `both` 20 个，选定单套后 15 个）、`.codex/agents/*.toml`（4 个子分身）与默认 `.codex/config.toml`（仅在不存在时创建，内置 `max_depth = 2` 与 `max_concurrent_threads_per_session = 6`）。
 - 初始化目录骨架：`specs/`（`project.md`、`backlog.md`、`current/`、`active/`、`archive/`）与 `qa/reports/`。
@@ -52,8 +52,9 @@ node .dev-coach-tmp/scripts/bootstrap.mjs --target .
 ### 第 4 步：核对体检结果并引导 `/dc-init`（或立即开工）
 
 1. 运行 `node .dev-coach/scripts/doctor.mjs --json` 确认环境与套件校验全部通过（退出码为 `0`）。
-2. 向用户用**通俗、耐心的中文**问好，告知已部署完成，并优先按 **`dc-init` 技能**（也可由用户直接输入 `/dc-init` 或 Codex `$dc-init` 随时重跑）完成首次白话配置：
+2. 向用户用**通俗、耐心的中文**问好，告知已部署完成，并优先按 **`dc-init` 技能**（也可由用户直接输入 `/dc-init` 或 Codex `$dc-init` 随时重跑）完成首次白话配置与 `AGENTS.md` 规则落地：
    - 确认托管模式（`managed`/`stealth`）、项目形态（`ui` 界面类 / `non-ui` 非界面类）、**`dc-` 指令风格（`pinyin` 拼音版 / `en` 英文版 / `both` 双套并行）**、是否开启 `coach-manager` 里程碑分身管家与波次进度同步，写入 `.dev-coach/config.json`（自动同步切换并清理未选中的指令风格文件）并同步 `specs/project.md`（若检测到旧版 `.codex/config.toml` 尚未开启两层嵌套，需征得用户同意后再执行 `doctor.mjs --fix-codex`）。
+   - **新项目 / 已有项目 `AGENTS.md` 处理**：全新项目完善顶部 `<!-- project-rules:start -->` 项目自身规则（并在首轮需求/架构确认后回填技术栈与运行命令）；接手旧项目时全盘只读盘查整个项目（`continue.mjs analyze` + `doc-sync.mjs scan-legacy`），沿用真实技术栈，先备份再重塑整个 `AGENTS.md`（`stealth` 模式写入 `.dev-coach/AGENTS.dev-coach.md`）。
 3. 配置落盘后立刻自然衔接下一步：
    - 如果 `projectType === "new"`（全新项目）：直接按 `01-grill-beginner` 开始第 1 轮需求讨论，后续严格走完“自适应原型 → 白话架构 → 结构化里程碑 → 开发推进 → 验收归档”。
    - 如果 `projectType === "existing"`（已有项目）：直接按 `05-understand-first` 先只读梳理项目现状（运行 `doc-sync.mjs scan-legacy --json`），按 **1A/2A/3A** 原则核真建档（原 `README.md`/`docs/` 默认只读不改，按真实代码拆分为 3~8 份 `specs/current/<模块>.md` + `specs/current/legacy-docs-index.md`，并纳入 OpenAPI/Schema/`.env.example`/`docker-compose`/`Makefile`/依赖清单等准文档真相源）；存量文档较多时可提示使用 `/dc-tongbu` 或 `/dc-sync`（Codex 用 `$dc-tongbu` / `$dc-sync`）完成核真转化。

@@ -134,7 +134,7 @@
 
 | 目录 / 文件 | 用途说明 |
 | :--- | :--- |
-| `AGENTS.md`（或隐身模式 `.dev-coach/AGENTS.dev-coach.md`） | 注入跨工具通用的开发守则（`dev-coach`）与交付测试守则（`qa-coach`），保留原有内容（隐身模式下绝不修改原仓库已跟踪 `AGENTS.md`） |
+| `AGENTS.md`（或隐身模式 `.dev-coach/AGENTS.dev-coach.md`） | 采用**两层精简结构**：上层为项目自身规则（`<!-- project-rules:start/end -->`，最高优先级，新项目自动按模板生成、已有项目在 `/dc-init` 全盘盘查后重塑并支持随开发沉淀），下层为精简版 `dev-coach` / `qa-coach` 宪法与路由（隐身模式下绝不修改原仓库已跟踪 `AGENTS.md`） |
 | `.cursor/rules/dev-coach.mdc`、`qa-coach.mdc` & `.cursor/skills/` | Cursor 原生规则与核心技能（9 个内部路由技能 + `dc-init` + 5 组按 `commandStyle` 渲染的 `dc-*` 技能，默认 `both` 共 20 个，选定单一风格后为 15 个） |
 | `.cursor/agents/{coach-manager,coach-explorer,coach-worker,coach-verifier}.md` | Cursor 原生里程碑管理分身、只读侦察、隔离切片开发与独立审查子分身 |
 | `.cursor/commands/dc-*.md` | Cursor 原生 `/dc-init` 及按 `commandStyle` 生效的 `dc-` 命令入口（默认 `both` 11 个，选定 `pinyin`/`en` 后 6 个） |

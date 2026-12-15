@@ -97,7 +97,7 @@ specs/
 
 为避免 Windows 下创建符号链接的权限问题，统一采用**纯文件复制 + 清单追踪**：
 
-- **共享规则**：根目录 `AGENTS.md` 使用各自独立的标记区块（`<!-- dev-coach:start/end -->` 与 `<!-- qa-coach:start/end -->`）增量注入，重复部署完全幂等，互不覆盖。
+- **共享规则（两层精简结构）**：根目录 `AGENTS.md` 分为上下两层——上层为 `<!-- project-rules:start/end -->` 项目自身规则（最高优先级，新项目由 `kit/rules/project-rules-template.md` 自动生成；接手旧项目在 `/dc-init` 全盘盘查并备份后重塑，后续随修 Bug/归档精炼沉淀），下层使用各自独立的标记区块（`<!-- dev-coach:start/end -->` 与 `<!-- qa-coach:start/end -->`）增量注入精简版宪法与路由（重复部署完全幂等，操作细节下沉至各 `SKILL.md` 按需加载）。
 - **Cursor**：
   - `.cursor/rules/dev-coach.mdc` 与 `.cursor/rules/qa-coach.mdc`（`alwaysApply: true`；`qa-coach.mdc` 仅在触发 `/dc-ceshijiaofu` 或 `/dc-qa` 时激活测试流程，平时保持静默）
   - `.cursor/agents/{coach-manager,coach-explorer,coach-worker,coach-verifier}.md`（原生子分身定义：里程碑统筹管理、只读侦察、文件隔离并行开发、独立只读审查）

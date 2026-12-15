@@ -75,6 +75,7 @@ const REQUIRED_FILES = [
   'kit/commands/dc-jiexukaifa.md',
   'kit/commands/dc-tongbu.md',
   'kit/rules/agents-entry.md',
+  'kit/rules/project-rules-template.md',
   'kit/rules/cursor-rule.mdc',
   'kit/specs-init/project.md',
   'kit/specs-init/current-readme.md',
@@ -241,11 +242,8 @@ check('Cursor/Codex 适配模板、QA 命令与规格模板完整性', () => {
   }
   for (const token of [
     '/dc-init',
-    '$dc-init',
     '/dc-tongbu',
-    '$dc-tongbu',
     '/dc-sync',
-    '$dc-sync',
     'prototype.md',
     'prototype.html',
     'architecture.md',
@@ -256,17 +254,20 @@ check('Cursor/Codex 适配模板、QA 命令与规格模板完整性', () => {
     'doc-sync.mjs',
     'worktree.mjs',
     'specs/backlog.md',
-    '1A/2A/3A',
-    'list-milestones',
-    '--slug <slug>',
     '08-subagent-dispatch',
     '扁平',
     '/dc-ceshijiaofu',
     '/dc-qa',
+    'project-rules:start',
+    '沿用现有真实技术栈',
   ]) {
     if (!cursorRule.includes(token)) {
-      throw new Error(`kit/rules/cursor-rule.mdc 缺少 R1-R5 关键契约引用: ${token}`);
+      throw new Error(`kit/rules/cursor-rule.mdc 缺少精简契约引用: ${token}`);
     }
+  }
+  const cursorRuleBytes = Buffer.byteLength(cursorRule, 'utf8');
+  if (cursorRuleBytes >= 3000) {
+    throw new Error(`kit/rules/cursor-rule.mdc 过长（${cursorRuleBytes} bytes），须保持精简常驻规则 (< 3000 bytes)`);
   }
   const codexToml = fs.readFileSync(path.join(REPO_ROOT, 'kit/adapters/codex-config.toml'), 'utf8');
   if (!codexToml.includes('approval_policy') || !codexToml.includes('sandbox_mode')) {
@@ -353,24 +354,37 @@ check('Cursor/Codex 适配模板、QA 命令与规格模板完整性', () => {
     '/dc-sync',
     '$dc-sync',
     'command-style.mjs',
-    '--command-style',
     'progress.mjs',
     'doc-sync.mjs',
     'worktree.mjs',
     'specs/backlog.md',
-    'legacy-docs-index.md',
-    '1A/2A/3A',
-    'list-milestones',
-    'switch-milestone',
-    '--slug <slug>',
     'coach-manager',
     'prototype.md',
     'architecture.md',
     'milestone.md',
     '沿用项目现有技术栈',
+    'project-rules:start',
   ]) {
     if (!agentsEntry.includes(token)) {
       throw new Error(`kit/rules/agents-entry.md 缺少新工作流/初始化引用: ${token}`);
+    }
+  }
+  const agentsEntryBytes = Buffer.byteLength(agentsEntry, 'utf8');
+  if (agentsEntryBytes >= 5000) {
+    throw new Error(`kit/rules/agents-entry.md 过长（${agentsEntryBytes} bytes），须保持精简宪法与路由 (< 5000 bytes)`);
+  }
+  const projectRulesTpl = fs.readFileSync(path.join(REPO_ROOT, 'kit/rules/project-rules-template.md'), 'utf8');
+  for (const token of [
+    '{{PROJECT_NAME}}',
+    '最高优先级',
+    '项目定位与绝对红线',
+    '技术栈与唯一运行',
+    '核心目录与权威文档路由',
+    '本项目避坑约定',
+    '沿用真实技术栈',
+  ]) {
+    if (!projectRulesTpl.includes(token)) {
+      throw new Error(`kit/rules/project-rules-template.md 缺少关键章节/占位: ${token}`);
     }
   }
   const cursorManager = fs.readFileSync(path.join(REPO_ROOT, 'kit/agents/cursor/coach-manager.md'), 'utf8');
@@ -394,7 +408,7 @@ check('Cursor/Codex 适配模板、QA 命令与规格模板完整性', () => {
     }
   }
   const cmdFirst = fs.readFileSync(path.join(REPO_ROOT, 'kit/commands/dc-init.md'), 'utf8');
-  for (const token of ['.cursor/skills/dc-init/SKILL.md', 'doctor.mjs', 'progress.mjs', '--command-style']) {
+  for (const token of ['.cursor/skills/dc-init/SKILL.md', 'doctor.mjs', 'progress.mjs', '--command-style', '重塑', 'project-rules:start']) {
     if (!cmdFirst.includes(token)) {
       throw new Error(`kit/commands/dc-init.md 缺少关键引用: ${token}`);
     }
@@ -414,6 +428,12 @@ check('Cursor/Codex 适配模板、QA 命令与规格模板完整性', () => {
     '--command-style',
     '--fix-codex',
     '推荐',
+    'continue.mjs analyze',
+    'doc-sync.mjs scan-legacy',
+    '重塑',
+    'project-rules:start',
+    'before-reshape',
+    '.dev-coach/AGENTS.dev-coach.md',
   ]) {
     if (!skillFirst.includes(token)) {
       throw new Error(`kit/skills/dc-init/SKILL.md 缺少关键引用: ${token}`);
@@ -693,6 +713,10 @@ check('Cursor/Codex 适配模板、QA 命令与规格模板完整性', () => {
     !qaAgentsEntry.includes('.codex/skills/dc-ceshijiaofu/SKILL.md')
   ) {
     throw new Error('qa-kit/rules/qa-agents-entry.md 缺少 Cursor/Codex dc-ceshijiaofu / dc-qa 触发引用');
+  }
+  const qaAgentsEntryBytes = Buffer.byteLength(qaAgentsEntry, 'utf8');
+  if (qaAgentsEntryBytes >= 1500) {
+    throw new Error(`qa-kit/rules/qa-agents-entry.md 过长（${qaAgentsEntryBytes} bytes），须保持精简静默触发 (< 1500 bytes)`);
   }
   const qaReportsReadme = fs.readFileSync(path.join(REPO_ROOT, 'qa-kit/qa-init/reports-readme.md'), 'utf8');
   for (const token of ['YYYY-MM-DD-release-test.md', 'YYYY-MM-DD-defects.md', 'P0', 'P1', 'P2', 'qa-check.mjs']) {

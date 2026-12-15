@@ -12,6 +12,8 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const KIT_ROOT_CANDIDATE = path.resolve(__dirname, '../..');
 
+const PROJECT_RULES_START_MARKER = '<!-- project-rules:start -->';
+const PROJECT_RULES_END_MARKER = '<!-- project-rules:end -->';
 const DEV_START_MARKER = '<!-- dev-coach:start -->';
 const DEV_END_MARKER = '<!-- dev-coach:end -->';
 const QA_START_MARKER = '<!-- qa-coach:start -->';
@@ -482,12 +484,17 @@ function cleanStealthExclude(dir) {
   fs.writeFileSync(excludePath, cleaned, 'utf8');
 }
 
-function stripAgentsBlocks(content) {
+function stripAgentsBlocks(content, options = {}) {
+  const { stripProjectRules = false } = options;
   let out = content;
-  for (const [startMarker, endMarker] of [
+  const markerPairs = [
     [DEV_START_MARKER, DEV_END_MARKER],
     [QA_START_MARKER, QA_END_MARKER],
-  ]) {
+  ];
+  if (stripProjectRules) {
+    markerPairs.unshift([PROJECT_RULES_START_MARKER, PROJECT_RULES_END_MARKER]);
+  }
+  for (const [startMarker, endMarker] of markerPairs) {
     while (true) {
       const startIdx = out.indexOf(startMarker);
       if (startIdx === -1) break;
@@ -1823,7 +1830,9 @@ async function runTakeover(opts) {
     if (hadBackupBeforeRestore) {
       fs.copyFileSync(backupAgentsPath, agentsPath);
     } else if (createdAgentsMd && fs.existsSync(agentsPath)) {
-      const stripped = stripAgentsBlocks(fs.readFileSync(agentsPath, 'utf8'));
+      const stripped = stripAgentsBlocks(fs.readFileSync(agentsPath, 'utf8'), {
+        stripProjectRules: true,
+      });
       if (!stripped && !trackedAgents && !preExistingAgents) {
         fs.rmSync(agentsPath, { force: true });
         createdAgentsMd = false;
@@ -2594,7 +2603,9 @@ function runMode(opts) {
     if (hasAgentsBackup) {
       fs.copyFileSync(backupAgentsPath, agentsPath);
     } else if (diskHadMarkers && fs.existsSync(agentsPath)) {
-      const stripped = stripAgentsBlocks(fs.readFileSync(agentsPath, 'utf8'));
+      const stripped = stripAgentsBlocks(fs.readFileSync(agentsPath, 'utf8'), {
+        stripProjectRules: Boolean(hadCreatedAgentsMd || (manifestManagesAgents && !continueState)),
+      });
       if (
         !stripped &&
         (hadCreatedAgentsMd ||
@@ -3108,7 +3119,9 @@ function runShellOff(opts) {
   if (hasAgentsBackup) {
     fs.copyFileSync(backupAgentsPath, agentsPath);
   } else if (diskHadMarkersBeforeRestore && fs.existsSync(agentsPath)) {
-    const stripped = stripAgentsBlocks(fs.readFileSync(agentsPath, 'utf8'));
+    const stripped = stripAgentsBlocks(fs.readFileSync(agentsPath, 'utf8'), {
+      stripProjectRules: Boolean(createdAgentsMd || (manifestManagesAgents && !continueState)),
+    });
     const preExistingAgents = Boolean(continueState && continueState.preExistingAgents);
     if (
       !stripped &&

@@ -81,9 +81,26 @@ description: 首次环境体检与白话初始化配置技能。当用户输入 
      node .dev-coach/scripts/doctor.mjs --fix-codex
      ```
      （严禁未经用户确认覆盖已有自定义 `.codex/config.toml`。）
-3. **同步项目总览 `specs/project.md`**：
+3. **同步项目总览 `specs/project.md` 与 `AGENTS.md` 项目自身规则（新项目生成 / 旧项目全盘盘查并重塑）**：
    - 更新 `specs/project.md` 中的**项目名称**与**项目形态**（`界面类` / `非界面类`），严禁修改任何业务源码。
-4. **复核体检**：再次运行 `node .dev-coach/scripts/doctor.mjs --json` 确认配置落地与所选指令风格检查全部通过。
+   - 根据 `projectType` 处理两层 `AGENTS.md`（上层 `<!-- project-rules:start -->` 项目自身规则最高优先 + 下层精简 `dev-coach` / `qa-coach` 宪法与路由）：
+     - **分支 A：`projectType === "new"`（全新项目）**：
+       - 检查 `AGENTS.md` 是否已包含 `<!-- project-rules:start -->` ... `<!-- project-rules:end -->` 区块；若缺失则按 `kit/rules/project-rules-template.md` 结构补齐到 `AGENTS.md` 顶部，填入已确认的项目名称、形态与初始红线（待首轮需求与架构确认后再自动回填锁定技术栈、启动/测试命令与核心目录）。
+     - **分支 B：`projectType === "existing"`（接手旧项目 — 全盘盘查并重塑整个 `AGENTS.md`）**：
+       1. **全盘只读盘查（严禁拍脑袋）**：真实运行以下只读盘查命令，并查看现有 `AGENTS.md`（如有）、依赖清单（`package.json`、`pyproject.toml`、`requirements*`、`go.mod`、`Cargo.toml` 等）与核心入口/配置文件：
+          ```bash
+          node .dev-coach/scripts/continue.mjs analyze --target . --json
+          node .dev-coach/scripts/doc-sync.mjs scan-legacy --json
+          ```
+          完整摸清**现有真实技术栈（必须直接沿用，严禁套用黄金栈重新锁定）**、唯一启动/构建/测试命令、核心源码目录、原有权威业务文档（路径指针）以及环境/数据/安全红线。
+       2. **按两层标准起草重塑版 `AGENTS.md` 草案**：
+          - 上层 `<!-- project-rules:start -->` ... `<!-- project-rules:end -->`（控制在 ~15~25 行高信号内容）：① **项目定位与绝对红线**（保留原 `AGENTS.md` 有效业务约束 + 补齐盘查出的环境/数据/只读文档红线）；② **项目技术栈与唯一运行 / 验证入口**（沿用现有真实技术栈与真实命令）；③ **核心目录与权威文档路由**（`specs/` 与原有权威文档仅留路径指针，长篇细节不塞进 `AGENTS.md`）；④ **本项目避坑约定**（≤8 条，每条 1 句话）。
+          - 下层保留 `<!-- dev-coach:start -->` ... `<!-- dev-coach:end -->` 与 `<!-- qa-coach:start -->` ... `<!-- qa-coach:end -->` 精简宪法与路由区块。
+       3. **白话展示重塑对比，经用户确认后备份并落盘**：
+          - 向用户汇报：**保留了哪些原有规则、新盘查补齐了哪些项目规则、精简或移出了哪些过时/冗余长文**；
+          - **`managed` 模式**：先将旧 `AGENTS.md` 备份至 `.dev-coach/backups/AGENTS.md.before-reshape.<时间戳>.bak`（严禁丢失历史），经用户确认后写入重塑后的完整 `AGENTS.md`，并同步更新 `specs/project.md` 中的真实技术栈与启动/测试命令；
+          - **`stealth` 隐身模式**：严禁改动原项目根目录已跟踪的 `AGENTS.md`，改为将重塑后的项目自身规则区块 + 精简守则写入 `.dev-coach/AGENTS.dev-coach.md`（若用户明确希望改写根目录 `AGENTS.md`，先引导运行 `continue.mjs mode --target . --set managed` 再执行）。
+4. **复核体检**：再次运行 `node .dev-coach/scripts/doctor.mjs --json` 确认配置落地、`AGENTS.md` 标记区块及所选指令风格检查全部通过。
 
 ---
 

@@ -21,6 +21,8 @@ const KIT_DIR = path.join(REPO_ROOT, 'kit');
 const QA_KIT_DIR = path.join(REPO_ROOT, 'qa-kit');
 const PAIR_BY_PINYIN = new Map(COMMAND_PAIRS.map((p) => [p.pinyin, p]));
 
+export const PROJECT_RULES_START_MARKER = '<!-- project-rules:start -->';
+export const PROJECT_RULES_END_MARKER = '<!-- project-rules:end -->';
 export const DEV_START_MARKER = '<!-- dev-coach:start -->';
 export const DEV_END_MARKER = '<!-- dev-coach:end -->';
 export const QA_START_MARKER = '<!-- qa-coach:start -->';
@@ -337,12 +339,17 @@ export function injectAgentsBlock(targetRoot, startMarker, endMarker, entryConte
   }
 }
 
-export function stripAgentsBlocks(content) {
+export function stripAgentsBlocks(content, options = {}) {
+  const { stripProjectRules = false } = options;
   let out = content;
-  for (const [startMarker, endMarker] of [
+  const markerPairs = [
     [DEV_START_MARKER, DEV_END_MARKER],
     [QA_START_MARKER, QA_END_MARKER],
-  ]) {
+  ];
+  if (stripProjectRules) {
+    markerPairs.unshift([PROJECT_RULES_START_MARKER, PROJECT_RULES_END_MARKER]);
+  }
+  for (const [startMarker, endMarker] of markerPairs) {
     while (true) {
       const startIdx = out.indexOf(startMarker);
       if (startIdx === -1) break;
@@ -367,7 +374,18 @@ export function stripAgentsBlocks(content) {
 export function readEntryTemplates() {
   const devEntry = fs.readFileSync(path.join(KIT_DIR, 'rules', 'agents-entry.md'), 'utf8');
   const qaEntry = fs.readFileSync(path.join(QA_KIT_DIR, 'rules', 'qa-agents-entry.md'), 'utf8');
-  return { devEntry, qaEntry };
+  const projectRulesPath = path.join(KIT_DIR, 'rules', 'project-rules-template.md');
+  const projectRulesTemplate = fs.existsSync(projectRulesPath)
+    ? fs.readFileSync(projectRulesPath, 'utf8')
+    : '';
+  return { devEntry, qaEntry, projectRulesTemplate };
+}
+
+export function renderProjectRulesBlock(projectName, projectRulesTemplate = '') {
+  const raw =
+    projectRulesTemplate ||
+    fs.readFileSync(path.join(KIT_DIR, 'rules', 'project-rules-template.md'), 'utf8');
+  return raw.replace(/\{\{PROJECT_NAME\}\}/g, projectName || 'my-project');
 }
 
 export function buildAgentsDevCoachContent(devEntry, qaEntry) {
@@ -533,7 +551,7 @@ export function deployKit(rawOptions = {}) {
     console.log(`📌 识别项目类型：${projectType === 'existing' ? '存量已有项目（接管保护模式）' : '全新空白项目'}`);
   }
 
-  const { devEntry, qaEntry } = readEntryTemplates();
+  const { devEntry, qaEntry, projectRulesTemplate } = readEntryTemplates();
 
   const agentsPath = path.join(targetRoot, 'AGENTS.md');
   const agentsExistedBefore = fs.existsSync(agentsPath);
@@ -555,6 +573,16 @@ export function deployKit(rawOptions = {}) {
           fs.copyFileSync(agentsPath, backupAgentsPath);
         }
       }
+    } else if (projectRulesTemplate) {
+      injectAgentsBlock(
+        targetRoot,
+        PROJECT_RULES_START_MARKER,
+        PROJECT_RULES_END_MARKER,
+        renderProjectRulesBlock(projectName, projectRulesTemplate),
+        null,
+        null
+      );
+      createdFiles.add('AGENTS.md');
     }
     injectAgentsBlock(
       targetRoot,

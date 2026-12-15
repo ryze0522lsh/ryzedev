@@ -495,6 +495,10 @@ async function runExistingSteps(tmpRoot, cloneSource) {
     assert.ok(!fs.existsSync(path.join(newProj, '.dev-coach-tmp')), '.dev-coach-tmp 清理失败');
 
     verifyCommonFiles(newProj, ['cursor', 'codex']);
+    const newAgentsContent = fs.readFileSync(path.join(newProj, 'AGENTS.md'), 'utf8');
+    assert.ok(newAgentsContent.includes('<!-- project-rules:start -->'), '新项目 AGENTS.md 应生成 <!-- project-rules:start --> 区块');
+    assert.ok(newAgentsContent.includes('<!-- project-rules:end -->'), '新项目 AGENTS.md 应生成 <!-- project-rules:end --> 区块');
+    assert.ok(newAgentsContent.includes('# new-project 项目自身规则'), '新项目 AGENTS.md 应包含项目名项目自身规则标题');
     const codexCfg = fs.readFileSync(path.join(newProj, '.codex/config.toml'), 'utf8');
     assert.ok(codexCfg.includes('multi_agent_v2 = true'), '全新部署的 .codex/config.toml 应启用 multi_agent_v2 = true');
     assert.ok(
@@ -940,6 +944,10 @@ async function runExistingSteps(tmpRoot, cloneSource) {
     assert.equal(existingState.projectType, 'existing');
     const existingAgents = fs.readFileSync(path.join(existingProj, 'AGENTS.md'), 'utf8');
     assert.ok(existingAgents.includes('# Existing Rules') && existingAgents.includes('Keep me intact.'));
+    assert.ok(
+      !existingAgents.includes('<!-- project-rules:end -->') && !existingAgents.includes('# existing-project 项目自身规则'),
+      '已有 AGENTS.md 不得被 bootstrap.mjs 覆盖写入 project-rules 模板'
+    );
     assert.equal(existingAgents.split('<!-- dev-coach:start -->').length - 1, 1, 'AGENTS.md dev-coach 注入必须幂等');
     assert.equal(existingAgents.split('<!-- qa-coach:start -->').length - 1, 1, 'AGENTS.md qa-coach 注入必须幂等');
     assert.equal(fs.readFileSync(path.join(existingProj, '.codex/config.toml'), 'utf8'), 'model = "o3"\n');
