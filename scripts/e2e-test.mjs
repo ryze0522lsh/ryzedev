@@ -1713,7 +1713,81 @@ async function runExistingSteps(tmpRoot, cloneSource) {
     assert.ok(fs.existsSync(path.join(legacyProj, '.cursor/commands/dc-qa.md')));
     assert.ok(!fs.existsSync(path.join(legacyProj, '.cursor/commands/dc-ceshijiaofu.md')), '升级后应保持用户所选 en 风格');
 
-    console.log('✅ 9. 统一 dc- 前缀、/dc-init 指令风格切换与老项目无前缀升级清理专项测试通过');
+    // 9g. /dc-init --agents 动态选端与多余端清理验证（双端 -> 仅 Codex，保留用户改过的文件，切回双端检测缺失端）
+    const adapterPruneProj = path.join(tmpRoot, 'adapter-prune-e2e');
+    fs.mkdirSync(adapterPruneProj, { recursive: true });
+    run(process.execPath, [path.join(REPO_ROOT, 'scripts/bootstrap.mjs'), '--target', adapterPruneProj], tmpRoot);
+
+    // 默认双端均有
+    assert.ok(fs.existsSync(path.join(adapterPruneProj, '.cursor/rules/dev-coach.mdc')));
+    assert.ok(fs.existsSync(path.join(adapterPruneProj, '.codex/skills/dc-init/SKILL.md')));
+
+    // 9g-1: 干净双端切换到仅 codex，应彻底移除未改动的 .cursor/ 并保留 .codex/
+    const pruneToCodexRes = JSON.parse(
+      run(
+        process.execPath,
+        [
+          '.dev-coach/scripts/progress.mjs',
+          'init-config',
+          '--agents',
+          'codex',
+          '--command-style',
+          'pinyin',
+          '--project-name',
+          'CodexOnlyProj',
+          '--json',
+        ],
+        adapterPruneProj
+      )
+    );
+    assert.equal(pruneToCodexRes.ok, true);
+    assert.deepEqual(pruneToCodexRes.adapters, ['codex']);
+    assert.ok(pruneToCodexRes.adapterSync && pruneToCodexRes.adapterSync.removed.length > 0, '切换到 codex 应清理多余 .cursor 文件');
+    assert.equal(pruneToCodexRes.adapterSync.needsAdapterSync, false);
+    assert.ok(!fs.existsSync(path.join(adapterPruneProj, '.cursor')), '未改动的 .cursor 目录应被彻底清理');
+    assert.ok(fs.existsSync(path.join(adapterPruneProj, '.codex/skills/dc-init/SKILL.md')));
+    assert.ok(fs.existsSync(path.join(adapterPruneProj, '.codex/skills/dc-tongbu/SKILL.md')));
+    assert.ok(!fs.existsSync(path.join(adapterPruneProj, '.codex/skills/dc-sync/SKILL.md')), 'pinyin 风格不应保留英文技能');
+
+    const prunedState = JSON.parse(fs.readFileSync(path.join(adapterPruneProj, '.dev-coach/state.json'), 'utf8'));
+    assert.deepEqual(prunedState.adapters, ['codex']);
+    const codexOnlyDoctor = JSON.parse(run(process.execPath, ['.dev-coach/scripts/doctor.mjs', '--json'], adapterPruneProj));
+    assert.equal(codexOnlyDoctor.ok, true);
+    assert.equal(codexOnlyDoctor.failed, 0);
+    assert.equal(codexOnlyDoctor.warnings, 0);
+    assert.deepEqual(codexOnlyDoctor.adapters, ['codex']);
+
+    // 9g-2: 从仅 codex 切回 cursor,codex 应精准提示缺失 cursor 端需 update.mjs apply 补齐
+    const backToBothRes = JSON.parse(
+      run(
+        process.execPath,
+        ['.dev-coach/scripts/progress.mjs', 'init-config', '--agents', 'cursor,codex', '--json'],
+        adapterPruneProj
+      )
+    );
+    assert.equal(backToBothRes.adapterSync.needsAdapterSync, true);
+    assert.deepEqual(backToBothRes.adapterSync.missingAdapters, ['cursor']);
+
+    // 9g-3: 清理端时若存在用户手动修改过的文件，必须保留而不得误删
+    const customPreserveProj = path.join(tmpRoot, 'adapter-custom-preserve-e2e');
+    fs.mkdirSync(customPreserveProj, { recursive: true });
+    run(process.execPath, [path.join(REPO_ROOT, 'scripts/bootstrap.mjs'), '--target', customPreserveProj], tmpRoot);
+    const customCursorRule = path.join(customPreserveProj, '.cursor/rules/dev-coach.mdc');
+    fs.appendFileSync(customCursorRule, '\n<!-- user custom cursor rule -->\n', 'utf8');
+    const preserveRes = JSON.parse(
+      run(
+        process.execPath,
+        ['.dev-coach/scripts/progress.mjs', 'init-config', '--agents', 'codex', '--json'],
+        customPreserveProj
+      )
+    );
+    assert.ok(
+      preserveRes.adapterSync.preservedCustomFiles.includes('.cursor/rules/dev-coach.mdc'),
+      '用户改过的 .cursor/rules/dev-coach.mdc 必须保留'
+    );
+    assert.ok(fs.existsSync(customCursorRule), '用户改过的 .cursor/rules/dev-coach.mdc 不应被删除');
+
+    console.log('✅ 9. 统一 dc- 前缀、/dc-init 指令风格/适配端选配与老项目无前缀升级清理专项测试通过');
 
     // 10. 文档同步与防漂移 (doc-sync.mjs + doctor.mjs) 全链路验证
     const docSyncProj = path.join(tmpRoot, 'doc-sync-e2e');

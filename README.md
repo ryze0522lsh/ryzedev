@@ -14,8 +14,8 @@
 ```
 
 部署完成后，所有快捷指令统一以 `dc-` 开头；在对话中输入统一初始化入口 `/dc-init`（Codex 也支持 `$dc-init`），AI 会自动完成：
-1. **一键环境与多端嵌套体检**（检查 Node/Git、仓库形态、套件完整性及 Cursor/Codex 协作嵌套配置）；
-2. **几道带 `(推荐)` 选项的白话选择题**（项目形态 `ui` 界面类 / `non-ui` 非界面类、托管模式 `managed`/`stealth`、**指令风格 `pinyin` 拼音版 / `en` 英文版 / `both` 双套并行**、是否开启里程碑管家 `coach-manager` 与进度同步偏好），持久化写入 `.dev-coach/config.json` 与 `specs/project.md`，并自动同步清理未选中的指令风格文件（部署默认先开 `both` 双套并行，选完即生效，日后随时可重跑 `/dc-init` 或 `command-style.mjs` 离线无损互切；若 Codex 需开启两层嵌套，征得同意后再安全运行 `doctor.mjs --fix-codex`）；
+1. **一键环境与多端嵌套体检**（检查 Node/Git、仓库形态、已安装适配端、套件完整性及 Cursor/Codex 协作嵌套配置）；
+2. **几道带 `(推荐)` 选项的白话选择题**（**当前使用的 AI 工具 `--agents codex|cursor|cursor,codex`**——自动只保留你选的工具配置并清理未用的一端、项目形态 `ui` 界面类 / `non-ui` 非界面类、托管模式 `managed`/`stealth`、**指令风格 `pinyin` 拼音版 / `en` 英文版 / `both` 双套并行**、是否开启里程碑管家 `coach-manager` 与进度同步偏好），持久化写入 `.dev-coach/config.json` 与 `specs/project.md`，并自动同步清理未用端与未选中指令风格文件（在按 `BOOTSTRAP.md` 部署时也会优先按当前宿主传入 `--agents codex` 或 `--agents cursor`；日后随时可重跑 `/dc-init` 或 `command-style.mjs` 离线无损互切；若启用 Codex 且需开启两层嵌套，征得同意后再安全运行 `doctor.mjs --fix-codex`）；
 3. **自然衔接开工**：全新项目直接进入需求讨论，已有项目先只读摸底结构。
 
 > **统一 `dc-` 指令对照表（`/dc-init` 过程中选定保留哪一套）**：

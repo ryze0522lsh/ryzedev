@@ -10,6 +10,27 @@ export const UNIFIED_INIT_COMMAND = 'dc-init';
 export const LEGACY_INIT_COMMAND = 'first';
 export const VALID_COMMAND_STYLES = new Set(['pinyin', 'en', 'both']);
 export const DEFAULT_COMMAND_STYLE = 'both';
+export const VALID_ADAPTERS = new Set(['cursor', 'codex']);
+
+export function parseAdaptersList(raw) {
+  const arr = Array.isArray(raw)
+    ? raw.map((s) => String(s).trim().toLowerCase()).filter(Boolean)
+    : String(raw || '')
+        .split(',')
+        .map((s) => s.trim().toLowerCase())
+        .filter(Boolean);
+  if (arr.length === 0) {
+    throw new Error('--agents 不能为空（支持 cursor、codex 或 cursor,codex）');
+  }
+  const set = new Set();
+  for (const item of arr) {
+    if (!VALID_ADAPTERS.has(item)) {
+      throw new Error(`不支持的 --agents 类型: ${item}（当前仅支持 cursor, codex）`);
+    }
+    set.add(item);
+  }
+  return ['cursor', 'codex'].filter((a) => set.has(a));
+}
 
 export const COMMAND_PAIRS = [
   { id: 'analyze', module: 'dev', pinyin: 'dc-jiexufenxi', en: 'dc-analyze', legacy: 'jiexufenxi' },
@@ -419,6 +440,187 @@ export function syncProjectCommandStyle(projectRoot, targetStyle, options = {}) 
     added,
     removed,
     preservedCustomFiles,
+  };
+}
+
+function pruneEmptyDirsUpTo(projectRoot, filePath, adapterDirName) {
+  const stopDir = path.join(projectRoot, adapterDirName);
+  let cur = path.dirname(filePath);
+  while (cur && (cur === stopDir || cur.startsWith(`${stopDir}${path.sep}`))) {
+    try {
+      if (fs.existsSync(cur) && fs.readdirSync(cur).length === 0) {
+        fs.rmdirSync(cur);
+      } else {
+        break;
+      }
+    } catch {
+      break;
+    }
+    if (cur === stopDir) break;
+    cur = path.dirname(cur);
+  }
+}
+
+function isDefaultKitCodexConfig(content) {
+  if (!content.includes('multi_agent_v2 = true') || !content.includes('agents/coach-manager.toml')) {
+    return false;
+  }
+  const allowedSections = new Set([
+    'features',
+    'agents',
+    'agents.coach-manager',
+    'agents.coach-explorer',
+    'agents.coach-worker',
+    'agents.coach-verifier',
+  ]);
+  const lines = String(content).split(/\r?\n/);
+  let currentSection = '';
+  for (const rawLine of lines) {
+    const trimmed = rawLine.trim();
+    if (!trimmed || trimmed.startsWith('#')) continue;
+    const secMatch = /^\[([^\]]+)\]\s*(?:#.*)?$/.exec(trimmed);
+    if (secMatch) {
+      currentSection = secMatch[1].trim();
+      if (!allowedSections.has(currentSection)) {
+        return false;
+      }
+      continue;
+    }
+    if (!currentSection) {
+      const keyMatch = /^([a-zA-Z0-9_]+)\s*=/.exec(trimmed);
+      if (!keyMatch || (keyMatch[1] !== 'approval_policy' && keyMatch[1] !== 'sandbox_mode')) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
+export function syncProjectAdapters(projectRoot, targetAdapters) {
+  const normalizedAdapters = parseAdaptersList(targetAdapters);
+  const targetSet = new Set(normalizedAdapters);
+  const resolvedRoot = path.resolve(projectRoot || process.cwd());
+
+  const statePath = path.join(resolvedRoot, '.dev-coach', 'state.json');
+  const manifestPath = path.join(resolvedRoot, '.dev-coach', 'manifest.json');
+  const continueStatePath = path.join(resolvedRoot, '.dev-coach', 'continue-state.json');
+
+  const stateObj = readJsonSafe(statePath);
+  const manifestObj = readJsonSafe(manifestPath);
+  const continueState = readJsonSafe(continueStatePath);
+  const protectedPaths = buildProtectedPaths(continueState);
+
+  const hasManifest = Boolean(manifestObj && manifestObj.files && typeof manifestObj.files === 'object');
+  const manifestFiles = hasManifest ? { ...manifestObj.files } : {};
+  let manifestDirty = false;
+
+  const removed = [];
+  const preservedCustomFiles = [];
+
+  for (const adapter of ['cursor', 'codex']) {
+    if (targetSet.has(adapter)) continue;
+    const prefix = `.${adapter}/`;
+    for (const [rel, recordedHash] of Object.entries(manifestFiles)) {
+      const norm = normalizeRel(rel);
+      if (!norm.startsWith(prefix)) continue;
+      if (protectedPaths.has(norm)) continue;
+      const fullPath = path.join(resolvedRoot, norm);
+      if (!fs.existsSync(fullPath)) {
+        delete manifestFiles[rel];
+        manifestDirty = true;
+        continue;
+      }
+      const diskHash = sha256Buffer(fs.readFileSync(fullPath));
+      if (diskHash === recordedHash) {
+        fs.rmSync(fullPath, { force: true });
+        pruneEmptyDirsUpTo(resolvedRoot, fullPath, `.${adapter}`);
+        delete manifestFiles[rel];
+        removed.push(norm);
+        manifestDirty = true;
+      } else {
+        preservedCustomFiles.push(norm);
+      }
+    }
+
+    if (adapter === 'codex') {
+      const codexCfgRel = '.codex/config.toml';
+      const codexCfgPath = path.join(resolvedRoot, codexCfgRel);
+      if (fs.existsSync(codexCfgPath) && !protectedPaths.has(codexCfgRel)) {
+        const cfgText = fs.readFileSync(codexCfgPath, 'utf8');
+        if (isDefaultKitCodexConfig(cfgText)) {
+          fs.rmSync(codexCfgPath, { force: true });
+          pruneEmptyDirsUpTo(resolvedRoot, codexCfgPath, '.codex');
+          removed.push(codexCfgRel);
+        } else {
+          preservedCustomFiles.push(codexCfgRel);
+        }
+      }
+    }
+  }
+
+  const missingAdapters = [];
+  if (targetSet.has('cursor') && !fs.existsSync(path.join(resolvedRoot, '.cursor', 'rules', 'dev-coach.mdc'))) {
+    missingAdapters.push('cursor');
+  }
+  if (targetSet.has('codex') && !fs.existsSync(path.join(resolvedRoot, '.codex', 'skills', 'dc-init', 'SKILL.md'))) {
+    missingAdapters.push('codex');
+  }
+
+  let stateChanged = false;
+  if (stateObj) {
+    const prevAdapters = Array.isArray(stateObj.adapters)
+      ? stateObj.adapters.map((a) => String(a).trim().toLowerCase()).filter((a) => VALID_ADAPTERS.has(a))
+      : [];
+    const prevSorted = ['cursor', 'codex'].filter((a) => prevAdapters.includes(a));
+    if (JSON.stringify(prevSorted) !== JSON.stringify(normalizedAdapters)) {
+      const nextState = {
+        ...stateObj,
+        adapters: normalizedAdapters,
+        updatedAt: new Date().toISOString(),
+      };
+      const serializedState = JSON.stringify(nextState, null, 2) + '\n';
+      fs.writeFileSync(statePath, serializedState, 'utf8');
+      if (hasManifest) {
+        manifestFiles['.dev-coach/state.json'] = sha256Buffer(Buffer.from(serializedState, 'utf8'));
+        manifestDirty = true;
+      }
+      stateChanged = true;
+    }
+  }
+
+  if (hasManifest && manifestDirty) {
+    fs.writeFileSync(
+      manifestPath,
+      JSON.stringify({ ...manifestObj, files: manifestFiles }, null, 2) + '\n',
+      'utf8'
+    );
+  }
+
+  if (continueState && (removed.length > 0 || stateChanged)) {
+    const removedSet = new Set(removed);
+    const nextCreatedFiles = (Array.isArray(continueState.createdFiles) ? continueState.createdFiles : [])
+      .map(normalizeRel)
+      .filter((p) => !removedSet.has(p));
+    const nextContinueState = {
+      ...continueState,
+      adapters: normalizedAdapters,
+      createdFiles: nextCreatedFiles,
+      updatedAt: new Date().toISOString(),
+    };
+    fs.writeFileSync(continueStatePath, JSON.stringify(nextContinueState, null, 2) + '\n', 'utf8');
+  }
+
+  removed.sort();
+  preservedCustomFiles.sort();
+
+  return {
+    ok: true,
+    adapters: normalizedAdapters,
+    removed,
+    preservedCustomFiles,
+    missingAdapters,
+    needsAdapterSync: missingAdapters.length > 0,
+    changed: removed.length > 0 || stateChanged,
   };
 }
 

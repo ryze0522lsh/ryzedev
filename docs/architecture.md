@@ -95,7 +95,7 @@ specs/
 
 本仓库采用 **同仓配套双模块（`kit/` 开发助手 + `qa-kit/` 交付测试助手）** 设计，`scripts/bootstrap.mjs` 统一将两套模块配套部署到目标项目（当前阶段暂不做单独部署到未使用过开发助手的项目，后续再规划独立部署）。
 
-为避免 Windows 下创建符号链接的权限问题，统一采用**纯文件复制 + 清单追踪**：
+- **按宿主按需适配与离线裁剪**：按 `BOOTSTRAP.md` 部署时默认优先传入与当前宿主一致的 `--agents codex` 或 `--agents cursor`（仅在明确双端并用时同时部署）；在 `/dc-init` 中也可通过 `progress.mjs init-config --agents <codex|cursor|cursor,codex>` 随时清理未使用的工具目录或切换到另一端。
 
 - **共享规则（两层精简结构）**：根目录 `AGENTS.md` 分为上下两层——上层为 `<!-- project-rules:start/end -->` 项目自身规则（最高优先级，新项目由 `kit/rules/project-rules-template.md` 自动生成；接手旧项目在 `/dc-init` 全盘盘查并备份后重塑，后续随修 Bug/归档精炼沉淀），下层使用各自独立的标记区块（`<!-- dev-coach:start/end -->` 与 `<!-- qa-coach:start/end -->`）增量注入精简版宪法与路由（重复部署完全幂等，操作细节下沉至各 `SKILL.md` 按需加载）。
 - **Cursor**：

@@ -20,7 +20,7 @@ description: 首次环境体检、白话初始化配置与旧项目 AGENTS.md �
    ```
 2. 根据真实输出，同时检查 `AGENTS.md` 是否已包含 `<!-- project-rules:start -->` 两层结构，用 **3~5 句通俗大白话**（加清晰状态图标）向用户汇报体检卡片：
    - **基础环境**：Node.js（>=18）与 Git 是否就绪、当前仓库状态。
-   - **项目类型与当前模式**：全新项目（`new`）还是已有代码项目（`existing`），以及当前托管方式（`managed` 完整接入 / `stealth` 本机隐身）与当前指令风格（默认 `both` 双套并行）。
+   - **项目类型与当前模式**：全新项目（`new`）还是已有代码项目（`existing`），以及当前已安装的 AI 工具适配端（`仅 Codex` / `仅 Cursor` / `Cursor + Codex 双端`，若存在当前未使用的端目录，提示可在下一步一键清理）、当前托管方式（`managed` 完整接入 / `stealth` 本机隐身）与当前指令风格（默认 `both` 双套并行）。
    - **`AGENTS.md` 结构状态**：若已有项目缺少 `<!-- project-rules:start -->` 标记区块，明确提示“当前 `AGENTS.md` 尚未重塑为两层结构，本轮将全盘盘查并出重塑草案”（若已有则提示可按需复查）。
    - **套件与分身完整性**：规则、技能、命令、工具脚本及 4 个子分身角色（`coach-manager`、`coach-explorer`、`coach-worker`、`coach-verifier`）是否齐备。
    - **多端协作嵌套就绪度**：
@@ -36,28 +36,33 @@ description: 首次环境体检、白话初始化配置与旧项目 AGENTS.md �
 
 1. **项目叫什么名字？**
    - 默认取当前目录名或 `.dev-coach/state.json` 里的 `projectName`（直接回车或说“按默认的”即可）。
-2. **这个项目属于哪种形态？（决定后续先给你看哪种原型）**
+2. **你平时主要用哪款 AI 编程工具？（只保留所需配置，自动清理不需要的一端）**
+   - *(根据当前宿主给出默认推荐：在 Codex 中把 A 设为 `codex (推荐)`；在 Cursor 中把 B 设为 `cursor (推荐)`)*
+   - A. **`codex`（仅 Codex）**：只保留/安装 `.codex/` 配置，自动清理不需要的 `.cursor/` 套件文件；
+   - B. **`cursor`（仅 Cursor）**：只保留/安装 `.cursor/` 配置，自动清理不需要的 `.codex/` 套件文件；
+   - C. **`cursor,codex`（两款都用）**：同时保留 Cursor 与 Codex 双端配置。
+3. **这个项目属于哪种形态？（决定后续先给你看哪种原型）**
    - A. `(推荐)` **界面类项目（`ui`）**：网页、桌面界面或交互前端，后面会自动生成能在浏览器里直接点着看的页面原型。
    - B. **非界面类项目（`non-ui`）**：纯后端接口、命令行工具、数据处理或自动化脚本，后面会生成文字流程图与交互示例原型。
-3. **开发助手怎么存放自己的配置？（托管模式）**
+4. **开发助手怎么存放自己的配置？（托管模式）**
    - A. `(推荐)` **完整接入（`managed`）**：适合自己新建或自己维护的项目，规则直接写入项目文档（已有 `stealth` 隐身接管项目默认保留 `stealth`）。
    - B. **本机隐身模式（`stealth`）**：接手他人或团队仓库时推荐，助手文件只留在本机隐藏，不改动原 `.gitignore` 与原 `AGENTS.md`。
-4. **后续日常快捷指令你想保留哪一套？（均统一以 `dc-` 开头）**
+5. **后续日常快捷指令你想保留哪一套？（均统一以 `dc-` 开头）**
    - A. `(推荐)` **拼音顺口版（`pinyin`）**：只保留 `/dc-init`、`/dc-jiexufenxi`、`/dc-jiexukaifa`、`/dc-tongbu`、`/dc-ceshijiaofu`、`/dc-gengxin`（共 6 个，敲 `/dc-` 列表最清爽）。
    - B. **英文短词版（`en`）**：只保留 `/dc-init`、`/dc-analyze`、`/dc-takeover`、`/dc-sync`、`/dc-qa`、`/dc-update`（共 6 个，简短统一）。
    - C. **中英双套并行（`both`）**：同时保留拼音与英文两套（共 11 个，怎么敲都能补全）。
-5. **写代码阶段要不要启用“里程碑分身管家（`coach-manager`）”与进度播报？**
+6. **写代码阶段要不要启用“里程碑分身管家（`coach-manager`）”与进度播报？**
    - A. `(推荐)` **开启里程碑管家 + 按波次播报（`wave`）**：需求/原型/架构/里程碑都在主对话里讨论清楚；确认开工后，由 `coach-manager` 统筹编码与测试，主对话保持清爽，每推进完一波只播报精简进度。
    - B. **开启管家，平时手动查进度（`manual`）**：推进期间尽量少打扰，想看进度时问我或打开本地看板查看。
    - C. **不开启分身管家 / 关闭自动播报（`off`）**：在主会话按波次顺序稳步推进，适合极简小改动。
 
 *(若 `projectType === "existing"`（已有项目），附加一个明确确认项：)*
-6. **是否盘查整个项目并重塑 `AGENTS.md` 为两层精简结构？（顶部项目自身规则最高优先 + 底部精简宪法路由，旧文件自动备份）**
+7. **是否盘查整个项目并重塑 `AGENTS.md` 为两层精简结构？（顶部项目自身规则最高优先 + 底部精简宪法路由，旧文件自动备份）**
    - A. `(推荐)` **全盘盘查并重塑 `AGENTS.md`**（先只读盘查并展示对比草案，你确认后再备份落盘；`stealth` 模式写入 `.dev-coach/AGENTS.dev-coach.md`）
    - B. **暂不改写现有 `AGENTS.md`**（仅更新配置与指令风格）
 
-*(若体检发现 `.codex/config.toml` 尚未支持 `max_depth >= 2` / `coach-manager`，附加一个明确确认项：)*
-7. **是否顺便帮您安全升级 `.codex/config.toml` 以支持两层分身协作？**
+*(若所选适配端包含 `codex` 且体检发现 `.codex/config.toml` 尚未支持 `max_depth >= 2` / `coach-manager`，附加一个明确确认项：)*
+8. **是否顺便帮您安全升级 `.codex/config.toml` 以支持两层分身协作？**
    - A. `(推荐)` **确认安全升级**（运行 `doctor.mjs --fix-codex`，保留您原有的其他自定义配置）
    - B. **暂不修改 `.codex/config.toml`**（后续推进开发时将自动按兼容方式执行）
 
@@ -65,11 +70,12 @@ description: 首次环境体检、白话初始化配置与旧项目 AGENTS.md �
 
 ### 第 3 步：持久化落盘与骨架同步
 
-1. **写入 `.dev-coach/config.json` 并同步切换本地指令风格**：
+1. **写入 `.dev-coach/config.json` 并同步切换本地适配端与指令风格**：
    ```bash
    node .dev-coach/scripts/progress.mjs init-config \
      --mode <managed|stealth> \
      --category <ui|non-ui> \
+     --agents <codex|cursor|cursor,codex> \
      --command-style <pinyin|en|both> \
      --manager <true|false> \
      --sync <wave|manual|off> \
@@ -77,14 +83,18 @@ description: 首次环境体检、白话初始化配置与旧项目 AGENTS.md �
      --project-type <new|existing> \
      --json
    ```
-   - `init-config` 会自动调用本地零依赖同步逻辑，按你选定的 `--command-style` 即时更新 Cursor/Codex 本地命令与技能目录，并清理未选中的那一套。
-   - 以后无论何时想换另一套指令，都可以离线重跑 `/dc-init`，或直接执行 `node .dev-coach/scripts/command-style.mjs --set <pinyin|en|both>` 无损互切。
-2. **按需同步托管模式与 Codex 配置**：
+   - `init-config` 会自动清理未选中的工具端（例如选 `codex` 时只保留 `.codex/` 并自动移除未改动的 `.cursor/` 套件文件，选 `cursor` 时只保留 `.cursor/` 并自动移除未改动的 `.codex/` 文件；用户本地改过的文件会安全保留），并按 `--command-style` 即时更新剩余端的命令与技能目录。
+   - 以后无论何时想换工具或指令风格，都可以离线重跑 `/dc-init`（或 `$dc-init`），或直接执行 `node .dev-coach/scripts/command-style.mjs --set <pinyin|en|both>` 无损互切。
+2. **按需补齐新增适配端、托管模式与 Codex 配置**：
+   - 若上一步返回的 `adapterSync.needsAdapterSync === true`（例如原来只装了单端，这次改成了双端或切换到另一端），先执行一次同步补齐缺失端的套件文件：
+     ```bash
+     node .dev-coach/scripts/update.mjs apply --agents <codex|cursor|cursor,codex> --force --json
+     ```
    - 若用户切换了 `managed` ↔ `stealth` 且项目已接入 `continue.mjs`（存在 `.dev-coach/continue-state.json`），执行：
      ```bash
      node .dev-coach/scripts/continue.mjs mode --target . --set <managed|stealth>
      ```
-   - **仅在用户明确同意后**，若 `.codex/config.toml` 需要升级，执行：
+   - **仅当所选端包含 `codex` 且用户明确同意后**，若 `.codex/config.toml` 需要升级，执行：
      ```bash
      node .dev-coach/scripts/doctor.mjs --fix-codex
      ```

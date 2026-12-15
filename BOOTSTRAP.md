@@ -18,15 +18,21 @@ git clone --depth 1 "<REPO_URL>" .dev-coach-tmp
 > - 若 `.dev-coach-tmp` 已存在，请先删除它再克隆。
 > - `<REPO_URL>` 既可以是 GitHub 远程仓库地址，也可以是本地仓库目录路径（例如 Windows 下的 `"d:\开发助手"`；本地路径克隆时 Git 可能会提示 `--depth is ignored in local clones`，属于正常提示，可忽略或去掉 `--depth 1`）。
 
-### 第 2 步：在当前项目空间自动部署
+### 第 2 步：在当前项目空间自动部署（优先按当前宿主传入 `--agents`）
 
-统一配套部署 **开发助手（`dev`）+ 交付测试助手（`qa`）**：
+统一配套部署 **开发助手（`dev`）+ 交付测试助手（`qa`）**。**请优先只安装你当前正在使用的工具配置**，避免往项目里塞入不需要的工具目录：
 
 ```bash
-node .dev-coach-tmp/scripts/bootstrap.mjs --target .
+# 如果你当前在 Codex 中运行（推荐，仅部署 .codex/，不生成 .cursor/）：
+node .dev-coach-tmp/scripts/bootstrap.mjs --target . --agents codex
+
+# 如果你当前在 Cursor 中运行（推荐，仅部署 .cursor/，不生成 .codex/）：
+node .dev-coach-tmp/scripts/bootstrap.mjs --target . --agents cursor
+
+# 仅当你明确两款工具都要用，或暂不确定时才双端部署（后续也可在 /dc-init 中随时清理或切换）：
+node .dev-coach-tmp/scripts/bootstrap.mjs --target . --agents cursor,codex
 ```
 
-> - 若只需要部署单一工具，可附加 `--agents cursor` 或 `--agents codex`（默认同时部署 `cursor,codex`）。
 > - 当前阶段交付测试助手仅与开发助手配套部署使用，暂不单独部署到未使用过开发助手的项目。
 > - 禁止在开发助手源仓库目录自身内执行 `--target .`。
 
@@ -53,7 +59,7 @@ node .dev-coach-tmp/scripts/bootstrap.mjs --target .
 
 1. 运行 `node .dev-coach/scripts/doctor.mjs --json` 确认环境与套件校验全部通过（退出码为 `0`）。
 2. 向用户用**通俗、耐心的中文**问好，告知已部署完成，并优先按 **`dc-init` 技能**（也可由用户直接输入 `/dc-init` 或 Codex `$dc-init` 随时重跑）完成首次白话配置与 `AGENTS.md` 规则落地：
-   - 确认托管模式（`managed`/`stealth`）、项目形态（`ui` 界面类 / `non-ui` 非界面类）、**`dc-` 指令风格（`pinyin` 拼音版 / `en` 英文版 / `both` 双套并行）**、是否开启 `coach-manager` 里程碑分身管家与波次进度同步，写入 `.dev-coach/config.json`（自动同步切换并清理未选中的指令风格文件）并同步 `specs/project.md`（若检测到旧版 `.codex/config.toml` 尚未开启两层嵌套，需征得用户同意后再执行 `doctor.mjs --fix-codex`）。
+   - 确认**当前使用的 AI 编程工具（`--agents codex|cursor|cursor,codex`，支持离线清理多余一端或按需切换）**、托管模式（`managed`/`stealth`）、项目形态（`ui` 界面类 / `non-ui` 非界面类）、**`dc-` 指令风格（`pinyin` 拼音版 / `en` 英文版 / `both` 双套并行）**、是否开启 `coach-manager` 里程碑分身管家与波次进度同步，通过 `progress.mjs init-config` 写入 `.dev-coach/config.json` 并同步 `specs/project.md`（若所选端含 `codex` 且检测到旧版 `.codex/config.toml` 尚未开启两层嵌套，需征得用户同意后再执行 `doctor.mjs --fix-codex`）。
    - **新项目 / 已有项目 `AGENTS.md` 处理**：全新项目完善顶部 `<!-- project-rules:start -->` 项目自身规则（并在首轮需求/架构确认后回填技术栈与运行命令）；接手旧项目时全盘只读盘查整个项目（`continue.mjs analyze` + `doc-sync.mjs scan-legacy`），沿用真实技术栈，先备份再重塑整个 `AGENTS.md`（`stealth` 模式写入 `.dev-coach/AGENTS.dev-coach.md`）。
 3. 配置落盘后立刻自然衔接下一步：
    - 如果 `projectType === "new"`（全新项目）：直接按 `01-grill-beginner` 开始第 1 轮需求讨论，后续严格走完“自适应原型 → 白话架构 → 结构化里程碑 → 开发推进 → 验收归档”。

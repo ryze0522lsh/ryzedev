@@ -408,7 +408,7 @@ check('Cursor/Codex 适配模板、QA 命令与规格模板完整性', () => {
     }
   }
   const cmdFirst = fs.readFileSync(path.join(REPO_ROOT, 'kit/commands/dc-init.md'), 'utf8');
-  for (const token of ['.cursor/skills/dc-init/SKILL.md', 'doctor.mjs', 'progress.mjs', '--command-style', '重塑', 'project-rules:start']) {
+  for (const token of ['.cursor/skills/dc-init/SKILL.md', 'doctor.mjs', 'progress.mjs', '--agents', '--command-style', '重塑', 'project-rules:start']) {
     if (!cmdFirst.includes(token)) {
       throw new Error(`kit/commands/dc-init.md 缺少关键引用: ${token}`);
     }
@@ -425,6 +425,7 @@ check('Cursor/Codex 适配模板、QA 命令与规格模板完整性', () => {
     'doctor.mjs',
     'progress.mjs',
     'init-config',
+    '--agents',
     '--command-style',
     '--fix-codex',
     '推荐',
@@ -867,6 +868,7 @@ check('工具脚本 --help CLI 冒烟检查', () => {
     if (rel === 'kit/tools/progress.mjs') {
       for (const sub of [
         'init-config',
+        '--agents',
         '--command-style',
         '--slug',
         'get-config',

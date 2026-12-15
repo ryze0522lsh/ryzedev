@@ -4,9 +4,12 @@ import path from 'node:path';
 import {
   VALID_COMMAND_STYLES,
   DEFAULT_COMMAND_STYLE,
+  VALID_ADAPTERS,
+  parseAdaptersList,
   getActiveCommandNames,
   resolveProjectCommandStyle,
   syncProjectCommandStyle,
+  syncProjectAdapters,
 } from './command-style.mjs';
 
 const PROJECT_ROOT = process.cwd();
@@ -57,8 +60,8 @@ function printHelp() {
   console.log('');
   console.log('子命令:');
   console.log('  init-config      [--mode managed|stealth] [--category ui|non-ui] [--command-style pinyin|en|both]');
-  console.log('                   [--manager true|false] [--sync wave|manual|off] [--project-name "..."]');
-  console.log('                   [--project-type new|existing] [--poll-ms <N>] [--json]');
+  console.log('                   [--agents cursor|codex|cursor,codex] [--manager true|false] [--sync wave|manual|off]');
+  console.log('                   [--project-name "..."] [--project-type new|existing] [--poll-ms <N>] [--json]');
   console.log('  get-config       [--json]');
   console.log('  init-milestone   --slug <slug> --id <M1> --title "<标题>" [--mode manager-nested|flat-fallback]');
   console.log('                   [--fallback-reason "<原因>"] [--waves <N>] [--tasks-json <JSON>] [--json]');
@@ -661,6 +664,12 @@ function buildDefaultConfig() {
     typeof state.commandStyle === 'string' && VALID_COMMAND_STYLES.has(state.commandStyle.trim().toLowerCase())
       ? state.commandStyle.trim().toLowerCase()
       : DEFAULT_COMMAND_STYLE;
+  const stateAdapters = Array.isArray(state.adapters)
+    ? ['cursor', 'codex'].filter((a) =>
+        state.adapters.map((x) => String(x).trim().toLowerCase()).filter((x) => VALID_ADAPTERS.has(x)).includes(a)
+      )
+    : [];
+  const defaultAdapters = stateAdapters.length > 0 ? stateAdapters : ['cursor', 'codex'];
   return {
     version: 1,
     initialized: false,
@@ -670,6 +679,7 @@ function buildDefaultConfig() {
       : path.basename(PROJECT_ROOT),
     projectType: stateType,
     projectCategory: 'non-ui',
+    adapters: defaultAdapters,
     commandStyle: stateCommandStyle,
     managerEnabled: true,
     progressSync: 'wave',
@@ -682,6 +692,11 @@ function buildDefaultConfig() {
 function sanitizeConfig(raw, defaults = buildDefaultConfig()) {
   const src = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
   const rawStyle = typeof src.commandStyle === 'string' ? src.commandStyle.trim().toLowerCase() : '';
+  const rawAdapters = Array.isArray(src.adapters)
+    ? ['cursor', 'codex'].filter((a) =>
+        src.adapters.map((x) => String(x).trim().toLowerCase()).filter((x) => VALID_ADAPTERS.has(x)).includes(a)
+      )
+    : [];
   return {
     version: 1,
     initialized: typeof src.initialized === 'boolean' ? src.initialized : defaults.initialized,
@@ -692,6 +707,7 @@ function sanitizeConfig(raw, defaults = buildDefaultConfig()) {
         : defaults.projectName,
     projectType: VALID_PROJECT_TYPES.has(src.projectType) ? src.projectType : defaults.projectType,
     projectCategory: VALID_CATEGORIES.has(src.projectCategory) ? src.projectCategory : defaults.projectCategory,
+    adapters: rawAdapters.length > 0 ? rawAdapters : defaults.adapters,
     commandStyle: VALID_COMMAND_STYLES.has(rawStyle) ? rawStyle : defaults.commandStyle,
     managerEnabled:
       typeof src.managerEnabled === 'boolean' ? src.managerEnabled : defaults.managerEnabled,
@@ -826,6 +842,7 @@ function handleInitConfig(args) {
   const allowed = new Set([
     '--mode',
     '--category',
+    '--agents',
     '--command-style',
     '--manager',
     '--sync',
@@ -848,6 +865,8 @@ function handleInitConfig(args) {
   if (opts['--category'] !== undefined && !VALID_CATEGORIES.has(opts['--category'])) {
     throw new Error('--category 必须为 ui 或 non-ui');
   }
+  const parsedAdapters =
+    opts['--agents'] !== undefined ? parseAdaptersList(opts['--agents']) : undefined;
   let parsedCommandStyle;
   if (opts['--command-style'] !== undefined) {
     const normStyle = opts['--command-style'].trim().toLowerCase();
@@ -878,6 +897,7 @@ function handleInitConfig(args) {
 
     if (opts['--mode'] !== undefined) base.mode = opts['--mode'];
     if (opts['--category'] !== undefined) base.projectCategory = opts['--category'];
+    if (parsedAdapters !== undefined) base.adapters = parsedAdapters;
     if (parsedCommandStyle !== undefined) base.commandStyle = parsedCommandStyle;
     if (parsedManager !== undefined) base.managerEnabled = parsedManager;
     if (opts['--sync'] !== undefined) base.progressSync = opts['--sync'];
@@ -892,6 +912,7 @@ function handleInitConfig(args) {
       projectName: base.projectName,
       projectType: base.projectType,
       projectCategory: base.projectCategory,
+      adapters: base.adapters,
       commandStyle: base.commandStyle,
       managerEnabled: Boolean(base.managerEnabled),
       progressSync: base.progressSync,
@@ -905,7 +926,11 @@ function handleInitConfig(args) {
     return nextConfig;
   });
 
-  const commandStyleSync = syncProjectCommandStyle(PROJECT_ROOT, config.commandStyle);
+  const adapterSync =
+    parsedAdapters !== undefined ? syncProjectAdapters(PROJECT_ROOT, parsedAdapters) : null;
+  const commandStyleSync = syncProjectCommandStyle(PROJECT_ROOT, config.commandStyle, {
+    adapters: config.adapters,
+  });
   const activeCommands = commandStyleSync.activeCommands || getActiveCommandNames(config.commandStyle);
 
   if (asJson) {
@@ -916,6 +941,7 @@ function handleInitConfig(args) {
           configPath: '.dev-coach/config.json',
           ...config,
           activeCommands,
+          ...(adapterSync ? { adapterSync } : {}),
           commandStyleSync,
         },
         null,
@@ -925,7 +951,15 @@ function handleInitConfig(args) {
   } else {
     console.log(`✅ 已保存 Dev Coach 配置 (.dev-coach/config.json)`);
     console.log(`- 项目: ${config.projectName} (${config.projectType}, ${config.projectCategory})`);
-    console.log(`- 模式: ${config.mode} | 指令风格: ${config.commandStyle} | 里程碑管理分身: ${config.managerEnabled ? '开启' : '关闭'} | 同步: ${config.progressSync}`);
+    console.log(`- 模式: ${config.mode} | 适配端: ${config.adapters.join(', ')} | 指令风格: ${config.commandStyle} | 里程碑管理分身: ${config.managerEnabled ? '开启' : '关闭'} | 同步: ${config.progressSync}`);
+    if (adapterSync && adapterSync.removed.length > 0) {
+      console.log(`- 已清理未使用端文件: ${adapterSync.removed.length} 项`);
+    }
+    if (adapterSync && adapterSync.needsAdapterSync) {
+      console.log(
+        `- 缺少所选适配端 (${adapterSync.missingAdapters.join(', ')})，请运行: node .dev-coach/scripts/update.mjs apply --agents ${config.adapters.join(',')} --force --json`
+      );
+    }
     console.log(`- 当前生效指令: ${activeCommands.all.map((c) => `/${c}`).join('  ')}`);
   }
 }
