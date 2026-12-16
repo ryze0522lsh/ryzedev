@@ -35,8 +35,8 @@ Dev Coach 解决的核心问题是：**让不熟悉软件工程或 AI 编码规�
          │
          ▼
    [02-spec-propose] 严格四关顺序门禁（specs/active/<slug>/，规划前排查其他活跃 plan.md 冲突）
-     ① brief.md（需求边界）         ──▶ spec-check.mjs --stage brief
-     ② prototype.md [+prototype.html]（自适应原型，支持多轮反复修改）──▶ spec-check.mjs --stage prototype
+     ① brief.md（需求边界 + 本次原型需求：界面原型 / 文字原型 / 免原型） ──▶ spec-check.mjs --stage brief
+     ② prototype.md [+prototype.html]（按需原型：仅界面变更附 prototype.html；免原型直跳过）──▶ spec-check.mjs --stage prototype
      ③ architecture.md（白话架构讨论与决策）──▶ spec-check.mjs --stage architecture
      ④ milestone.md（解决的需求 + 开启的开发任务）+ plan.md + changes.md ──▶ spec-check.mjs --stage apply --require-approved
          │
@@ -73,9 +73,9 @@ specs/
 │   └── legacy-docs-index.md    # 存量文档溯源与冲突表（1A/2A/3A 核真去向、过时结论与差异说明）
 ├── active/                     # 进行中的变更提案与里程碑
 │   └── <feature-slug>/
-│       ├── brief.md            # 门禁1：状态(待确认/已确认)、目标、明确不做、3~5条白话验收标准
-│       ├── prototype.md        # 门禁2：项目类型(界面类/非界面类)、状态、交互说明/文字流程原型
-│       ├── prototype.html      # 门禁2（仅界面类）：独立零CDN可点击预览网页原型
+│       ├── brief.md            # 门禁1：状态(待确认/已确认)、原型需求(界面原型/文字原型/免原型)、目标、明确不做、3~5条白话验收标准
+│       ├── prototype.md        # 门禁2（免原型可跳过）：变更/项目类型(界面类/非界面类/免原型)、状态、交互说明/文字流程原型
+│       ├── prototype.html      # 门禁2（仅界面变更）：独立零CDN可点击预览网页原型（文字原型/免原型严禁生成）
 │       ├── architecture.md     # 门禁3：状态(待确认/已确认)、白话模块分工、数据流向与推荐决策
 │       ├── milestone.md        # 门禁4：状态(待确认/已确认)、本里程碑解决的需求 + 开启的开发任务
 │       ├── plan.md             # 技术栈(沿用或锁定)、影响范围(爆炸半径)、垂直切片勾选清单

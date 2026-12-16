@@ -791,7 +791,119 @@ async function runExistingSteps(tmpRoot, cloneSource) {
       milestone: true,
       apply: true,
     });
-    console.log('✅ 2. 四关顺序门禁、UI/非UI原型与越级拦截校验通过');
+
+    // 2f. 界面类项目中纯数据库/数据入库变更可通过 brief.md 声明“免原型”直接跳过原型门禁，且严禁生成 prototype.html
+    const dbSlug = 'db-import-refactor';
+    const dbFeatDir = path.join(newProj, 'specs/active', dbSlug);
+    fs.mkdirSync(dbFeatDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(dbFeatDir, 'brief.md'),
+      '# 商品数据入库与表结构改造\n\n- 状态: 待确认\n- 原型需求: 免原型\n- 免原型原因: 纯数据库表结构改造与数据入库，不涉及页面变更\n',
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(dbFeatDir, 'architecture.md'),
+      '# 数据库改造架构\n\n- 状态: 已确认\n\n## 表结构与数据流\n- 仅调整数据库表与导入脚本\n',
+      'utf8'
+    );
+    const dbOrderErr = run(process.execPath, ['.dev-coach/scripts/spec-check.mjs', dbSlug], newProj, true);
+    assert.ok(dbOrderErr.includes('阶段顺序违规'), `brief 未确认时免原型也不得越级确认架构:\n${dbOrderErr}`);
+
+    fs.writeFileSync(
+      path.join(dbFeatDir, 'brief.md'),
+      '# 商品数据入库与表结构改造\n\n- 状态: 已确认\n- 原型需求: 免原型\n- 免原型原因: 纯数据库表结构改造与数据入库，不涉及页面变更\n',
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(dbFeatDir, 'architecture.md'),
+      '# 数据库改造架构\n\n- 状态: 待确认\n\n## 表结构与数据流\n- 仅调整数据库表与导入脚本\n',
+      'utf8'
+    );
+    run(process.execPath, ['.dev-coach/scripts/spec-check.mjs', dbSlug, '--stage', 'brief'], newProj);
+    const dbProtoPass = JSON.parse(
+      run(process.execPath, ['.dev-coach/scripts/spec-check.mjs', dbSlug, '--stage', 'prototype', '--json'], newProj)
+    );
+    assert.equal(dbProtoPass.ok, true);
+    assert.equal(dbProtoPass.features[0].prototypeMode, 'none');
+    assert.equal(dbProtoPass.features[0].prototypeSkipped, true);
+    assert.equal(dbProtoPass.features[0].gates.prototype, true);
+    run(process.execPath, ['.dev-coach/scripts/spec-check.mjs', dbSlug, '--stage', 'architecture'], newProj, true);
+
+    // 免原型变更若误生成 prototype.html 必须被拦截
+    fs.writeFileSync(path.join(dbFeatDir, 'prototype.html'), '<html><body>多余原型</body></html>', 'utf8');
+    const dbExtraHtmlErr = run(
+      process.execPath,
+      ['.dev-coach/scripts/spec-check.mjs', dbSlug, '--stage', 'prototype'],
+      newProj,
+      true
+    );
+    assert.ok(dbExtraHtmlErr.includes('prototype.html'), `免原型附带 prototype.html 应被拦截:\n${dbExtraHtmlErr}`);
+    fs.rmSync(path.join(dbFeatDir, 'prototype.html'));
+
+    fs.writeFileSync(
+      path.join(dbFeatDir, 'architecture.md'),
+      '# 数据库改造架构\n\n- 状态: 已确认\n\n## 表结构与数据流\n- 仅调整数据库表与导入脚本\n',
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(dbFeatDir, 'milestone.md'),
+      [
+        '# 里程碑方案 M1：数据库改造与入库',
+        '',
+        '- 状态: 已确认',
+        '- 里程碑编号: M1',
+        '',
+        '## 本里程碑解决的需求',
+        '- 完成商品表扩展与数据入库脚本',
+        '',
+        '## 本里程碑开启的开发任务',
+        '| 任务ID | 任务内容 | 涉及文件 | 依赖 | 波次 |',
+        '| :--- | :--- | :--- | :--- | :--- |',
+        '| T1 | 扩展商品表并导入初始数据 | `scripts/import-products.js` | 无 | Wave 1 |',
+        '',
+      ].join('\n'),
+      'utf8'
+    );
+    fs.writeFileSync(path.join(dbFeatDir, 'plan.md'), '# 计划\n\n- [ ] 切片 1: 扩展表结构并入库\n', 'utf8');
+    fs.writeFileSync(path.join(dbFeatDir, 'changes.md'), '# 变化\n\n## 新增\n- 商品数据入库\n', 'utf8');
+    const dbApplyPass = JSON.parse(
+      run(process.execPath, ['.dev-coach/scripts/spec-check.mjs', dbSlug, '--stage', 'apply', '--require-approved', '--json'], newProj)
+    );
+    assert.equal(dbApplyPass.ok, true);
+    assert.equal(dbApplyPass.features[0].prototypeMode, 'none');
+    assert.equal(dbApplyPass.features[0].prototypeSkipped, true);
+    assert.deepEqual(dbApplyPass.features[0].gates, {
+      brief: true,
+      prototype: true,
+      architecture: true,
+      milestone: true,
+      apply: true,
+    });
+
+    // 非界面类/文字原型若误生成 prototype.html 也必须被拦截
+    writeStageFiles({
+      briefStatus: '已确认',
+      protoStatus: '已确认',
+      category: '非界面类',
+      protoHtml: '<html><body>多余网页原型</body></html>',
+    });
+    const nonUiHtmlErr = run(
+      process.execPath,
+      ['.dev-coach/scripts/spec-check.mjs', 'hello-btn', '--stage', 'prototype'],
+      newProj,
+      true
+    );
+    assert.ok(nonUiHtmlErr.includes('prototype.html'), `非界面类附带 prototype.html 应被拦截:\n${nonUiHtmlErr}`);
+    writeStageFiles({
+      briefStatus: '已确认',
+      protoStatus: '已确认',
+      archStatus: '已确认',
+      milestoneStatus: '已确认',
+      category: '界面类',
+      protoHtml: '<!doctype html><html><body><button>Hello</button></body></html>\n',
+    });
+    fs.rmSync(dbFeatDir, { recursive: true, force: true });
+    console.log('✅ 2. 四关顺序门禁、UI/文字/免原型自适应与越级拦截校验通过');
 
     // 3. checkpoint.mjs 时光机测试（单提交、hash 精确匹配、排除 .dev-coach 运行时 JSON、无损回退）
     run(

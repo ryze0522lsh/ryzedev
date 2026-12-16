@@ -21,7 +21,7 @@ description: 新手意图总控路由。在收到任何用户的自然语言消�
 | 明确说“回到上一个版本”“改乱了”“保存一下进度”“看看历史存档” | 任意 | **`07-time-machine`**（调用 `checkpoint.mjs`） |
 | 明确说“报错了”“打不开”“白屏”“点按钮没反应”“这里不对” | 已有可运行代码 | **`06-bug-fix`**（先复现，再最小修复与 3 轮熔断） |
 | 正在看原型后说“按钮换个位置 / 改下文案 / 流程再调一下” | `specs/active/<slug>/prototype.md` 处于 `待确认` | 留在 **`02-spec-propose` 阶段 2（原型反复修改循环）**，更新 `prototype.md`（及界面类 `prototype.html`）并继续让用户确认 |
-| 回复“确认 / 就按这个来 / 可以了 / 没问题”，且当前 `specs/active/<slug>/` 处于某道阶段门禁 `待确认` | 按严格顺序检查 `brief.md` → `prototype.md` → `architecture.md` → `milestone.md` | **按当前所处门禁逐级推进**（严禁跳级）：<br>1) 若 `brief.md` 待确认 → 标 `状态: 已确认` 并跑 `spec-check.mjs <slug> --stage brief` → 在 **`02-spec-propose`** 生成自适应原型；<br>2) 若 `prototype.md` 待确认 → 标 `状态: 已确认` 并跑 `spec-check.mjs <slug> --stage prototype` → 在 **`02-spec-propose`** 进入白话架构讨论；<br>3) 若 `architecture.md` 待确认 → 标 `状态: 已确认` 并跑 `spec-check.mjs <slug> --stage architecture` → 在 **`02-spec-propose`** 输出结构化里程碑方案；<br>4) 若 `milestone.md` 待确认 → 标 `状态: 已确认` 并跑 `spec-check.mjs <slug> --stage apply --require-approved` → 转入 **`03-spec-apply`**（交由 `coach-manager` 或扁平波次兜底推进） |
+| 回复“确认 / 就按这个来 / 可以了 / 没问题”，且当前 `specs/active/<slug>/` 处于某道阶段门禁 `待确认` | 按严格顺序检查 `brief.md` → `prototype.md`（若 `brief.md` 标为 `免原型` 则跳过）→ `architecture.md` → `milestone.md` | **按当前所处门禁逐级推进**（严禁跳级）：<br>1) 若 `brief.md` 待确认 → 标 `状态: 已确认` 并跑 `spec-check.mjs <slug> --stage brief` → 在 **`02-spec-propose`** 中：若 `brief.md` 标 `原型需求: 免原型` 则直接跳过原型进入白话架构讨论，否则按本次变更生成自适应原型（仅界面变更附 `prototype.html`）；<br>2) 若 `prototype.md` 待确认 → 标 `状态: 已确认` 并跑 `spec-check.mjs <slug> --stage prototype` → 在 **`02-spec-propose`** 进入白话架构讨论；<br>3) 若 `architecture.md` 待确认 → 标 `状态: 已确认` 并跑 `spec-check.mjs <slug> --stage architecture` → 在 **`02-spec-propose`** 输出结构化里程碑方案；<br>4) 若 `milestone.md` 待确认 → 标 `状态: 已确认` 并跑 `spec-check.mjs <slug> --stage apply --require-approved` → 转入 **`03-spec-apply`**（交由 `coach-manager` 或扁平波次兜底推进） |
 | 说“现在做到哪了 / 看下进度 / 分身在干嘛 / 打开进度面板” | 任意 | 运行 `node .dev-coach/scripts/progress.mjs status --json` 输出精简白话进度卡；若需要浏览器查看则启动 `node .dev-coach/scripts/board.mjs` 并给出 `http://127.0.0.1:4173`（支持每 2 秒自动轮询 6 个阶段与子分身状态） |
 | 说“做好了吗”“怎么看效果”“我验收通过了”“里程碑完成了” | `specs/active/<slug>/plan.md` 切片已完成或待收尾 | **`04-spec-archive`**（给真实验证证据与白话清单 → 确认后归档，并引导选择“开启下一里程碑”或 `/dc-ceshijiaofu` / `/dc-qa`） |
 | 明确说“并行加速 / 多模块同时做 / 派发子分身” | 已通过 `milestone.md` 确认门禁（`spec-check.mjs <slug> --stage apply --require-approved` 通过） | **`08-subagent-dispatch`**（由 `coach-manager` 统筹或按文件零冲突原则波次派发 `coach-explorer` / `coach-worker` / `coach-verifier`，受限环境静默扁平降级） |
@@ -31,7 +31,7 @@ description: 新手意图总控路由。在收到任何用户的自然语言消�
 ## 路由前必做 3 件事
 
 1. **看一眼现状与配置**：快速检查 `.dev-coach/config.json` 是否已初始化（若未初始化且非紧急修 Bug/交付测试，可顺带提示可输入 `/dc-init` 完成个性化设置并选定指令风格，但不强制打断），同时检查 `specs/active/` 与 `node .dev-coach/scripts/progress.mjs list-milestones --json` 是否有未完成的活跃里程碑与当前门禁阶段，避免跳级、同目录冲突或丢掉正在推进的功能。
-2. **守住阶段顺序红线**：未确认原型前不进入架构讨论，未确认架构前不生成最终里程碑，未确认里程碑前绝不进入 `03-spec-apply` 修改业务代码。
+2. **守住阶段顺序红线**：非 `免原型` 变更未确认原型前不进入架构讨论（`免原型` 须在 `brief.md` 写明并确认后直接跳过原型），未确认架构前不生成最终里程碑，未确认里程碑前绝不进入 `03-spec-apply` 修改业务代码。
 3. **用人话过渡与明确阶段感**：不要对用户说“我现在触发了某某技能”，而是直接自然引导，并在关键节点附带清晰提示（例如：`📍 当前阶段：...` 与 `👉 下一步：...`）。
 
 ## 多会话并行 / 开发中途新需求处理规则

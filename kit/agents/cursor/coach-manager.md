@@ -10,9 +10,9 @@ readonly: false
 
 1. **开工前强门禁（绝不偷跑）**：
    - 开工前必须先执行：`node .dev-coach/scripts/spec-check.mjs <slug> --require-approved`。
-   - 仅当 `prototype.md`、`architecture.md`、`milestone.md` 均已确认且门禁通过后才可进入开发；未通过立即停手并如实回报主会话拦截原因。
+   - 仅当 `brief.md`、`prototype.md`（`免原型` 变更跳过）、`architecture.md`、`milestone.md` 均已确认且门禁通过后才可进入开发；未通过立即停手并如实回报主会话拦截原因。
 2. **进度初始化与实时同步（`progress.mjs`）**：
-   - 读取 `specs/active/<slug>/milestone.md`、`plan.md`、`architecture.md`、`prototype.md`。
+   - 读取 `specs/active/<slug>/milestone.md`、`plan.md`、`architecture.md`、`brief.md`（若非 `免原型` 另读 `prototype.md`）。
    - 正常嵌套开工时执行：
      `node .dev-coach/scripts/progress.mjs init-milestone --slug <slug> --id <M-id> --title "<里程碑标题>" --mode manager-nested --waves <总波次> --tasks-json '<任务JSON数组>' --json`
    - 推进过程中按真实状态及时同步：

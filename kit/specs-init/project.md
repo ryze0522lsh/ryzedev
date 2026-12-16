@@ -9,6 +9,6 @@
 
 ## 全局约定
 
-- 所有功能需求与变更均通过 `specs/active/<feature-slug>/` 按顺序完成“需求边界（`brief.md`）→ 自适应原型（`prototype.md` / `prototype.html`）→ 白话架构（`architecture.md`）→ 里程碑方案（`milestone.md` + `plan.md` + `changes.md`）”四关确认后再由 `coach-manager`（或扁平波次兜底）推进编码。
+- 所有功能需求与变更均通过 `specs/active/<feature-slug>/` 按顺序完成“需求边界（`brief.md`）→ 按需原型（`prototype.md` / 仅界面变更附 `prototype.html`；纯改库/数据入库等在 `brief.md` 标 `免原型` 直接跳过）→ 白话架构（`architecture.md`）→ 里程碑方案（`milestone.md` + `plan.md` + `changes.md`）”四关确认后再由 `coach-manager`（或扁平波次兜底）推进编码。
 - 已上线并验收通过的里程碑能力真相统一沉淀在 `specs/current/`。
 - 每完成一个可验证小切片，自动通过 `.dev-coach/scripts/checkpoint.mjs` 记录人类可读检查点，并同步 `.dev-coach/milestone-progress.json`。

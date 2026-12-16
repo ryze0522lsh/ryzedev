@@ -67,7 +67,7 @@ node .dev-coach/scripts/progress.mjs status --slug <slug> --json
 
 ### 路径 A：`manager-nested`（优先 — `coach-manager` 全权统筹）
 
-1. **交接里程碑**：主会话将已确认的 `specs/active/<slug>/{milestone.md, plan.md, changes.md, architecture.md, brief.md}` 摘要与爆炸半径边界完整交给 **`coach-manager`**（参考 `08-subagent-dispatch`）。
+1. **交接里程碑**：主会话将已确认的 `specs/active/<slug>/{milestone.md, plan.md, changes.md, architecture.md, brief.md}`（若非 `免原型` 则含 `prototype.md`）摘要与爆炸半径边界完整交给 **`coach-manager`**（参考 `08-subagent-dispatch`）。
 2. **`coach-manager` 统筹执行**：
    - 按波次（Wave）调度 `coach-explorer`（只读查上下文）、`coach-worker`（严格文件隔离的并行切片开发）和 `coach-verifier`（独立只读验收）。
    - 每个切片严格执行 **红（先写失败验证）→ 绿（最少干净代码跑通）→ 精简整理（Refactor）** + 反垃圾代码纪律。

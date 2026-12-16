@@ -903,6 +903,87 @@ function buildTests(getKitSource) {
     });
   });
 
+  add('T1-F2-06', 1, 'F2', 'brief.md 原型需求: 免原型 skips prototype gate in UI project, syncs board.mjs stage=3, and rejects spoof/conflict', async () => {
+    await withTempDir(async (tmp) => {
+      const kitSource = getKitSource();
+      const proj = createGitRepo(path.join(tmp, 'proj'), { 'README.md': '# app\n' });
+      bootstrapRepo(kitSource, proj);
+      runTool(proj, 'progress.mjs', ['init-config', '--category', 'ui', '--json']);
+
+      const skipDir = path.join(proj, 'specs', 'active', 'db-schema-upgrade');
+      fs.mkdirSync(skipDir, { recursive: true });
+
+      // Fenced 免原型 inside markdown code block must NOT skip Gate 2
+      writeTextFile(
+        path.join(skipDir, 'brief.md'),
+        [
+          '# 数据库结构升级',
+          '',
+          '- 状态: 已确认',
+          '',
+          '```markdown',
+          '- 原型需求: 免原型',
+          '```',
+          '',
+        ].join('\n')
+      );
+      const fencedSkipBlocked = runTool(proj, 'spec-check.mjs', ['db-schema-upgrade', '--stage', 'prototype', '--json'], {
+        expectFailure: true,
+      });
+      assert.equal(parseJsonStrict(fencedSkipBlocked.stdout, 'fenced skip must fail').ok, false);
+
+      // Real 免原型 declaration skips prototype.md & prototype.html and advances board.mjs straight to stage 3
+      writeTextFile(
+        path.join(skipDir, 'brief.md'),
+        '# 数据库结构升级\n\n- 状态: 已确认\n- 原型需求: 免原型\n- 免原型原因: 纯数据库结构升级与导入数据\n'
+      );
+      writeTextFile(
+        path.join(skipDir, 'architecture.md'),
+        '# 架构方案\n\n- 状态: 待确认\n\n## 数据库改造说明\n- 仅更新数据表与导入脚本\n'
+      );
+
+      await withBoardServer(proj, async ({ port }) => {
+        const snap = parseJsonStrict((await httpRequest(port, 'GET', '/api/status')).body, 'board skip prototype check');
+        assert.equal(snap.gates.brief, true);
+        assert.equal(snap.gates.prototype, true);
+        assert.equal(snap.stage, 3, 'board.mjs must jump from stage 1 directly to stage 3 when prototype is skipped');
+        assert.equal(snap.active[0].prototypeSkipped, true);
+        assert.equal(snap.active[0].prototypeMode, 'none');
+      });
+
+      // Conflict between brief.md (免原型) and prototype.md (界面类) must fail
+      writeTextFile(
+        path.join(skipDir, 'prototype.md'),
+        '# 原型\n\n- 项目类型: 界面类\n- 状态: 已确认\n'
+      );
+      const conflictProto = runTool(proj, 'spec-check.mjs', ['db-schema-upgrade', '--stage', 'prototype', '--json'], {
+        expectFailure: true,
+      });
+      assert.equal(parseJsonStrict(conflictProto.stdout, 'brief skip vs prototype ui conflict').ok, false);
+      fs.rmSync(path.join(skipDir, 'prototype.md'));
+
+      // Complete remaining approvals without prototype.md or prototype.html -> apply passes
+      writeTextFile(
+        path.join(skipDir, 'architecture.md'),
+        '# 架构方案\n\n- 状态: 已确认\n\n## 数据库改造说明\n- 仅更新数据表与导入脚本\n'
+      );
+      writeTextFile(
+        path.join(skipDir, 'milestone.md'),
+        '# 里程碑方案 M1: 数据库改造\n\n- 状态: 已确认\n\n## 本里程碑解决的需求\n- R1: 数据导入与表改造\n\n## 本里程碑开启的开发任务\n- T1 (Wave 1): 执行迁移与入库\n'
+      );
+      writeTextFile(path.join(skipDir, 'plan.md'), '# 计划\n\n- [ ] T1 数据库改造与入库\n');
+      writeTextFile(path.join(skipDir, 'changes.md'), '# 变更\n\n## 新增\n- 数据入库迁移\n');
+
+      const applyRes = runTool(proj, 'spec-check.mjs', ['db-schema-upgrade', '--stage', 'apply', '--require-approved', '--json']);
+      const applyJson = parseJsonStrict(applyRes.stdout, 'skip prototype apply pass');
+      assert.equal(applyJson.ok, true);
+      assert.equal(applyJson.features[0].prototypeSkipped, true);
+      assert.equal(applyJson.features[0].prototypeMode, 'none');
+      assert.equal(applyJson.features[0].gates.prototype, true);
+      assert.equal(applyJson.features[0].gates.apply, true);
+    });
+  });
+
   // --- F3: Architecture Confirmation & Milestone Schema ---
   add('T1-F3-01', 1, 'F3', 'architecture.md with 状态: 已确认 passes --stage architecture after prototype approval', async () => {
     await withTempDir(async (tmp) => {

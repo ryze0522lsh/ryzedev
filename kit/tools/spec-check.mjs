@@ -6,7 +6,9 @@ const PROJECT_ROOT = process.cwd();
 const SPECS_DIR = path.join(PROJECT_ROOT, 'specs');
 const STATUS_LINE_RE = /^\s*(?:[-*]\s*)?(?:\*\*)?(?:状态|status)(?:\*\*)?\s*[:：]\s*(.+?)\s*$/i;
 const APPROVED_VALUE_RE = /^(?:\*\*)?(?:已确认|approved)(?:\*\*)?$/i;
-const CATEGORY_LINE_RE = /^\s*(?:[-*]\s*)?(?:\*\*)?(?:项目类型|project\s*category|category)(?:\*\*)?\s*[:：]\s*(.+?)\s*$/im;
+const BRIEF_PROTO_MODE_LINE_RE = /^\s*(?:[-*]\s*)?(?:\*\*)?(?:原型需求|原型形态|变更类型|prototype\s*mode|prototype\s*type)(?:\*\*)?\s*[:：]\s*(.+?)\s*$/i;
+const PROTO_CATEGORY_LINE_RE = /^\s*(?:[-*]\s*)?(?:\*\*)?(?:项目类型|变更类型|原型需求|原型形态|project\s*category|category|prototype\s*mode|prototype\s*type)(?:\*\*)?\s*[:：]\s*(.+?)\s*$/i;
+const SKIP_REASON_LINE_RE = /^\s*(?:[-*]\s*)?(?:\*\*)?(?:免原型原因|跳过原型原因|skip\s*reason)(?:\*\*)?\s*[:：]\s*(.+?)\s*$/i;
 const MILESTONE_REQ_HEADING_RE = /^#{1,6}\s+.*(?:本里程碑解决的需求|需求范围)/;
 const MILESTONE_TASK_HEADING_RE = /^#{1,6}\s+.*(?:本里程碑开启的开发任务|开发任务)/;
 const VALID_STAGES = ['brief', 'prototype', 'architecture', 'milestone', 'apply'];
@@ -85,7 +87,7 @@ function hasNonEmptyMarkdownSection(content, headingRe) {
 
 function printHelp() {
   console.log('用法: node .dev-coach/scripts/spec-check.mjs [slug] [--require-approved] [--stage brief|prototype|architecture|milestone|apply] [--json] [--help]');
-  console.log('检查 specs/ 目录骨架、阶段顺序（brief -> prototype -> architecture -> milestone -> apply）、原型类型与确认门禁。');
+  console.log('检查 specs/ 目录骨架、阶段顺序（brief -> prototype[支持免原型跳过] -> architecture -> milestone -> apply）、原型形态与确认门禁。');
 }
 
 function expandEqualsArgs(argv) {
@@ -101,18 +103,71 @@ function expandEqualsArgs(argv) {
   return out;
 }
 
-function parsePrototypeCategory(content) {
+function normalizePrototypeMode(raw) {
+  const cleaned = String(raw || '').trim().replace(/^\*\*|\*\*$/g, '').trim();
+  if (/^(?:界面类|界面变更|界面原型|网页原型|ui)(?:\s*[（(].*[)）])?$/i.test(cleaned)) {
+    return 'ui';
+  }
+  if (/^(?:非界面类|非界面变更|文字原型|流程原型|non-ui|text)(?:\s*[（(].*[)）])?$/i.test(cleaned)) {
+    return 'non-ui';
+  }
+  if (/^(?:免原型|无需原型|跳过原型|不适用|无原型|跳过|none|skip|no-prototype|n\/a)(?:\s*[（(].*[)）])?$/i.test(cleaned)) {
+    return 'none';
+  }
+  return 'invalid';
+}
+
+function parseModeLines(content, lineRe) {
   const stripped = stripMarkdownFences(content);
-  const match = CATEGORY_LINE_RE.exec(stripped);
-  if (!match) return { raw: '', category: null };
-  const raw = match[1].trim().replace(/^\*\*|\*\*$/g, '').trim();
-  if (/^(?:界面类|ui)(?:\s*[（(].*[)）])?$/i.test(raw)) {
-    return { raw, category: 'ui' };
+  const matches = [];
+  for (const line of stripped.split(/\r?\n/)) {
+    const match = lineRe.exec(line);
+    if (!match) continue;
+    const raw = match[1].trim().replace(/^\*\*|\*\*$/g, '').trim();
+    matches.push({
+      raw,
+      mode: normalizePrototypeMode(raw),
+    });
   }
-  if (/^(?:非界面类|non-ui)(?:\s*[（(].*[)）])?$/i.test(raw)) {
-    return { raw, category: 'non-ui' };
+  if (matches.length === 0) {
+    return { raw: '', mode: null, conflicting: false };
   }
-  return { raw, category: 'invalid' };
+  const distinctModes = new Set(matches.map((m) => m.mode));
+  if (distinctModes.size > 1) {
+    return {
+      raw: matches.map((m) => m.raw).join(' / '),
+      mode: 'conflict',
+      conflicting: true,
+    };
+  }
+  return {
+    raw: matches[0].raw,
+    mode: matches[0].mode,
+    conflicting: false,
+  };
+}
+
+function parseSkipReason(content) {
+  const stripped = stripMarkdownFences(content);
+  for (const line of stripped.split(/\r?\n/)) {
+    const match = SKIP_REASON_LINE_RE.exec(line);
+    if (match) {
+      const val = match[1].trim().replace(/^\*\*|\*\*$/g, '').trim();
+      if (val) return val;
+    }
+  }
+  for (const line of stripped.split(/\r?\n/)) {
+    const modeMatch = BRIEF_PROTO_MODE_LINE_RE.exec(line) || PROTO_CATEGORY_LINE_RE.exec(line);
+    if (!modeMatch) continue;
+    const raw = modeMatch[1].trim().replace(/^\*\*|\*\*$/g, '').trim();
+    if (normalizePrototypeMode(raw) === 'none') {
+      const paren = /[（(]([^()（）]+)[)）]\s*$/.exec(raw);
+      if (paren && paren[1].trim()) {
+        return paren[1].trim();
+      }
+    }
+  }
+  return '';
 }
 
 function countPlanTasks(planContent) {
@@ -210,12 +265,29 @@ function inspectFeature(slug, effectiveStage) {
   const briefHasStatus = briefStatus.hasStatus;
   const briefApproved = briefStatus.approved;
 
-  const protoCat = protoFile.nonEmpty ? parsePrototypeCategory(protoFile.content) : { raw: '', category: null };
+  const briefProto = briefFile.nonEmpty
+    ? parseModeLines(briefFile.content, BRIEF_PROTO_MODE_LINE_RE)
+    : { raw: '', mode: null, conflicting: false };
+  const protoCat = protoFile.nonEmpty
+    ? parseModeLines(protoFile.content, PROTO_CATEGORY_LINE_RE)
+    : { raw: '', mode: null, conflicting: false };
   const protoStatus = protoFile.nonEmpty
     ? analyzeStatusLines(protoFile.content)
     : { hasStatus: false, approved: false, conflicting: false };
   const protoHasStatus = protoStatus.hasStatus;
   const protoApproved = protoStatus.approved;
+
+  const briefSkipsPrototype = briefProto.mode === 'none';
+  const protoDeclaresSkip = protoCat.mode === 'none';
+  const prototypeSkipped = briefSkipsPrototype || protoDeclaresSkip;
+  const prototypeMode = briefSkipsPrototype
+    ? 'none'
+    : protoCat.mode === 'ui' || protoCat.mode === 'non-ui' || protoCat.mode === 'none'
+      ? protoCat.mode
+      : briefProto.mode === 'ui' || briefProto.mode === 'non-ui'
+        ? briefProto.mode
+        : null;
+  const prototypeSkipReason = parseSkipReason(briefFile.content) || parseSkipReason(protoFile.content);
 
   const archStatus = archFile.nonEmpty
     ? analyzeStatusLines(archFile.content)
@@ -239,11 +311,17 @@ function inspectFeature(slug, effectiveStage) {
 
   const tasks = planFile.nonEmpty ? countPlanTasks(planFile.content) : { done: 0, pending: 0, total: 0 };
 
-  const briefGateReady = briefFile.nonEmpty && briefApproved;
-  const protoGateReady =
-    protoFile.nonEmpty &&
-    protoApproved &&
-    (protoCat.category === 'non-ui' || (protoCat.category === 'ui' && protoHtmlFile.nonEmpty));
+  const briefGateReady =
+    briefFile.nonEmpty && briefApproved && !briefProto.conflicting && briefProto.mode !== 'invalid';
+  const protoGateReady = briefSkipsPrototype
+    ? briefGateReady &&
+      !protoHtmlFile.exists &&
+      !(protoFile.exists && (protoFile.notFile || protoCat.conflicting || protoCat.mode === 'ui' || protoStatus.conflicting))
+    : protoFile.nonEmpty &&
+      protoApproved &&
+      ((protoCat.mode === 'non-ui' && !protoHtmlFile.exists) ||
+        (protoCat.mode === 'none' && !protoHtmlFile.exists) ||
+        (protoCat.mode === 'ui' && protoHtmlFile.nonEmpty));
 
   // Always enforce stage-order confirmation invariants
   if (protoApproved && !briefGateReady) {
@@ -268,6 +346,11 @@ function inspectFeature(slug, effectiveStage) {
     } else if (!briefFile.nonEmpty) {
       errors.push('brief.md 内容为空');
     } else {
+      if (briefProto.conflicting) {
+        errors.push('brief.md 存在相互冲突的原型需求声明（不能同时指定多种原型形态）');
+      } else if (briefProto.mode === 'invalid') {
+        errors.push(`brief.md 的原型需求无效 (${briefProto.raw})，须为“界面原型/ui”、“文字原型/non-ui”或“免原型/none”`);
+      }
       if (briefStatus.conflicting) {
         errors.push('brief.md 存在相互冲突的状态标记行（不能同时包含已确认与未确认状态）');
       } else if (!briefHasStatus) {
@@ -280,7 +363,22 @@ function inspectFeature(slug, effectiveStage) {
   }
 
   // Validate prototype.md (+ prototype.html for ui)
-  if (requirePrototype || protoFile.exists) {
+  if (briefSkipsPrototype) {
+    if (protoHtmlFile.exists) {
+      errors.push(`免原型变更不应生成网页原型 prototype.html (${protoHtmlFile.relPath})，请删除多余的 prototype.html 或调整原型需求`);
+    }
+    if (protoFile.exists) {
+      if (protoFile.notFile) {
+        errors.push(`prototype.md 是目录而非文件 (${protoFile.relPath})`);
+      } else if (protoCat.conflicting) {
+        errors.push('prototype.md 存在相互冲突的变更/项目类型声明');
+      } else if (protoCat.mode === 'ui') {
+        errors.push('brief.md 已声明免原型，但 prototype.md 声明为界面类，请保持一致');
+      } else if (protoStatus.conflicting) {
+        errors.push('prototype.md 存在相互冲突的状态标记行（不能同时包含已确认与未确认状态）');
+      }
+    }
+  } else if (requirePrototype || protoFile.exists) {
     if (!protoFile.exists) {
       errors.push(`缺少 prototype.md (${protoFile.relPath})`);
     } else if (protoFile.notFile) {
@@ -288,17 +386,25 @@ function inspectFeature(slug, effectiveStage) {
     } else if (!protoFile.nonEmpty) {
       errors.push('prototype.md 内容为空');
     } else {
-      if (protoCat.category === null) {
-        errors.push('prototype.md 缺少项目类型声明（需包含“项目类型: 界面类”或“项目类型: 非界面类”）');
-      } else if (protoCat.category === 'invalid') {
-        errors.push(`prototype.md 的项目类型无效 (${protoCat.raw})，须为“界面类/ui”或“非界面类/non-ui”`);
-      } else if (protoCat.category === 'ui') {
+      if (protoCat.conflicting) {
+        errors.push('prototype.md 存在相互冲突的变更/项目类型声明（不能同时指定多种类型）');
+      } else if (protoCat.mode === null) {
+        errors.push('prototype.md 缺少变更/项目类型声明（需包含“变更类型/项目类型: 界面类|非界面类|免原型”）');
+      } else if (protoCat.mode === 'invalid') {
+        errors.push(`prototype.md 的变更/项目类型无效 (${protoCat.raw})，须为“界面类/界面原型/ui”、“非界面类/文字原型/non-ui”或“免原型/none”`);
+      } else if (protoCat.mode === 'ui') {
         if (!protoHtmlFile.exists) {
           errors.push(`界面类项目缺少可预览页面原型 prototype.html (${protoHtmlFile.relPath})`);
         } else if (protoHtmlFile.notFile) {
           errors.push(`prototype.html 是目录而非文件 (${protoHtmlFile.relPath})`);
         } else if (!protoHtmlFile.nonEmpty) {
           errors.push('界面类项目的 prototype.html 内容为空');
+        }
+      } else if (protoCat.mode === 'non-ui' || protoCat.mode === 'none') {
+        if (protoHtmlFile.exists) {
+          errors.push(
+            `${protoCat.mode === 'none' ? '免原型' : '非界面类/文字原型'}变更不应生成网页原型 prototype.html (${protoHtmlFile.relPath})，请删除多余的 prototype.html 或调整变更类型`
+          );
         }
       }
       if (protoStatus.conflicting) {
@@ -411,7 +517,10 @@ function inspectFeature(slug, effectiveStage) {
     approved: briefApproved,
     stage: effectiveStage || 'structural',
     stageApproved,
-    projectCategory: protoCat.category === 'ui' || protoCat.category === 'non-ui' ? protoCat.category : null,
+    projectCategory: protoCat.mode === 'ui' || protoCat.mode === 'non-ui' ? protoCat.mode : null,
+    prototypeMode,
+    prototypeSkipped,
+    prototypeSkipReason,
     gates,
     orderViolations,
     tasks,
@@ -538,8 +647,9 @@ function main() {
         const statusText = feat.stageApproved ? '门禁已通过' : '待确认/未通过';
         const structText = feat.valid ? '结构完整' : '检查未通过';
         const stageText = effectiveStage ? ` | 目标阶段: ${effectiveStage}` : '';
+        const protoText = feat.prototypeSkipped ? ' | 原型: 免原型(已跳过)' : '';
         console.log(
-          `- [${feat.slug}] ${structText}${stageText} | ${statusText} | 切片进度: ${feat.tasks.done}/${feat.tasks.total}`
+          `- [${feat.slug}] ${structText}${stageText}${protoText} | ${statusText} | 切片进度: ${feat.tasks.done}/${feat.tasks.total}`
         );
         for (const err of feat.errors) {
           console.log(`    ! ${err}`);

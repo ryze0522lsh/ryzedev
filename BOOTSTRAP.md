@@ -92,7 +92,7 @@ node .dev-coach-tmp/scripts/bootstrap.mjs --target . --agents cursor,codex
    - 远程仓库未传 `--target` 时默认保存至 `<baseDir>/<repoName>`；本机目录未传 `--target` 时就地接管。
    - 默认 `--mode stealth`：通过 `.git/info/exclude` 隐藏助手文件与 `.dev-coach/legacy-archive/`，不修改原 `.gitignore` 与已跟踪 `AGENTS.md`、`README.md`（规则写入 `.dev-coach/AGENTS.dev-coach.md`，归档自动降级为 `legacy-archive.mjs --mode copy` 复制快照），同时创建 `devcoach-orig-snapshot` 快照标签与 `devcoach/continue-*` 独立工作分支，并自动生成 `specs/current/legacy-docs-index.md` 与 `specs/backlog.md`。
 2. 清理外部临时套件目录后，在目标目录运行 `node .dev-coach/scripts/doctor.mjs --json` 与 `node .dev-coach/scripts/spec-check.mjs`（可提示用户按需运行 `/dc-init` 完善指令风格、`coach-manager` 与进度同步配置）。
-3. 读取 `.dev-coach/reports/takeover-report.md` 向用户汇报白话《接盘交底报告》（含 `legacyDocs`、`truthSources` 与 `specs/current/legacy-docs-index.md` 摘要；若原项目旧文档较多，引导用户运行 `/dc-tongbu` / `/dc-sync` 或 `$dc-tongbu` / `$dc-sync` 按 **1A/2A/3A** 原则完成模块化核真转化），并按顺序确认 `brief.md` → `prototype.md` → `architecture.md` → `milestone.md`（`spec-check.mjs <slug> --stage apply --require-approved` 通过）后再开始修改业务代码。
+3. 读取 `.dev-coach/reports/takeover-report.md` 向用户汇报白话《接盘交底报告》（含 `legacyDocs`、`truthSources` 与 `specs/current/legacy-docs-index.md` 摘要；若原项目旧文档较多，引导用户运行 `/dc-tongbu` / `/dc-sync` 或 `$dc-tongbu` / `$dc-sync` 按 **1A/2A/3A** 原则完成模块化核真转化），并按顺序确认 `brief.md` → `prototype.md`（若 `brief.md` 标 `免原型` 可直接跳过）→ `architecture.md` → `milestone.md`（`spec-check.mjs <slug> --stage apply --require-approved` 通过）后再开始修改业务代码。
 4. 接管后可在目标目录直接执行托管模式切换、交差零污染检查与一键脱壳清理：
    ```bash
    node .dev-coach/scripts/continue.mjs mode --target . --set managed

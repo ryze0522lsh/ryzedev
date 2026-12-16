@@ -622,6 +622,8 @@ check('Cursor/Codex 适配模板、QA 命令与规格模板完整性', () => {
   const skillPropose = fs.readFileSync(path.join(REPO_ROOT, 'kit/skills/02-spec-propose/SKILL.md'), 'utf8');
   for (const token of [
     'prototype.html',
+    '原型需求',
+    '免原型',
     '本里程碑解决的需求',
     '本里程碑开启的开发任务',
     'spec-check.mjs',

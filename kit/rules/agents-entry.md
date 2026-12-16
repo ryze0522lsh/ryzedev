@@ -8,7 +8,7 @@
 
 ## 6 条工程硬红线
 1. **技术栈策略**：已有项目必须**沿用项目现有技术栈**，严禁重新选型或套用黄金栈；仅全新空白项目按 `02-spec-propose` 自动锁定黄金栈。
-2. **四关顺序门禁**：新需求须经 `01-grill-beginner` → `02-spec-propose` 在 `specs/active/<slug>/` 逐关确认 `brief.md` → `prototype.md` → `architecture.md` → `milestone.md`（+ `plan.md` + `changes.md`）；未通过 `spec-check.mjs <slug> --stage apply --require-approved` 前严禁改业务源码。
+2. **四关顺序门禁**：新需求须经 `01-grill-beginner` → `02-spec-propose` 在 `specs/active/<slug>/` 逐关确认 `brief.md` → `prototype.md`（按**本次变更**判定：仅界面变更附 `prototype.html`，纯数据库/数据入库/内部重构等可在 `brief.md` 标 `原型需求: 免原型` 直接跳过原型）→ `architecture.md` → `milestone.md`（+ `plan.md` + `changes.md`）；未通过 `spec-check.mjs <slug> --stage apply --require-approved` 前严禁改业务源码。
 3. **先懂后改与原位保护**：面对已有代码先执行 `05-understand-first`；代码永远优先于旧文档，运行产物（`outputs/`/`.runtime/`）原位不动。日常开发对原 `README.md`/`docs/` 默认只读不改；**仅 `/dc-init` 经 1 张映射确认卡确认后，可在 `managed` 模式下按所选 `en`/`zh` 标准架构彻底归档旧文档（迁移活跃引用、退役旧脚本，做到 0 残留旧说明目录）、重组业务代码目录并同步修正 `import`/软链接/服务配置（先打检查点与备份，全量测试通过方生效，3 轮未过自动回滚）**，`stealth` 仍降级为 `copy` 快照不动原跟踪文件。
 4. **最小爆炸半径与并发护栏**：严禁改动 `plan.md` 范围外文件或写占位假代码；严禁同一工作目录对多个 `in_progress` 里程碑并发写代码（并发须用 `worktree.mjs` 物理隔离）。
 5. **切片存档与 3 轮熔断**：每通过 1 个切片运行 `checkpoint.mjs save`；同一报错连修 3 轮仍未过立即停止，引导 `07-time-machine` 无损回退。

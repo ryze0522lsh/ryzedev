@@ -10,7 +10,9 @@ const DEV_COACH_DIR = path.join(PROJECT_ROOT, '.dev-coach');
 const CHECKPOINT_SCRIPT = path.join(DEV_COACH_DIR, 'scripts', 'checkpoint.mjs');
 const STATUS_LINE_RE = /^\s*(?:[-*]\s*)?(?:\*\*)?(?:状态|status)(?:\*\*)?\s*[:：]\s*(.+?)\s*$/i;
 const APPROVED_VALUE_RE = /^(?:\*\*)?(?:已确认|approved)(?:\*\*)?$/i;
-const CATEGORY_LINE_RE = /^\s*(?:[-*]\s*)?(?:\*\*)?(?:项目类型|project\s*category|category)(?:\*\*)?\s*[:：]\s*(.+?)\s*$/im;
+const BRIEF_PROTO_MODE_LINE_RE = /^\s*(?:[-*]\s*)?(?:\*\*)?(?:原型需求|原型形态|变更类型|prototype\s*mode|prototype\s*type)(?:\*\*)?\s*[:：]\s*(.+?)\s*$/i;
+const PROTO_CATEGORY_LINE_RE = /^\s*(?:[-*]\s*)?(?:\*\*)?(?:项目类型|变更类型|原型需求|原型形态|project\s*category|category|prototype\s*mode|prototype\s*type)(?:\*\*)?\s*[:：]\s*(.+?)\s*$/i;
+const SKIP_REASON_LINE_RE = /^\s*(?:[-*]\s*)?(?:\*\*)?(?:免原型原因|跳过原型原因|skip\s*reason)(?:\*\*)?\s*[:：]\s*(.+?)\s*$/i;
 const MILESTONE_REQ_HEADING_RE = /^#{1,6}\s+.*(?:本里程碑解决的需求|需求范围)/;
 const MILESTONE_TASK_HEADING_RE = /^#{1,6}\s+.*(?:本里程碑开启的开发任务|开发任务)/;
 
@@ -114,6 +116,19 @@ function isApprovedContent(content) {
     statuses.push(APPROVED_VALUE_RE.test(match[1].trim()));
   }
   return statuses.length > 0 && statuses.every(Boolean);
+}
+
+function hasConflictingStatus(content) {
+  const stripped = stripMarkdownFences(content);
+  let approvedCount = 0;
+  let unapprovedCount = 0;
+  for (const line of stripped.split(/\r?\n/)) {
+    const match = STATUS_LINE_RE.exec(line);
+    if (!match) continue;
+    if (APPROVED_VALUE_RE.test(match[1].trim())) approvedCount += 1;
+    else unapprovedCount += 1;
+  }
+  return approvedCount > 0 && unapprovedCount > 0;
 }
 
 function hasNonEmptyMarkdownSection(content, headingRe) {
@@ -229,14 +244,58 @@ function countTasks(planContent) {
   return { done, pending, total: done + pending };
 }
 
-function parsePrototypeCategory(content) {
+function normalizePrototypeMode(raw) {
+  const cleaned = String(raw || '').trim().replace(/^\*\*|\*\*$/g, '').trim();
+  if (/^(?:界面类|界面变更|界面原型|网页原型|ui)(?:\s*[（(].*[)）])?$/i.test(cleaned)) {
+    return 'ui';
+  }
+  if (/^(?:非界面类|非界面变更|文字原型|流程原型|non-ui|text)(?:\s*[（(].*[)）])?$/i.test(cleaned)) {
+    return 'non-ui';
+  }
+  if (/^(?:免原型|无需原型|跳过原型|不适用|无原型|跳过|none|skip|no-prototype|n\/a)(?:\s*[（(].*[)）])?$/i.test(cleaned)) {
+    return 'none';
+  }
+  return 'invalid';
+}
+
+function parseModeLines(content, lineRe) {
   const stripped = stripMarkdownFences(content);
-  const match = CATEGORY_LINE_RE.exec(stripped);
-  if (!match) return null;
-  const raw = match[1].trim().replace(/^\*\*|\*\*$/g, '').trim();
-  if (/^(?:界面类|ui)(?:\s*[（(].*[)）])?$/i.test(raw)) return 'ui';
-  if (/^(?:非界面类|non-ui)(?:\s*[（(].*[)）])?$/i.test(raw)) return 'non-ui';
-  return null;
+  const matches = [];
+  for (const line of stripped.split(/\r?\n/)) {
+    const match = lineRe.exec(line);
+    if (!match) continue;
+    const raw = match[1].trim().replace(/^\*\*|\*\*$/g, '').trim();
+    matches.push({ raw, mode: normalizePrototypeMode(raw) });
+  }
+  if (matches.length === 0) {
+    return { raw: '', mode: null, conflicting: false };
+  }
+  const distinctModes = new Set(matches.map((m) => m.mode));
+  if (distinctModes.size > 1) {
+    return { raw: matches.map((m) => m.raw).join(' / '), mode: 'conflict', conflicting: true };
+  }
+  return { raw: matches[0].raw, mode: matches[0].mode, conflicting: false };
+}
+
+function parseSkipReason(content) {
+  const stripped = stripMarkdownFences(content);
+  for (const line of stripped.split(/\r?\n/)) {
+    const match = SKIP_REASON_LINE_RE.exec(line);
+    if (match) {
+      const val = match[1].trim().replace(/^\*\*|\*\*$/g, '').trim();
+      if (val) return val;
+    }
+  }
+  for (const line of stripped.split(/\r?\n/)) {
+    const modeMatch = BRIEF_PROTO_MODE_LINE_RE.exec(line) || PROTO_CATEGORY_LINE_RE.exec(line);
+    if (!modeMatch) continue;
+    const raw = modeMatch[1].trim().replace(/^\*\*|\*\*$/g, '').trim();
+    if (normalizePrototypeMode(raw) === 'none') {
+      const paren = /[（(]([^()（）]+)[)）]\s*$/.exec(raw);
+      if (paren && paren[1].trim()) return paren[1].trim();
+    }
+  }
+  return '';
 }
 
 function getStatusSnapshot() {
@@ -250,20 +309,47 @@ function getStatusSnapshot() {
     .map((d) => {
       const base = path.join(SPECS_DIR, 'active', d.name);
       const brief = safeRead(path.join(base, 'brief.md'));
-      const prototype = safeRead(path.join(base, 'prototype.md'));
-      const prototypeHtml = safeRead(path.join(base, 'prototype.html'));
+      const protoMdPath = path.join(base, 'prototype.md');
+      const protoMdNotFile = fs.existsSync(protoMdPath) && !fs.statSync(protoMdPath).isFile();
+      const prototype = safeRead(protoMdPath);
+      const protoHtmlPath = path.join(base, 'prototype.html');
+      const protoHtmlExists = fs.existsSync(protoHtmlPath);
+      const prototypeHtml = safeRead(protoHtmlPath);
       const architecture = safeRead(path.join(base, 'architecture.md'));
       const milestone = safeRead(path.join(base, 'milestone.md'));
       const plan = safeRead(path.join(base, 'plan.md'));
       const changes = safeRead(path.join(base, 'changes.md'));
 
-      const projectCategory = parsePrototypeCategory(prototype);
-      const briefApproved = Boolean(brief.trim()) && isApprovedContent(brief);
-      const protoApproved =
-        briefApproved &&
-        Boolean(prototype.trim()) &&
-        isApprovedContent(prototype) &&
-        (projectCategory === 'non-ui' || (projectCategory === 'ui' && Boolean(prototypeHtml.trim())));
+      const briefProto = brief.trim() ? parseModeLines(brief, BRIEF_PROTO_MODE_LINE_RE) : { raw: '', mode: null, conflicting: false };
+      const protoCat = prototype.trim() ? parseModeLines(prototype, PROTO_CATEGORY_LINE_RE) : { raw: '', mode: null, conflicting: false };
+      const briefSkipsPrototype = briefProto.mode === 'none';
+      const protoDeclaresSkip = protoCat.mode === 'none';
+      const prototypeSkipped = briefSkipsPrototype || protoDeclaresSkip;
+      const prototypeMode = briefSkipsPrototype
+        ? 'none'
+        : protoCat.mode === 'ui' || protoCat.mode === 'non-ui' || protoCat.mode === 'none'
+          ? protoCat.mode
+          : briefProto.mode === 'ui' || briefProto.mode === 'non-ui'
+            ? briefProto.mode
+            : null;
+      const prototypeSkipReason = parseSkipReason(brief) || parseSkipReason(prototype);
+      const projectCategory = protoCat.mode === 'ui' || protoCat.mode === 'non-ui' ? protoCat.mode : null;
+
+      const briefApproved =
+        Boolean(brief.trim()) &&
+        isApprovedContent(brief) &&
+        !briefProto.conflicting &&
+        briefProto.mode !== 'invalid';
+      const protoApproved = briefSkipsPrototype
+        ? briefApproved &&
+          !protoHtmlExists &&
+          !protoMdNotFile &&
+          !(prototype.trim() && (protoCat.conflicting || protoCat.mode === 'ui' || hasConflictingStatus(prototype)))
+        : briefApproved &&
+          Boolean(prototype.trim()) &&
+          isApprovedContent(prototype) &&
+          ((protoCat.mode === 'ui' && Boolean(prototypeHtml.trim())) ||
+            ((protoCat.mode === 'non-ui' || protoCat.mode === 'none') && !protoHtmlExists));
       const archApproved = protoApproved && Boolean(architecture.trim()) && isApprovedContent(architecture);
       const milestoneApproved =
         archApproved &&
@@ -278,6 +364,9 @@ function getStatusSnapshot() {
         slug: d.name,
         approved: briefApproved,
         projectCategory,
+        prototypeMode,
+        prototypeSkipped,
+        prototypeSkipReason,
         gates: {
           brief: briefApproved,
           prototype: protoApproved,
@@ -876,14 +965,22 @@ const DASHBOARD_HTML = `<!doctype html>
             const g = f.gates || {};
             const gateBadge = (ok, label) =>
               '<span class="badge ' + (ok ? 'ok' : 'warn') + '">' + escapeHtml(label) + (ok ? ' ✓' : ' 待确认') + '</span>';
-            const catBadge = f.projectCategory
-              ? '<span class="badge info">' + (f.projectCategory === 'ui' ? '界面类' : '非界面类') + '</span>'
-              : '';
+            const modeKey = f.prototypeMode || f.projectCategory;
+            const modeLabel = modeKey === 'ui' ? '界面原型' : modeKey === 'non-ui' ? '文字原型' : modeKey === 'none' ? '免原型' : '';
+            const catBadge = modeLabel ? '<span class="badge info">' + escapeHtml(modeLabel) + '</span>' : '';
+            const protoGateBadge = (f.prototypeSkipped && g.prototype)
+              ? '<span class="badge ok">原型 免原型 ✓</span>'
+              : gateBadge(g.prototype, '原型');
+            const protoDetails = f.prototype
+              ? '<details><summary>查看原型说明 (prototype.md)</summary><pre>' + escapeHtml(f.prototype) + '</pre></details>'
+              : (f.prototypeSkipped
+                ? '<div class="muted" style="margin-top:6px;">原型阶段已跳过' + (f.prototypeSkipReason ? '：' + escapeHtml(f.prototypeSkipReason) : '（纯数据/底层变更）') + '</div>'
+                : '<details><summary>查看原型说明 (prototype.md)</summary><pre></pre></details>');
             return '<div class="feature-box">' +
               '<div class="row"><strong>' + escapeHtml(f.slug) + '</strong>' + catBadge + '</div>' +
               '<div class="gate-row">' +
                 gateBadge(g.brief, '需求') +
-                gateBadge(g.prototype, '原型') +
+                protoGateBadge +
                 gateBadge(g.architecture, '架构') +
                 gateBadge(g.milestone, '里程碑') +
                 gateBadge(g.apply, '可开发') +
@@ -891,7 +988,7 @@ const DASHBOARD_HTML = `<!doctype html>
               '<div class="muted" style="margin-top:6px;">切片完成度：' + f.tasks.done + ' / ' + f.tasks.total + ' (' + pct + '%)</div>' +
               '<div class="bar"><div style="width:' + pct + '%"></div></div>' +
               '<details><summary>查看需求简报 (brief.md)</summary><pre>' + escapeHtml(f.brief) + '</pre></details>' +
-              '<details><summary>查看原型说明 (prototype.md)</summary><pre>' + escapeHtml(f.prototype) + '</pre></details>' +
+              protoDetails +
               (f.prototypeHtml ? '<details><summary>查看页面原型源码 (prototype.html)</summary><pre>' + escapeHtml(f.prototypeHtml) + '</pre></details>' : '') +
               '<details><summary>查看架构方案 (architecture.md)</summary><pre>' + escapeHtml(f.architecture) + '</pre></details>' +
               '<details><summary>查看里程碑方案 (milestone.md)</summary><pre>' + escapeHtml(f.milestone) + '</pre></details>' +

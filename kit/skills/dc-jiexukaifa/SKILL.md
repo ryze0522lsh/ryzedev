@@ -59,7 +59,7 @@ node .dev-coach/scripts/spec-check.mjs
    - 若原项目存在较多旧文档或准文档真相源，引导用户可先基于 `specs/current/legacy-docs-index.md` 输入 `/dc-tongbu` 或 `/dc-sync`（Codex 用 `$dc-tongbu` / `$dc-sync`），严格按 **1A/2A/3A** 原则完成模块化核真转化（1A：按真实业务模块拆分为 3~8 份 `specs/current/<模块>.md` + `legacy-docs-index.md` 溯源冲突表；2A：默认对原 `README.md`/`docs/` 只读不改，代码优先于旧文档；3A：纳入 OpenAPI/Schema/`.env.example`/`docker-compose`/`Makefile`/依赖清单等准文档真相源）。
    - 用不超过 3 条白话确认点请用户确认 `brief.md` 边界；用户明确确认后，将 `specs/active/<slug>/brief.md` 更新为 `状态: 已确认`，并运行 `node .dev-coach/scripts/spec-check.mjs <slug> --stage brief --json`。
    - 随后严格按 **`02-spec-propose`** 顺序补全并逐关确认：
-     1) **原型确认**：`prototype.md`（界面类附带可打开预览的 `prototype.html`，支持反复修改直到确认）→ `spec-check.mjs <slug> --stage prototype --json`
+     1) **原型确认（按本次变更判定）**：`prototype.md`（仅界面变更附带可打开预览的 `prototype.html`，支持反复修改直到确认；纯数据库/数据入库/内部重构可在 `brief.md` 标 `原型需求: 免原型` 直接跳过本关）→ `spec-check.mjs <slug> --stage prototype --json`
      2) **架构确认**：`architecture.md`（白话架构方案与风险边界）→ `spec-check.mjs <slug> --stage architecture --json`
      3) **里程碑方案确认**：`milestone.md`（本里程碑解决的需求 + 开启的开发任务）+ `plan.md` + `changes.md` → 确认后运行：
         ```bash
