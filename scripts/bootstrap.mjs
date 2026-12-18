@@ -153,6 +153,8 @@ function parseArgs(argv) {
     source: '',
     branch: '',
     commandStyle: '',
+    mode: 'managed',
+    skipDoctor: false,
   };
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
@@ -164,7 +166,7 @@ function parseArgs(argv) {
         readFlagValue(argv, i, '--agents'),
         '--agents',
         SUPPORTED_AGENTS,
-        'cursor, codex'
+        'cursor, codex, agents'
       );
       i += 1;
     } else if (arg === '--project-name') {
@@ -195,9 +197,18 @@ function parseArgs(argv) {
       }
       opts.commandStyle = raw;
       i += 1;
+    } else if (arg === '--mode') {
+      const raw = readFlagValue(argv, i, '--mode').trim().toLowerCase();
+      if (!SUPPORTED_MODES.has(raw)) {
+        throw new Error(`不支持的 --mode 类型: ${raw}（当前仅支持 managed, stealth）`);
+      }
+      opts.mode = raw;
+      i += 1;
+    } else if (arg === '--skip-doctor') {
+      opts.skipDoctor = true;
     } else if (arg === '--help' || arg === '-h') {
       console.log(
-        '用法: node scripts/bootstrap.mjs [--target <目录>] [--agents cursor,codex] [--project-name <名称>] [--source <仓库地址>] [--branch <分支名>] [--command-style pinyin|en|both] [--help]'
+        '用法: node scripts/bootstrap.mjs [--target <目录>] [--agents cursor,codex[,agents]] [--project-name <名称>] [--source <仓库地址>] [--branch <分支名>] [--command-style pinyin|en|both] [--mode managed|stealth] [--skip-doctor] [--help]'
       );
       process.exit(0);
     } else {
@@ -445,7 +456,7 @@ export function deployKit(rawOptions = {}) {
   const agents = [...new Set(agentsInput)];
   for (const agent of agents) {
     if (!SUPPORTED_AGENTS.has(agent)) {
-      throw new Error(`不支持的 --agents 类型: ${agent}（当前仅支持 cursor, codex）`);
+      throw new Error(`不支持的 --agents 类型: ${agent}（当前仅支持 cursor, codex, agents）`);
     }
   }
 
@@ -580,6 +591,10 @@ export function deployKit(rawOptions = {}) {
     );
   }
 
+  if (agents.includes('agents')) {
+    deploySkills(path.join(KIT_DIR, 'skills'), targetRoot, path.join('.agents', 'skills'), manifest, trackOpts);
+  }
+
   fs.mkdirSync(path.join(targetRoot, 'specs', 'current'), { recursive: true });
   fs.mkdirSync(path.join(targetRoot, 'specs', 'active'), { recursive: true });
   fs.mkdirSync(path.join(targetRoot, 'specs', 'archive'), { recursive: true });
@@ -701,6 +716,10 @@ export function deployKit(rawOptions = {}) {
     deploySkills(path.join(QA_KIT_DIR, 'skills'), targetRoot, path.join('.codex', 'skills'), manifest, trackOpts);
   }
 
+  if (agents.includes('agents')) {
+    deploySkills(path.join(QA_KIT_DIR, 'skills'), targetRoot, path.join('.agents', 'skills'), manifest, trackOpts);
+  }
+
   fs.mkdirSync(path.join(targetRoot, 'qa', 'reports'), { recursive: true });
   copyIfMissing(
     path.join(QA_KIT_DIR, 'qa-init', 'reports-readme.md'),
@@ -764,6 +783,16 @@ export function deployKit(rawOptions = {}) {
 
   // 4. 自动执行体检
   if (!skipDoctor) {
+    if (mode === 'stealth' && fs.existsSync(path.join(targetRoot, '.git'))) {
+      const continueScript = path.join(devCoachDir, 'scripts', 'continue.mjs');
+      if (fs.existsSync(continueScript)) {
+        execFileSync(process.execPath, [continueScript, 'mode', '--target', targetRoot, '--set', 'stealth'], {
+          cwd: targetRoot,
+          encoding: 'utf8',
+          stdio: ['ignore', 'pipe', 'pipe'],
+        });
+      }
+    }
     if (!quiet) console.log('');
     execFileSync(process.execPath, [path.join(devCoachDir, 'scripts', 'doctor.mjs')], {
       cwd: targetRoot,
@@ -808,7 +837,8 @@ function main() {
     sourceRepo: opts.source,
     sourceBranch: opts.branch,
     commandStyle: opts.commandStyle || undefined,
-    mode: 'managed',
+    mode: opts.mode || 'managed',
+    skipDoctor: opts.skipDoctor,
   });
 }
 

@@ -29,16 +29,16 @@ export function parseAdaptersList(raw) {
         .map((s) => s.trim().toLowerCase())
         .filter(Boolean);
   if (arr.length === 0) {
-    throw new Error('--agents 不能为空（支持 cursor、codex 或 cursor,codex）');
+    throw new Error('--agents 不能为空（支持 cursor、codex、agents 或其组合）');
   }
   const set = new Set();
   for (const item of arr) {
     if (!VALID_ADAPTERS.has(item)) {
-      throw new Error(`不支持的 --agents 类型: ${item}（当前仅支持 cursor, codex）`);
+      throw new Error(`不支持的 --agents 类型: ${item}（当前仅支持 cursor, codex, agents）`);
     }
     set.add(item);
   }
-  return ['cursor', 'codex'].filter((a) => set.has(a));
+  return ['cursor', 'codex', 'agents'].filter((a) => set.has(a));
 }
 
 export const COMMAND_PAIRS = [
@@ -102,6 +102,7 @@ export function getAllKnownCommandFilePaths() {
     paths.add(`.cursor/skills/${name}/SKILL.md`);
     paths.add(`.codex/skills/${name}/SKILL.md`);
     paths.add(`.codex/skills/${name}/agents/openai.yaml`);
+    paths.add(`.agents/skills/${name}/SKILL.md`);
   }
   for (const pair of COMMAND_PAIRS) {
     for (const name of [pair.pinyin, pair.en, pair.legacy].filter(Boolean)) {
@@ -109,6 +110,7 @@ export function getAllKnownCommandFilePaths() {
       paths.add(`.cursor/skills/${name}/SKILL.md`);
       paths.add(`.codex/skills/${name}/SKILL.md`);
       paths.add(`.codex/skills/${name}/agents/openai.yaml`);
+      paths.add(`.agents/skills/${name}/SKILL.md`);
     }
   }
   return [...paths].sort();
@@ -189,14 +191,17 @@ export function resolveProjectCommandStyle(projectRoot, explicitStyle = null) {
 }
 
 function resolveInstalledAdapters(projectRoot, stateObj, explicitAdapters) {
-  const valid = new Set(['cursor', 'codex']);
   if (Array.isArray(explicitAdapters) && explicitAdapters.length > 0) {
-    return [...new Set(explicitAdapters.map((a) => String(a).trim().toLowerCase()).filter((a) => valid.has(a)))];
+    return [
+      ...new Set(
+        explicitAdapters.map((a) => String(a).trim().toLowerCase()).filter((a) => VALID_ADAPTERS.has(a))
+      ),
+    ];
   }
   if (stateObj && Array.isArray(stateObj.adapters) && stateObj.adapters.length > 0) {
     const filtered = stateObj.adapters
       .map((a) => String(a).trim().toLowerCase())
-      .filter((a) => valid.has(a));
+      .filter((a) => VALID_ADAPTERS.has(a));
     if (filtered.length > 0) {
       return [...new Set(filtered)];
     }
@@ -204,6 +209,7 @@ function resolveInstalledAdapters(projectRoot, stateObj, explicitAdapters) {
   const detected = [];
   if (fs.existsSync(path.join(projectRoot, '.cursor'))) detected.push('cursor');
   if (fs.existsSync(path.join(projectRoot, '.codex'))) detected.push('codex');
+  if (fs.existsSync(path.join(projectRoot, '.agents'))) detected.push('agents');
   return detected;
 }
 
@@ -213,6 +219,8 @@ function pruneEmptySkillDir(projectRoot, relPath) {
     pruneEmptyDirsUpTo(projectRoot, path.join(projectRoot, norm), '.cursor/skills', true);
   } else if (norm.startsWith('.codex/skills/')) {
     pruneEmptyDirsUpTo(projectRoot, path.join(projectRoot, norm), '.codex/skills', true);
+  } else if (norm.startsWith('.agents/skills/')) {
+    pruneEmptyDirsUpTo(projectRoot, path.join(projectRoot, norm), '.agents/skills', true);
   }
 }
 
@@ -275,6 +283,12 @@ export function syncProjectCommandStyle(projectRoot, targetStyle, options = {}) 
     areas.push({
       kind: 'skill',
       skillRootRel: '.codex/skills',
+    });
+  }
+  if (adapters.includes('agents')) {
+    areas.push({
+      kind: 'skill',
+      skillRootRel: '.agents/skills',
     });
   }
 
@@ -573,7 +587,7 @@ export function syncProjectAdapters(projectRoot, targetAdapters) {
   const removed = [];
   const preservedCustomFiles = [];
 
-  for (const adapter of ['cursor', 'codex']) {
+  for (const adapter of ['cursor', 'codex', 'agents']) {
     if (targetSet.has(adapter)) continue;
     const prefix = `.${adapter}/`;
     for (const [rel, recordedHash] of Object.entries(manifestFiles)) {
@@ -621,13 +635,16 @@ export function syncProjectAdapters(projectRoot, targetAdapters) {
   if (targetSet.has('codex') && !fs.existsSync(path.join(resolvedRoot, '.codex', 'skills', 'dc-init', 'SKILL.md'))) {
     missingAdapters.push('codex');
   }
+  if (targetSet.has('agents') && !fs.existsSync(path.join(resolvedRoot, '.agents', 'skills', 'dc-init', 'SKILL.md'))) {
+    missingAdapters.push('agents');
+  }
 
   let stateChanged = false;
   if (stateObj) {
     const prevAdapters = Array.isArray(stateObj.adapters)
       ? stateObj.adapters.map((a) => String(a).trim().toLowerCase()).filter((a) => VALID_ADAPTERS.has(a))
       : [];
-    const prevSorted = ['cursor', 'codex'].filter((a) => prevAdapters.includes(a));
+    const prevSorted = ['cursor', 'codex', 'agents'].filter((a) => prevAdapters.includes(a));
     if (JSON.stringify(prevSorted) !== JSON.stringify(normalizedAdapters)) {
       const nextState = {
         ...stateObj,

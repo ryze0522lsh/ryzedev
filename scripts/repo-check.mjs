@@ -72,6 +72,7 @@ const REQUIRED_FILES = [
   '.gitattributes',
   'docs/architecture.md',
   'scripts/bootstrap.mjs',
+  'scripts/install.mjs',
   'scripts/repo-check.mjs',
   'scripts/e2e-test.mjs',
   'scripts/e2e-continue.mjs',
@@ -93,6 +94,7 @@ const REQUIRED_FILES = [
   'scripts/tests/continue-analyze-takeover.test.mjs',
   'scripts/tests/continue-stealth-shelloff.test.mjs',
   'scripts/tests/continue-scenarios-adversarial.test.mjs',
+  'scripts/tests/install-and-agents-adapter.test.mjs',
   'scripts/eval-skills.mjs',
   'kit/adapters/codex-config.toml',
   ...SUBAGENT_ROLES.map((r) => `kit/agents/cursor/${r.name}.md`),
@@ -144,6 +146,7 @@ const REQUIRED_FILES = [
 
 const CLI_TARGETS = [
   'scripts/bootstrap.mjs',
+  'scripts/install.mjs',
   'kit/tools/doctor.mjs',
   'kit/tools/spec-check.mjs',
   'kit/tools/checkpoint.mjs',
@@ -186,7 +189,7 @@ function collectFiles(dir, skipDirs = new Set(['.git', 'node_modules', '.dev-coa
 }
 
 check('源仓库根目录整洁校验 (无自部署污染)', () => {
-  const forbiddenRootEntries = ['.dev-coach', '.cursor', '.codex', 'AGENTS.md', 'specs', '.dev-coach-tmp'];
+  const forbiddenRootEntries = ['.dev-coach', '.cursor', '.codex', '.agents', 'AGENTS.md', 'specs', '.dev-coach-tmp'];
   const found = forbiddenRootEntries.filter((name) => fs.existsSync(path.join(REPO_ROOT, name)));
   if (found.length > 0) {
     throw new Error(`源仓库根目录存在自部署或临时残留: ${found.join(', ')}`);
@@ -1269,7 +1272,10 @@ check('源仓库文档与代码一致性交叉审计 (README / BOOTSTRAP / archi
         throw new Error(`${rel} 禁止向上引用父目录模块: ${spec}`);
       }
       if (!spec.startsWith('node:')) {
-        const allowedLocal = libFile === 'fs-git.mjs' && spec === './constants.mjs';
+        const allowedLocal =
+          ((libFile === 'fs-git.mjs' || libFile === 'env-wizard.mjs') && spec === './constants.mjs') ||
+          ((libFile === 'continue-detect.mjs' || libFile === 'code-refs.mjs') &&
+            (spec === './constants.mjs' || spec === './fs-git.mjs'));
         if (!allowedLocal) {
           throw new Error(`${rel} 违反无环分层依赖约束，非法本地导入: ${spec}`);
         }

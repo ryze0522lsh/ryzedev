@@ -33,6 +33,7 @@ export const DOMAIN_TEST_FILES = [
   'scripts/tests/continue-analyze-takeover.test.mjs',
   'scripts/tests/continue-stealth-shelloff.test.mjs',
   'scripts/tests/continue-scenarios-adversarial.test.mjs',
+  'scripts/tests/install-and-agents-adapter.test.mjs',
 ];
 
 export const SUITE_FILES = {
@@ -48,6 +49,7 @@ export const SUITE_FILES = {
     'scripts/tests/doc-sync-and-archive.test.mjs',
     'scripts/tests/qa-delivery.test.mjs',
     'scripts/tests/update-and-shared-lib.test.mjs',
+    'scripts/tests/install-and-agents-adapter.test.mjs',
   ],
   continue: [
     'scripts/tests/continue-analyze-takeover.test.mjs',

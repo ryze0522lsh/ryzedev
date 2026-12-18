@@ -17,8 +17,6 @@ import {
   RUNTIME_EXCLUDE_FILES as RUNTIME_EXCLUDE_FILES_LIST,
   SUPPORTED_MODES,
   SUPPORTED_AGENTS,
-  HIGH_CONFIDENCE_SECRET_RULES,
-  TRUTH_REQUIREMENTS_RE,
 } from './lib/constants.mjs';
 import {
   normalizePathSlashes,
@@ -42,6 +40,21 @@ import {
   isReadonlyGitError,
   buildReadonlyGitGuidance,
 } from './lib/fs-git.mjs';
+import { inspectEnvFileDiff, buildEnvWizard } from './lib/env-wizard.mjs';
+import {
+  SKIP_WALK_DIRS,
+  classifySource,
+  hasCommandOnPath,
+  detectPackageManager,
+  formatCommandArg,
+  tokenizeCommandArgs,
+  formatPmScript,
+  findMatchingFiles,
+  isPythonManifestRel,
+  detectPythonInstallCommand,
+  detectProjectDevWrapperTestCmd,
+  detectPythonTestCommand,
+} from './lib/continue-detect.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -52,31 +65,6 @@ const STEALTH_END_MARKER = '# dev-coach-stealth:end';
 const RUNTIME_EXCLUDE_FILES = new Set(RUNTIME_EXCLUDE_FILES_LIST);
 
 const SNAPSHOT_TAG = 'devcoach-orig-snapshot';
-const SKIP_WALK_DIRS = new Set([
-  '.git',
-  'node_modules',
-  '.venv',
-  'venv',
-  '__pycache__',
-  'dist',
-  'build',
-  '.next',
-  'target',
-]);
-const SKIP_FILE_SCAN_DIRS = new Set([
-  ...SKIP_WALK_DIRS,
-  'outputs',
-  'output',
-  '.runtime',
-  '.dev-coach',
-  '.dev-coach-tmp',
-  '.pytest_cache',
-  '.mypy_cache',
-  '.ruff_cache',
-  'site-packages',
-  '__pypackages__',
-]);
-const PY_SPECIAL_MANIFESTS = new Set(['Pipfile', 'poetry.lock', 'uv.lock']);
 
 const KNOWN_CLI_FLAGS = new Set([
   '--source',
@@ -123,6 +111,15 @@ const KNOWN_KIT_FILES = [
   '.codex/agents/coach-explorer.toml',
   '.codex/agents/coach-worker.toml',
   '.codex/agents/coach-verifier.toml',
+  '.agents/skills/00-auto-router/SKILL.md',
+  '.agents/skills/01-grill-beginner/SKILL.md',
+  '.agents/skills/02-spec-propose/SKILL.md',
+  '.agents/skills/03-spec-apply/SKILL.md',
+  '.agents/skills/04-spec-archive/SKILL.md',
+  '.agents/skills/05-understand-first/SKILL.md',
+  '.agents/skills/06-bug-fix/SKILL.md',
+  '.agents/skills/07-time-machine/SKILL.md',
+  '.agents/skills/08-subagent-dispatch/SKILL.md',
   'specs/current/baseline.md',
   'specs/current/legacy-docs-index.md',
   'specs/current/README.md',
@@ -133,315 +130,6 @@ const KNOWN_KIT_FILES = [
   'specs/adr.md',
   'qa/reports/README.md',
 ];
-
-const SECRET_KEY_NAME_RE =
-  /(?:password|passwd|secret|api_?key|access_?token|auth_?token|private_?key|client_secret|secret_key|db_pass|token|credential|dsn)/i;
-const CREDENTIAL_URI_VAL_RE = /:\/\/[^@\s]+@/;
-const PLACEHOLDER_VAL_RE =
-  /^(?:<[^>]+>|your[_-]?.*|changeme|replace[_-]?me|placeholder|todo|example|dummy|test[_-]?(?:key|secret|token)|xxx+|0{6,})$/i;
-
-function stripInlineEnvCommentAndQuotes(rawVal) {
-  const s = String(rawVal || '').trim();
-  if (!s) return '';
-  let inSingle = false;
-  let inDouble = false;
-  let closedQuoteAt = -1;
-  let cutAt = -1;
-  for (let i = 0; i < s.length; i += 1) {
-    const ch = s[i];
-    if (inDouble) {
-      if (ch === '\\' && i + 1 < s.length) {
-        i += 1;
-        continue;
-      }
-      if (ch === '"') {
-        inDouble = false;
-        closedQuoteAt = i;
-      }
-      continue;
-    }
-    if (inSingle) {
-      if (ch === "'") {
-        inSingle = false;
-        closedQuoteAt = i;
-      }
-      continue;
-    }
-    if (ch === '"' && (i === 0 || /\s/.test(s[i - 1]))) {
-      inDouble = true;
-      continue;
-    }
-    if (ch === "'" && (i === 0 || /\s/.test(s[i - 1]))) {
-      inSingle = true;
-      continue;
-    }
-    if (ch === '#' && (i === 0 || /\s/.test(s[i - 1]) || closedQuoteAt === i - 1)) {
-      cutAt = i;
-      break;
-    }
-  }
-  let val = (cutAt >= 0 ? s.slice(0, cutAt) : s).trim();
-  if (
-    (val.startsWith('"') && val.endsWith('"') && val.length >= 2) ||
-    (val.startsWith("'") && val.endsWith("'") && val.length >= 2)
-  ) {
-    val = val.slice(1, -1).trim();
-  }
-  return val;
-}
-
-function parseEnvKeysSafe(rawText, { keepNonSecretExample = false } = {}) {
-  const entries = [];
-  const seen = new Set();
-  for (const rawLine of String(rawText || '').replace(/^\uFEFF/, '').split(/\r?\n/)) {
-    const trimmed = rawLine.replace(/^\uFEFF/, '').trim();
-    if (!trimmed || trimmed.startsWith('#')) continue;
-    const m = /^(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$/.exec(trimmed);
-    if (!m) continue;
-    const key = m[1];
-    const val = stripInlineEnvCommentAndQuotes(m[2]);
-    const isSecret =
-      SECRET_KEY_NAME_RE.test(key) ||
-      CREDENTIAL_URI_VAL_RE.test(val) ||
-      HIGH_CONFIDENCE_SECRET_RULES.some((rule) => rule.regex.test(val));
-    const isEmpty = val.length === 0;
-    const isPlaceholder = !isEmpty && PLACEHOLDER_VAL_RE.test(val);
-    const item = {
-      key,
-      isSecret,
-      isEmpty,
-      isPlaceholder,
-      safeExample:
-        keepNonSecretExample && !isSecret && !isEmpty && !isPlaceholder && val.length <= 64
-          ? val
-          : null,
-    };
-    if (!seen.has(key)) {
-      seen.add(key);
-      entries.push(item);
-    }
-  }
-  return entries;
-}
-
-function checkGitignoreCoversEnv(inspectDir) {
-  const giPath = path.join(inspectDir, '.gitignore');
-  if (!fs.existsSync(giPath)) return false;
-  try {
-    const lines = fs.readFileSync(giPath, 'utf8').split(/\r?\n/);
-    let covered = false;
-    for (const rawLine of lines) {
-      const line = rawLine.replace(/^\uFEFF/, '').trim();
-      if (!line || line.startsWith('#')) continue;
-      if (/^!(?:\*\*\/|\/)?\.env\*?$/.test(line)) {
-        covered = false;
-        continue;
-      }
-      if (/^(?:\*\*\/|\/)?\.env\*?$/.test(line)) {
-        covered = true;
-      }
-    }
-    return covered;
-  } catch {
-    return false;
-  }
-}
-
-function inspectEnvFileDiff(inspectDir) {
-  const envTemplates = ['.env.example', '.env.sample', '.env.template'];
-  const templatePath = envTemplates.find((f) => fs.existsSync(path.join(inspectDir, f))) || null;
-  const envExists = fs.existsSync(path.join(inspectDir, '.env'));
-  const gitignoreCoversEnv = checkGitignoreCoversEnv(inspectDir);
-
-  let templateEntries = [];
-  if (templatePath) {
-    try {
-      templateEntries = parseEnvKeysSafe(fs.readFileSync(path.join(inspectDir, templatePath), 'utf8'), {
-        keepNonSecretExample: true,
-      });
-    } catch {
-      templateEntries = [];
-    }
-  }
-
-  const envMap = new Map();
-  if (envExists) {
-    try {
-      const envEntries = parseEnvKeysSafe(fs.readFileSync(path.join(inspectDir, '.env'), 'utf8'), {
-        keepNonSecretExample: false,
-      });
-      for (const entry of envEntries) {
-        envMap.set(entry.key, { isEmpty: entry.isEmpty, isPlaceholder: entry.isPlaceholder });
-      }
-    } catch {
-      // ignore unreadable .env
-    }
-  }
-
-  const missingKeys = [];
-  const placeholderKeys = [];
-  let configuredCount = 0;
-
-  for (const tpl of templateEntries) {
-    if (!envExists) {
-      missingKeys.push(tpl.key);
-      continue;
-    }
-    if (!envMap.has(tpl.key)) {
-      missingKeys.push(tpl.key);
-    } else {
-      const cur = envMap.get(tpl.key);
-      if (cur.isEmpty || cur.isPlaceholder) {
-        placeholderKeys.push(tpl.key);
-      } else {
-        configuredCount += 1;
-      }
-    }
-  }
-  if (envExists && templateEntries.length === 0) {
-    for (const [key, cur] of envMap.entries()) {
-      if (cur.isEmpty || cur.isPlaceholder) {
-        placeholderKeys.push(key);
-      } else {
-        configuredCount += 1;
-      }
-    }
-  }
-
-  return {
-    templatePath,
-    envExists,
-    gitignoreCoversEnv,
-    templateEntries,
-    missingKeys,
-    placeholderKeys,
-    configuredCount,
-  };
-}
-
-function buildEnvWizard({ techStack, commands, envGaps, envDiff, pyInstallCmd = null, nodeInstallCmd = null }) {
-  const secretSafetyRule =
-    '所有敏感凭据值统一使用 <REDACTED> 脱敏，严禁在对话、日志、缓存、报告或 Git 提交中回显/保存真实密钥';
-  const steps = [];
-
-  const runtimeGaps = envGaps.filter((g) => g.includes('PATH 中未检测到'));
-  if (runtimeGaps.length > 0) {
-    const verifyCmds = [];
-    if (techStack.includes('Node.js')) verifyCmds.push('node -v');
-    if (techStack.includes('Python')) verifyCmds.push('python --version');
-    if (techStack.includes('Go')) verifyCmds.push('go version');
-    if (techStack.includes('Rust')) verifyCmds.push('cargo --version');
-    steps.push({
-      step: steps.length + 1,
-      kind: 'runtime',
-      title: '补齐本机运行环境',
-      detail: runtimeGaps.join('；'),
-      command: verifyCmds.join(' && ') || 'node -v',
-      requiresConfirm: true,
-    });
-  }
-
-  if ((envDiff.templatePath || envDiff.envExists) && !envDiff.gitignoreCoversEnv) {
-    steps.push({
-      step: steps.length + 1,
-      kind: 'gitignore',
-      title: '先在 .gitignore 中忽略 .env（防密钥误提交）',
-      detail: '填写或生成任何真实密钥前，必须确保 .env 已被 .gitignore 忽略（不覆盖已有规则）',
-      command: 'echo ".env" >> .gitignore',
-      requiresConfirm: true,
-    });
-  }
-
-  const needsEnvAction =
-    (envDiff.templatePath && !envDiff.envExists) ||
-    envDiff.missingKeys.length > 0 ||
-    envDiff.placeholderKeys.length > 0;
-  if (needsEnvAction) {
-    const keysToFill = [];
-    const tplMap = new Map(envDiff.templateEntries.map((e) => [e.key, e]));
-    for (const k of envDiff.missingKeys) {
-      const info = tplMap.get(k);
-      const isSecret = info ? info.isSecret : SECRET_KEY_NAME_RE.test(k);
-      keysToFill.push({
-        key: k,
-        reason: 'missing',
-        isSecret,
-        suggestedPlaceholder: isSecret ? '<REDACTED>' : info?.safeExample || '<待填写>',
-      });
-    }
-    for (const k of envDiff.placeholderKeys) {
-      const info = tplMap.get(k);
-      const isSecret = info ? info.isSecret : SECRET_KEY_NAME_RE.test(k);
-      keysToFill.push({
-        key: k,
-        reason: 'placeholder',
-        isSecret,
-        suggestedPlaceholder: isSecret ? '<REDACTED>' : info?.safeExample || '<待填写>',
-      });
-    }
-    steps.push({
-      step: steps.length + 1,
-      kind: 'env',
-      title: envDiff.envExists ? '补全本地 .env 缺失或占位变量' : `从 ${envDiff.templatePath} 初始化本地 .env`,
-      detail: `涉及 ${keysToFill.length} 个变量（敏感项请用户在本地 .env 自行填入真实值，向导内统一显示为 <REDACTED>）`,
-      templatePath: envDiff.templatePath,
-      targetPath: '.env',
-      action: envDiff.envExists ? 'complete-keys' : 'create-from-template',
-      keysToFill,
-      requiresConfirm: true,
-    });
-  }
-
-  const missingNodeModules = envGaps.some((g) => g.includes('node_modules'));
-  const missingVenv = envGaps.some((g) => g.includes('虚拟环境'));
-  const depGaps = envGaps.filter((g) => g.includes('node_modules') || g.includes('虚拟环境'));
-  if (depGaps.length > 0) {
-    const installParts = [];
-    if (missingNodeModules && nodeInstallCmd) {
-      installParts.push(nodeInstallCmd);
-    }
-    if (missingVenv) {
-      installParts.push(pyInstallCmd || 'python -m venv .venv && pip install -r requirements.txt');
-    }
-    const installCmd =
-      installParts.join(' && ') ||
-      commands.install ||
-      (techStack.includes('Python') ? 'python -m venv .venv && pip install -r requirements.txt' : 'npm install');
-    steps.push({
-      step: steps.length + 1,
-      kind: 'dependency',
-      title: '安装项目本地依赖',
-      detail: depGaps.join('；'),
-      command: installCmd,
-      requiresConfirm: true,
-    });
-  }
-
-  if (steps.length > 0) {
-    const fallbackRuntimeCheck = techStack.includes('Python') ? 'python --version' : 'node -v';
-    steps.push({
-      step: steps.length + 1,
-      kind: 'verify',
-      title: '运行冒烟 / 基线验证确认环境已通',
-      detail: '上述环境与配置补齐后，运行项目自带验证命令确认可正常启动或测试',
-      command: commands.test || commands.build || commands.dev || fallbackRuntimeCheck,
-      requiresConfirm: false,
-    });
-  }
-
-  return {
-    needed: steps.length > 0,
-    totalSteps: steps.length,
-    secretSafetyRule,
-    envTemplate: envDiff.templatePath,
-    envFileExists: envDiff.envExists,
-    gitignoreCoversEnv: envDiff.gitignoreCoversEnv,
-    configuredEnvCount: envDiff.configuredCount,
-    missingEnvKeys: envDiff.missingKeys,
-    placeholderEnvKeys: envDiff.placeholderKeys,
-    steps,
-  };
-}
 
 function isPathInsideDir(entryPath, parentDir) {
   const absEntry = path.resolve(entryPath);
@@ -742,88 +430,6 @@ function extractMarkerBlock(content, startMarker, endMarker) {
   return content.slice(startIdx + startMarker.length, endIdx).trim();
 }
 
-function isRemoteUrlPattern(raw) {
-  if (/^[a-zA-Z]:[\\/]/.test(raw)) return false;
-  if (/^(https?|ssh|git|file):\/\//i.test(raw)) return true;
-  if (/^[a-zA-Z0-9._-]+@[a-zA-Z0-9._-]+:.+/.test(raw)) return true;
-  return false;
-}
-
-function classifySource(rawSource) {
-  const raw = String(rawSource || '').trim();
-  if (!raw) {
-    throw new Error('--source 不能为空');
-  }
-  if (isRemoteUrlPattern(raw)) {
-    return {
-      raw,
-      sourceType: 'remote',
-      isBareLocal: false,
-      absPath: null,
-      canonicalSource: raw.replace(/[\\/]+$/, ''),
-      repoName: deriveRepoName(raw),
-    };
-  }
-  const abs = path.resolve(raw);
-  if (!fs.existsSync(abs)) {
-    throw new Error(`源路径不存在: ${rawSource}`);
-  }
-  if (!fs.statSync(abs).isDirectory()) {
-    throw new Error(`源路径不是目录: ${rawSource}`);
-  }
-  const real = fs.realpathSync(abs);
-  const canonical = process.platform === 'win32' ? real.toLowerCase() : real;
-  const isBare = tryGit(abs, ['rev-parse', '--is-bare-repository']);
-  const isInside = tryGit(abs, ['rev-parse', '--is-inside-work-tree']);
-  const bareRepo = isBare.ok && isBare.out === 'true' && (!isInside.ok || isInside.out !== 'true');
-  return {
-    raw,
-    sourceType: bareRepo ? 'remote' : 'local',
-    isBareLocal: bareRepo,
-    absPath: abs,
-    canonicalSource: canonical,
-    repoName: deriveRepoName(abs),
-  };
-}
-
-function deriveRepoName(rawSource) {
-  const trimmed = String(rawSource || '').trim().replace(/[\\/]+$/, '');
-  let seg = '';
-  if (/^(https?|ssh|git|file):\/\//i.test(trimmed)) {
-    try {
-      const url = new URL(trimmed);
-      const parts = url.pathname.split('/').filter(Boolean);
-      seg = parts[parts.length - 1] || '';
-    } catch {
-      const parts = trimmed.split('/').filter(Boolean);
-      seg = parts[parts.length - 1] || '';
-    }
-    try {
-      seg = decodeURIComponent(seg);
-    } catch {
-      // 保留原始片段（非法百分号编码回退）
-    }
-    seg = seg.replace(/[\\/]+/g, '-');
-  } else if (/^[a-zA-Z0-9._-]+@[a-zA-Z0-9._-]+:.+/.test(trimmed) && !/^[a-zA-Z]:[\\/]/.test(trimmed)) {
-    const afterColon = trimmed.split(':').slice(1).join(':');
-    const parts = afterColon.split('/').filter(Boolean);
-    seg = parts[parts.length - 1] || '';
-    try {
-      seg = decodeURIComponent(seg);
-    } catch {
-      // 保留原始片段
-    }
-    seg = seg.replace(/[\\/]+/g, '-');
-  } else {
-    seg = path.basename(path.resolve(trimmed));
-  }
-  seg = seg.replace(/\.git$/i, '').trim();
-  if (!seg || seg === '.' || seg === '..') {
-    return 'project';
-  }
-  return seg;
-}
-
 function getCacheFilePath(canonicalSource) {
   const cacheKey = sha256Buffer(canonicalSource).slice(0, 16);
   const cacheDir = path.join(os.tmpdir(), 'dev-coach-continue-cache');
@@ -834,212 +440,8 @@ function getCacheFilePath(canonicalSource) {
   };
 }
 
-function hasCommandOnPath(cmd) {
-  const probe = process.platform === 'win32' ? 'where' : 'which';
-  try {
-    execFileSync(probe, [cmd], {
-      encoding: 'utf8',
-      stdio: ['ignore', 'pipe', 'pipe'],
-      timeout: 3000,
-    });
-    return true;
-  } catch {
-    return false;
-  }
-}
-
 function readJsonFileSafe(filePath) {
   return readJsonSafe(filePath, { allowArray: true });
-}
-
-function detectPackageManager(dir) {
-  if (fs.existsSync(path.join(dir, 'pnpm-lock.yaml'))) return 'pnpm';
-  if (fs.existsSync(path.join(dir, 'yarn.lock'))) return 'yarn';
-  if (fs.existsSync(path.join(dir, 'bun.lockb')) || fs.existsSync(path.join(dir, 'bun.lock'))) {
-    return 'bun';
-  }
-  return 'npm';
-}
-
-function formatCommandArg(arg) {
-  const str = String(arg);
-  if (!/[\s"']/.test(str)) return str;
-  return `"${str.replace(/"/g, '\\"')}"`;
-}
-
-function tokenizeCommandArgs(cmdStr) {
-  const tokens = [];
-  let current = '';
-  let quote = null;
-  let hasToken = false;
-  const text = String(cmdStr || '');
-  for (let i = 0; i < text.length; i += 1) {
-    const ch = text[i];
-    if (quote) {
-      if (ch === '\\' && quote === '"' && i + 1 < text.length && text[i + 1] === '"') {
-        current += '"';
-        i += 1;
-      } else if (ch === quote) {
-        quote = null;
-      } else {
-        current += ch;
-      }
-    } else if (ch === '"' || ch === "'") {
-      quote = ch;
-      hasToken = true;
-    } else if (/\s/.test(ch)) {
-      if (hasToken) {
-        tokens.push(current);
-        current = '';
-        hasToken = false;
-      }
-    } else {
-      current += ch;
-      hasToken = true;
-    }
-  }
-  if (hasToken) {
-    tokens.push(current);
-  }
-  return tokens;
-}
-
-function formatPmScript(pm, scriptName) {
-  if (scriptName === 'start' || scriptName === 'test') {
-    return pm === 'yarn' ? `yarn ${scriptName}` : `${pm} ${scriptName}`;
-  }
-  return pm === 'yarn' ? `yarn ${scriptName}` : `${pm} run ${scriptName}`;
-}
-
-function findMatchingFiles(dir, maxDepth = 4) {
-  const results = [];
-  const visitedDirs = new Set();
-  const MAX_FILES = 3000;
-
-  function walk(current, depth) {
-    if (depth > maxDepth || results.length >= MAX_FILES) return;
-    let realDir;
-    try {
-      realDir = fs.realpathSync(current);
-    } catch {
-      return;
-    }
-    const dirKey = process.platform === 'win32' ? realDir.toLowerCase() : realDir;
-    if (visitedDirs.has(dirKey)) return;
-    visitedDirs.add(dirKey);
-
-    let entries;
-    try {
-      entries = fs.readdirSync(current, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
-    } catch {
-      return;
-    }
-    for (const entry of entries) {
-      if (results.length >= MAX_FILES) break;
-      if (entry.isSymbolicLink()) continue;
-      if (SKIP_FILE_SCAN_DIRS.has(entry.name)) continue;
-      const full = path.join(current, entry.name);
-      const rel = normalizePathSlashes(path.relative(dir, full));
-      if (entry.isFile()) {
-        results.push(rel);
-      } else if (entry.isDirectory()) {
-        walk(full, depth + 1);
-      }
-    }
-  }
-  walk(dir, 0);
-  return results;
-}
-
-function isPythonManifestRel(rel) {
-  const base = path.posix.basename(String(rel || ''));
-  return TRUTH_REQUIREMENTS_RE.test(base) || PY_SPECIAL_MANIFESTS.has(base);
-}
-
-function detectPythonInstallCommand(pyManifests, hasPyproject) {
-  const sorted = [...pyManifests].sort((a, b) => {
-    const aDepth = a.split('/').length;
-    const bDepth = b.split('/').length;
-    if (aDepth !== bDepth) return aDepth - bDepth;
-    return a.localeCompare(b);
-  });
-  if (sorted.some((f) => path.posix.basename(f) === 'uv.lock')) {
-    return 'uv sync';
-  }
-  if (sorted.some((f) => path.posix.basename(f) === 'poetry.lock')) {
-    return 'poetry install';
-  }
-  if (sorted.some((f) => path.posix.basename(f) === 'Pipfile')) {
-    return 'pipenv install';
-  }
-  const reqTxt =
-    sorted.find((f) => f === 'requirements.txt') ||
-    sorted.find((f) => /^requirements(?:[._-].+)?\.txt$/i.test(path.posix.basename(f)));
-  if (reqTxt) {
-    return `python -m venv .venv && pip install -r ${formatCommandArg(reqTxt)}`;
-  }
-  const reqLock =
-    sorted.find((f) => f === 'requirements.lock') ||
-    sorted.find((f) => /^requirements(?:[._-].+)?\.lock$/i.test(path.posix.basename(f)));
-  if (reqLock) {
-    return `python -m venv .venv && pip install -r ${formatCommandArg(reqLock)}`;
-  }
-  const reqIn =
-    sorted.find((f) => f === 'requirements.in') ||
-    sorted.find((f) => /^requirements(?:[._-].+)?\.in$/i.test(path.posix.basename(f)));
-  if (reqIn) {
-    return `python -m venv .venv && pip install -r ${formatCommandArg(reqIn)}`;
-  }
-  if (hasPyproject) {
-    return 'python -m venv .venv && pip install -e .';
-  }
-  return null;
-}
-
-function detectProjectDevWrapperTestCmd(inspectDir) {
-  const devCliPath = path.join(inspectDir, 'dev');
-  try {
-    const st = fs.lstatSync(devCliPath);
-    if (!st.isSymbolicLink() && st.isFile()) {
-      const head = fs.readFileSync(devCliPath, 'utf8').slice(0, 8192);
-      if (/\bcheck\b/.test(head)) {
-        return /--plan\b/.test(head) ? './dev check --plan' : './dev check';
-      }
-    }
-  } catch {
-    // ignore unreadable ./dev
-  }
-  for (const mkName of ['Makefile', 'makefile']) {
-    const mkPath = path.join(inspectDir, mkName);
-    try {
-      const st = fs.lstatSync(mkPath);
-      if (!st.isSymbolicLink() && st.isFile()) {
-        const mkRaw = fs.readFileSync(mkPath, 'utf8').slice(0, 16384);
-        if (/^test\s*:/m.test(mkRaw)) return 'make test';
-        if (/^check\s*:/m.test(mkRaw)) return 'make check';
-      }
-    } catch {
-      // ignore unreadable Makefile
-    }
-  }
-  return null;
-}
-
-function detectPythonTestCommand(pyTestFiles) {
-  if (pyTestFiles.length === 0) return null;
-  if (hasCommandOnPath('pytest')) {
-    return 'pytest';
-  }
-  const rootTests = pyTestFiles.filter((f) => !f.includes('/'));
-  if (rootTests.length > 0) {
-    return 'python -m unittest discover';
-  }
-  const testsDirMatch = pyTestFiles.find((f) => f.startsWith('tests/'));
-  if (testsDirMatch) {
-    return 'python -m unittest discover -s tests';
-  }
-  const firstDir = path.posix.dirname(pyTestFiles[0]);
-  return `python -m unittest discover -s ${formatCommandArg(firstDir)}`;
 }
 
 function extractReadmePurpose(dir) {
@@ -2154,7 +1556,7 @@ async function runTakeover(opts) {
       if (p) preExistingTrackedKitFiles.add(normalizePathSlashes(p));
     }
   } else {
-    const trackedKitRaw = tryGitRaw(targetDir, ['ls-files', '-z', '--', '.cursor', '.codex', 'specs', 'qa']);
+    const trackedKitRaw = tryGitRaw(targetDir, ['ls-files', '-z', '--', '.cursor', '.codex', '.agents', 'specs', 'qa']);
     if (trackedKitRaw.ok && trackedKitRaw.out) {
       for (const p of trackedKitRaw.out.split('\0')) {
         if (p) preExistingTrackedKitFiles.add(normalizePathSlashes(p));
@@ -2167,7 +1569,7 @@ async function runTakeover(opts) {
       if (p) preExistingUntrackedKitDirFiles.add(normalizePathSlashes(p));
     }
   } else {
-    for (const subDir of ['.cursor', '.codex', 'specs', 'qa']) {
+    for (const subDir of ['.cursor', '.codex', '.agents', 'specs', 'qa']) {
       for (const rel of collectFilesInSubdir(targetDir, subDir)) {
         if (!preExistingTrackedKitFiles.has(rel)) {
           preExistingUntrackedKitDirFiles.add(rel);
@@ -2716,6 +2118,7 @@ function unstageKitFiles(targetDir, preExistingTrackedSet, agentsContext = {}) {
       p.startsWith('.dev-coach-tmp/') ||
       p.startsWith('.cursor/') ||
       p.startsWith('.codex/') ||
+      p.startsWith('.agents/') ||
       p.startsWith('specs/') ||
       p.startsWith('qa/')
     );
@@ -3008,7 +2411,7 @@ function runMode(opts) {
     if (isGit) {
       if (hasHeadCommit(targetDir)) {
         const headKitFilesToRemove = collectHeadRuntimeKitPaths(targetDir);
-        const trackedKitSet = collectTrackedPathsSet(targetDir, ['.cursor', '.codex', 'specs', 'qa']);
+        const trackedKitSet = collectTrackedPathsSet(targetDir, ['.cursor', '.codex', '.agents', 'specs', 'qa']);
         const headPathsSet = collectHeadPathsSet(targetDir);
         const candidatePaths = new Set();
         if (continueState && Array.isArray(continueState.createdFiles)) {
@@ -3022,7 +2425,7 @@ function runMode(opts) {
             candidatePaths.add(normalizePathSlashes(rel));
           }
         }
-        for (const subDir of ['.cursor', '.codex', 'specs', 'qa']) {
+        for (const subDir of ['.cursor', '.codex', '.agents', 'specs', 'qa']) {
           for (const rel of collectFilesInSubdir(targetDir, subDir)) {
             if (preExistingTrackedSet.has(rel) || preExistingUntrackedSet.has(rel)) continue;
             if (isKitSignatureFile(targetDir, rel) || (continueState && !trackedKitSet.has(rel))) {
@@ -3164,7 +2567,7 @@ function isKitSignatureFile(targetDir, relPath) {
   const norm = normalizePathSlashes(relPath);
   if (KNOWN_KIT_FILES.includes(norm)) return true;
   if (
-    /^\.(?:cursor|codex)\/skills\/(?:dc-init|0[0-8]-[a-z-]+|dc-(?:jiexufenxi|analyze|jiexukaifa|takeover|tongbu|sync|gengxin|update|ceshijiaofu|qa))\/references\/[^/]+\.md$/.test(
+    /^\.(?:cursor|codex|agents)\/skills\/(?:dc-init|0[0-8]-[a-z-]+|dc-(?:jiexufenxi|analyze|jiexukaifa|takeover|tongbu|sync|gengxin|update|ceshijiaofu|qa))\/references\/[^/]+\.md$/.test(
       norm
     )
   ) {
@@ -3293,16 +2696,16 @@ function runCleanCheck(targetDirInput, internalOpts = {}) {
   }
 
   const subDirFiles = [];
-  for (const subDir of ['.cursor', '.codex', 'specs', 'qa']) {
+  for (const subDir of ['.cursor', '.codex', '.agents', 'specs', 'qa']) {
     for (const rel of collectFilesInSubdir(targetDir, subDir)) {
       if (preExistingTrackedSet.has(rel) || preExistingUntrackedSet.has(rel)) continue;
       subDirFiles.push(rel);
     }
   }
   if (subDirFiles.length > 0) {
-    const trackedKitSet = isGit ? collectTrackedPathsSet(targetDir, ['.cursor', '.codex', 'specs', 'qa']) : new Set();
+    const trackedKitSet = isGit ? collectTrackedPathsSet(targetDir, ['.cursor', '.codex', '.agents', 'specs', 'qa']) : new Set();
     const headKitSet =
-      isGit && continueState ? collectHeadPathsSet(targetDir, ['.cursor', '.codex', 'specs', 'qa']) : new Set();
+      isGit && continueState ? collectHeadPathsSet(targetDir, ['.cursor', '.codex', '.agents', 'specs', 'qa']) : new Set();
     for (const rel of subDirFiles) {
       if (isGit) {
         if (continueState) {
@@ -3393,12 +2796,14 @@ function runCleanCheck(targetDirInput, internalOpts = {}) {
         d.path.startsWith('.dev-coach-tmp/') ||
         d.path.startsWith('.cursor/') ||
         d.path.startsWith('.codex/') ||
+        d.path.startsWith('.agents/') ||
         d.path.startsWith('specs/') ||
         d.path.startsWith('qa/')
       ) {
         const isSubKitDir =
           d.path.startsWith('.cursor/') ||
           d.path.startsWith('.codex/') ||
+          d.path.startsWith('.agents/') ||
           d.path.startsWith('specs/') ||
           d.path.startsWith('qa/');
         if (!continueState && isSubKitDir && d.status === '??' && !isKitSignatureFile(targetDir, d.path)) {
@@ -3558,8 +2963,8 @@ function runShellOff(opts) {
       filesToDelete.add(normalizePathSlashes(rel));
     }
   }
-  const trackedKitSet = isGit ? collectTrackedPathsSet(targetDir, ['.cursor', '.codex', 'specs', 'qa']) : new Set();
-  for (const subDir of ['.cursor', '.codex', 'specs', 'qa']) {
+  const trackedKitSet = isGit ? collectTrackedPathsSet(targetDir, ['.cursor', '.codex', '.agents', 'specs', 'qa']) : new Set();
+  for (const subDir of ['.cursor', '.codex', '.agents', 'specs', 'qa']) {
     for (const rel of collectFilesInSubdir(targetDir, subDir)) {
       if (preExistingTrackedSet.has(rel) || preExistingUntrackedSet.has(rel)) continue;
       if (continueState) {
@@ -3604,7 +3009,7 @@ function runShellOff(opts) {
     }
   }
 
-  for (const subDir of ['.cursor', '.codex', 'specs', 'qa']) {
+  for (const subDir of ['.cursor', '.codex', '.agents', 'specs', 'qa']) {
     pruneEmptyDirsBottomUp(targetDir, subDir);
   }
 
@@ -3696,12 +3101,12 @@ function parseAgentsList(raw) {
     .map((s) => s.trim().toLowerCase())
     .filter(Boolean);
   if (parsed.length === 0) {
-    throw new Error('--agents 不能为空（支持 cursor, codex）');
+    throw new Error('--agents 不能为空（支持 cursor, codex, agents）');
   }
   const unique = [...new Set(parsed)];
   for (const a of unique) {
     if (!SUPPORTED_AGENTS.has(a)) {
-      throw new Error(`不支持的 --agents 类型: ${a}（仅支持 cursor, codex）`);
+      throw new Error(`不支持的 --agents 类型: ${a}（仅支持 cursor, codex, agents）`);
     }
   }
   return unique;
@@ -3715,7 +3120,7 @@ function printHelp(subcommand = null) {
   }
   if (subcommand === 'takeover') {
     console.log(
-      '用法: node continue.mjs takeover --source <仓库地址或本地目录> [--target <目录>] [--base-dir <目录>] [--direction <方向>] [--mode stealth|managed] [--agents cursor,codex] [--skip-probe] [--json]'
+      '用法: node continue.mjs takeover --source <仓库地址或本地目录> [--target <目录>] [--base-dir <目录>] [--direction <方向>] [--mode stealth|managed] [--agents cursor,codex[,agents]] [--skip-probe] [--json]'
     );
     console.log('获取/接入项目并创建原始底片快照、独立工作分支、可用规格与白话《接盘交底报告》。');
     return;

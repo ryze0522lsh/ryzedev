@@ -4,6 +4,9 @@
   "description": "面向零基础用户与新手的科学 AI 开发与交付测试助手自举套件（适配 Cursor 与 Codex，零外部依赖）",
   "type": "module",
   "private": true,
+  "bin": {
+    "dev-coach": "./scripts/install.mjs"
+  },
   "engines": {
     "node": ">=18.0.0"
   },

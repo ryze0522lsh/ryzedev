@@ -1133,11 +1133,21 @@ function main() {
       });
     }
 
+    if (configuredAdapters.includes('agents')) {
+      check(`开放标准技能适配 (.agents/skills/ 共 ${DEV_REQUIRED_SKILLS.length} 个核心技能)`, () => {
+        for (const skill of DEV_REQUIRED_SKILLS) {
+          assertValidSkill(path.join('.agents', 'skills', skill, 'SKILL.md'), skill);
+        }
+        return `.agents/skills/ ${DEV_REQUIRED_SKILLS.length} 个核心技能就绪`;
+      });
+    }
+
     check('首次初始化命令与技能 (dc-init)', () => {
       const candidatePaths = [
         ...FIRST_REQUIRED_COMMANDS.map((c) => `.cursor/commands/${c}`),
         ...FIRST_REQUIRED_SKILLS.map((s) => `.cursor/skills/${s}/SKILL.md`),
         ...FIRST_REQUIRED_SKILLS.map((s) => `.codex/skills/${s}/SKILL.md`),
+        ...FIRST_REQUIRED_SKILLS.map((s) => `.agents/skills/${s}/SKILL.md`),
       ];
       const hasInManifest = candidatePaths.some((p) => Object.prototype.hasOwnProperty.call(manifestFiles, p));
       const hasOnDisk = candidatePaths.some((p) => fs.existsSync(path.join(PROJECT_ROOT, p)));
@@ -1158,6 +1168,11 @@ function main() {
           assertValidCodexOpenAiYaml(path.join('.codex', 'skills', skill, 'agents', 'openai.yaml'), skill);
         }
       }
+      if (configuredAdapters.includes('agents')) {
+        for (const skill of FIRST_REQUIRED_SKILLS) {
+          assertValidSkill(path.join('.agents', 'skills', skill, 'SKILL.md'), skill);
+        }
+      }
       return '首次初始化命令与技能 (/dc-init / $dc-init) 完整就绪';
     });
 
@@ -1166,6 +1181,7 @@ function main() {
         ...CONT_REQUIRED_COMMANDS.map((c) => `.cursor/commands/${c}`),
         ...CONT_REQUIRED_SKILLS.map((s) => `.cursor/skills/${s}/SKILL.md`),
         ...CONT_REQUIRED_SKILLS.map((s) => `.codex/skills/${s}/SKILL.md`),
+        ...CONT_REQUIRED_SKILLS.map((s) => `.agents/skills/${s}/SKILL.md`),
       ];
       const hasInManifest = candidatePaths.some((p) => Object.prototype.hasOwnProperty.call(manifestFiles, p));
       const hasOnDisk = candidatePaths.some((p) => fs.existsSync(path.join(PROJECT_ROOT, p)));
@@ -1186,6 +1202,11 @@ function main() {
           assertValidCodexOpenAiYaml(path.join('.codex', 'skills', skill, 'agents', 'openai.yaml'), skill);
         }
       }
+      if (configuredAdapters.includes('agents')) {
+        for (const skill of CONT_REQUIRED_SKILLS) {
+          assertValidSkill(path.join('.agents', 'skills', skill, 'SKILL.md'), skill);
+        }
+      }
       return `两阶段接续命令与技能 (${CONT_REQUIRED_SKILLS.map((s) => `/${s}`).join(' / ')}) 完整就绪`;
     });
 
@@ -1194,6 +1215,7 @@ function main() {
         ...UPDATE_REQUIRED_COMMANDS.map((c) => `.cursor/commands/${c}`),
         ...UPDATE_REQUIRED_SKILLS.map((s) => `.cursor/skills/${s}/SKILL.md`),
         ...UPDATE_REQUIRED_SKILLS.map((s) => `.codex/skills/${s}/SKILL.md`),
+        ...UPDATE_REQUIRED_SKILLS.map((s) => `.agents/skills/${s}/SKILL.md`),
       ];
       const hasInManifest = candidatePaths.some((p) => Object.prototype.hasOwnProperty.call(manifestFiles, p));
       const hasOnDisk = candidatePaths.some((p) => fs.existsSync(path.join(PROJECT_ROOT, p)));
@@ -1214,6 +1236,11 @@ function main() {
           assertValidCodexOpenAiYaml(path.join('.codex', 'skills', skill, 'agents', 'openai.yaml'), skill);
         }
       }
+      if (configuredAdapters.includes('agents')) {
+        for (const skill of UPDATE_REQUIRED_SKILLS) {
+          assertValidSkill(path.join('.agents', 'skills', skill, 'SKILL.md'), skill);
+        }
+      }
       return `更新命令与技能 (${UPDATE_REQUIRED_SKILLS.map((s) => `/${s}`).join(' / ')}) 完整就绪`;
     });
 
@@ -1222,6 +1249,7 @@ function main() {
         ...SYNC_REQUIRED_COMMANDS.map((c) => `.cursor/commands/${c}`),
         ...SYNC_REQUIRED_SKILLS.map((s) => `.cursor/skills/${s}/SKILL.md`),
         ...SYNC_REQUIRED_SKILLS.map((s) => `.codex/skills/${s}/SKILL.md`),
+        ...SYNC_REQUIRED_SKILLS.map((s) => `.agents/skills/${s}/SKILL.md`),
       ];
       const hasInManifest = candidatePaths.some((p) => Object.prototype.hasOwnProperty.call(manifestFiles, p));
       const hasOnDisk = candidatePaths.some((p) => fs.existsSync(path.join(PROJECT_ROOT, p)));
@@ -1240,6 +1268,11 @@ function main() {
         for (const skill of SYNC_REQUIRED_SKILLS) {
           assertValidSkill(path.join('.codex', 'skills', skill, 'SKILL.md'), skill);
           assertValidCodexOpenAiYaml(path.join('.codex', 'skills', skill, 'agents', 'openai.yaml'), skill);
+        }
+      }
+      if (configuredAdapters.includes('agents')) {
+        for (const skill of SYNC_REQUIRED_SKILLS) {
+          assertValidSkill(path.join('.agents', 'skills', skill, 'SKILL.md'), skill);
         }
       }
       return `文档同步命令与技能 (${SYNC_REQUIRED_SKILLS.map((s) => `/${s}`).join(' / ')}) 完整就绪`;
@@ -1315,6 +1348,15 @@ function main() {
       });
     }
 
+    if (configuredAdapters.includes('agents')) {
+      check('开放标准交付测试适配 (.agents/skills/)', () => {
+        for (const skill of QA_REQUIRED_SKILLS) {
+          assertValidSkill(path.join('.agents', 'skills', skill, 'SKILL.md'), skill);
+        }
+        return `.agents/skills/ ${QA_REQUIRED_SKILLS.length} 个交付测试技能 (${QA_REQUIRED_SKILLS.map((s) => `/${s}`).join(' / ')}) 就绪`;
+      });
+    }
+
     check('qa/reports/ 交付测试报告目录', () => {
       assertExists(path.join('qa', 'reports'));
       return 'qa/reports 目录就绪';
@@ -1373,6 +1415,9 @@ function main() {
         ? `Codex 已开启 2 层嵌套 (max_depth=${codexNesting.maxDepth}, 并发=${codexNesting.maxConcurrentThreads})，支持 coach-manager`
         : 'Codex 当前未开启 2 层嵌套，将自动降级为扁平编排（可用 --fix-codex 补齐）'
     );
+  }
+  if (configuredAdapters.includes('agents')) {
+    summaryParts.push('开放 Agent Skills 标准 (.agents/skills/) 已就绪，兼容标准技能加载器');
   }
   const nestingSummary = summaryParts.join('；') || '未配置开发端适配器';
 

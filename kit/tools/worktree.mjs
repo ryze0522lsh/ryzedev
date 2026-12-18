@@ -244,6 +244,7 @@ function handleCreate(args) {
     '.dev-coach/scripts',
     '.cursor',
     '.codex',
+    '.agents',
   ]) {
     const src = path.join(PROJECT_ROOT, rel);
     const dest = path.join(worktreeDir, rel);

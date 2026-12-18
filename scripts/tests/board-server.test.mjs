@@ -686,3 +686,257 @@ describe('Board Server — Ephemeral-Port Tests', { concurrency: 3 }, () => {
     }
   });
 });
+
+describe('Board Server — Beginner Control Console (Direction 3)', { concurrency: 2 }, () => {
+  it('Console-01: /api/status exposes memory/QA/archive/preview metadata, /preview serves sandboxed HTML and rejects traversal', async () => {
+    await withTempDir('dck-board-console-01-', async (tmp) => {
+      const proj = await createGitRepoAsync(path.join(tmp, 'console-01'), {
+        'README.md': '# ConsoleApp\n',
+        'src/app.js': 'export const ok = true;\n',
+        'docs/legacy-guide.md': '# 旧说明文档\n\n这是等待归档并测试一键还原的旧资料。\n',
+      });
+      await bootstrapRepoAsync(KIT_SOURCE_ROOT, proj, { agents: ['codex'] });
+      await runToolAsync(proj, 'progress.mjs', [
+        'init-config',
+        '--mode',
+        'managed',
+        '--category',
+        'ui',
+        '--project-name',
+        'ConsoleApp',
+        '--project-type',
+        'existing',
+        '--json',
+      ]);
+
+      writeSpecStages(proj, 'ui-preview-feat', {
+        briefApproved: true,
+        category: 'ui',
+        prototypeApproved: true,
+        createPrototypeHtml: true,
+        prototypeHtmlContent: '<!doctype html><html><body><h1>Sandbox Prototype Preview</h1></body></html>',
+        architectureApproved: true,
+        milestoneApproved: true,
+        planWithSlices: true,
+        createChanges: true,
+      });
+
+      writeTextFile(path.join(proj, 'specs', 'glossary.md'), '# 项目术语表\n\n- **订单单据**: 核心业务对象\n');
+      writeTextFile(path.join(proj, 'specs', 'adr.md'), '# 架构决策\n\n- ADR-001: 使用本地 SQLite\n');
+      writeTextFile(path.join(proj, 'specs', 'backlog.md'), '# 需求池\n\n- 支持导出报表\n');
+      writeTextFile(
+        path.join(proj, 'qa', 'reports', '2026-12-17-release-test.md'),
+        '# 交付测试报告\n\n- 结论: 建议交付\n'
+      );
+      writeTextFile(
+        path.join(proj, 'qa', 'reports', '2026-12-17-defects.md'),
+        '# 缺陷单\n\n- 暂无 P0/P1 阻断问题\n'
+      );
+      writeTextFile(path.join(proj, 'qa', 'verify-console-app.md'), '# verify-console-app\n\n1. 启动服务\n2. 核对页面\n');
+
+      const archRes = parseJsonStrict(
+        (await runToolAsync(proj, 'legacy-archive.mjs', ['archive', '--mode', 'move', '--json'])).stdout,
+        'legacy-archive move'
+      );
+      assert.equal(archRes.ok, true);
+      const batchId = archRes.id;
+      assert.ok(batchId, 'archive must produce id');
+      assert.equal(fs.existsSync(path.join(proj, 'docs', 'legacy-guide.md')), false);
+
+      await withBoardServer(proj, async ({ port }) => {
+        const home = await httpRequest(port, 'GET', '/');
+        assert.equal(home.status, 200);
+        const scriptMatch = /<script>([\s\S]*?)<\/script>/i.exec(home.body);
+        assert.ok(scriptMatch, 'console HTML missing <script>');
+        new vm.Script(scriptMatch[1], { filename: 'board-console-inline.js' });
+        for (const fnName of ['switchTab', 'refreshHealth', 'restoreLegacyArchive', 'switchMilestone']) {
+          assert.ok(scriptMatch[1].includes(fnName), `console inline script missing ${fnName}`);
+        }
+        assert.ok(home.body.includes('sandbox="allow-scripts"'), 'console HTML must sandbox preview iframe');
+
+        const snap = parseJsonStrict((await httpRequest(port, 'GET', '/api/status')).body, 'console status');
+        assert.equal(snap.active[0].hasPrototypeHtml, true);
+        assert.equal(snap.active[0].prototypePreviewUrl, '/preview/ui-preview-feat');
+        assert.ok(snap.glossaryMd.includes('订单单据'));
+        assert.ok(snap.adrMd.includes('ADR-001'));
+        assert.ok(snap.backlogMd.includes('支持导出报表'));
+        assert.equal(snap.qaReports.length, 2);
+        assert.equal(snap.qaReports[0].kind, 'release-test');
+        assert.equal(snap.qaReports[1].kind, 'defects');
+        assert.equal(snap.qaVerifyGuides.length, 1);
+        assert.equal(snap.qaVerifyGuides[0].name, 'verify-console-app.md');
+        assert.ok(snap.legacyArchives.some((b) => b.id === batchId));
+
+        // Prototype preview route + security headers + path traversal checks
+        const prevOk = await httpRequest(port, 'GET', '/preview/ui-preview-feat');
+        assert.equal(prevOk.status, 200);
+        assert.ok(prevOk.body.includes('Sandbox Prototype Preview'));
+        assert.equal(prevOk.headers['x-content-type-options'], 'nosniff');
+        assert.ok(
+          String(prevOk.headers['content-security-policy'] || '').includes("default-src 'none'"),
+          'preview route must enforce strict CSP'
+        );
+
+        const prevTrav = await httpRequest(port, 'GET', '/preview/..%2Fproject.md');
+        assert.equal(prevTrav.status, 400);
+        const prevBad = await httpRequest(port, 'GET', '/preview/bad!slug');
+        assert.equal(prevBad.status, 400);
+        const prevMissing = await httpRequest(port, 'GET', '/preview/not-existing-slug');
+        assert.equal(prevMissing.status, 404);
+
+        // Archive restore error paths + clean restore + 409 conflict + force overwrite
+        const archBadId = await httpRequest(port, 'POST', '/api/archive/restore', { id: '../escape' });
+        assert.equal(archBadId.status, 400);
+
+        const archMissing = await httpRequest(port, 'POST', '/api/archive/restore', { id: '20990101-000000-none' });
+        assert.equal(archMissing.status, 404);
+        assert.ok(!archMissing.body.includes('Command failed:'));
+
+        const archRestoreOk = await httpRequest(port, 'POST', '/api/archive/restore', { id: batchId });
+        assert.equal(archRestoreOk.status, 200);
+        const archRestoreJson = parseJsonStrict(archRestoreOk.body, 'archive restore ok');
+        assert.equal(archRestoreJson.ok, true);
+        assert.ok(fs.existsSync(path.join(proj, 'docs', 'legacy-guide.md')));
+
+        // Create a copy-mode archive batch (original file remains on disk -> triggers 409 conflict)
+        const copyRes = parseJsonStrict(
+          (await runToolAsync(proj, 'legacy-archive.mjs', ['archive', '--mode', 'copy', '--json'])).stdout,
+          'legacy-archive copy'
+        );
+        const copyBatchId = copyRes.id;
+        assert.ok(copyBatchId, 'copy archive must produce id');
+
+        writeTextFile(path.join(proj, 'docs', 'legacy-guide.md'), '# 被新内容占用\n');
+        const archConflict = await httpRequest(port, 'POST', '/api/archive/restore', { id: copyBatchId });
+        assert.equal(archConflict.status, 409);
+        assert.ok(!archConflict.body.includes('Command failed:'));
+
+        const archForceOk = await httpRequest(port, 'POST', '/api/archive/restore', { id: copyBatchId, force: true });
+        assert.equal(archForceOk.status, 200);
+        assert.ok(
+          fs.readFileSync(path.join(proj, 'docs', 'legacy-guide.md'), 'utf8').includes('旧说明文档'),
+          'force restore must overwrite conflicting file'
+        );
+      });
+    });
+  });
+
+  it('Console-02: /api/health (docSync/hotspots/scopeCheck) and /api/milestone/switch', async () => {
+    await withTempDir('dck-board-console-02-', async (tmp) => {
+      const proj = await createGitRepoAsync(path.join(tmp, 'console-02'), {
+        'README.md': '# HealthApp\n',
+        'src/app.js': 'export const v = 1;\n',
+        'src/forbidden.js': 'export const sec = 1;\n',
+      });
+      await bootstrapRepoAsync(KIT_SOURCE_ROOT, proj, { agents: ['codex'] });
+      await runGitAsync(['add', '-A'], proj);
+      await runGitAsync(['-c', 'user.name=Dev', '-c', 'user.email=dev@local', 'commit', '-m', 'init kit'], proj);
+
+      await runToolAsync(proj, 'progress.mjs', [
+        'init-config',
+        '--mode',
+        'managed',
+        '--category',
+        'non-ui',
+        '--project-name',
+        'HealthApp',
+        '--project-type',
+        'existing',
+        '--json',
+      ]);
+
+      const slugA = 'feat-alpha';
+      const slugB = 'feat-beta';
+      writeSpecStages(proj, slugA, {
+        briefApproved: true,
+        category: 'non-ui',
+        prototypeApproved: true,
+        createPrototypeHtml: false,
+        architectureApproved: true,
+        milestoneApproved: true,
+      });
+      writeTextFile(
+        path.join(proj, 'specs', 'active', slugA, 'plan.md'),
+        [
+          `# 切片计划: ${slugA}`,
+          '',
+          '- 状态: 已确认',
+          '',
+          '## 影响范围（爆炸半径控制）',
+          '- **预计新增/修改的文件**：',
+          '  - `src/app.js`',
+          '- **明确不触碰的既有文件/模块**：',
+          '  - `src/forbidden.js`',
+          '',
+          '- [ ] T1: 修改 app.js',
+          '',
+        ].join('\n')
+      );
+
+      await runToolAsync(proj, 'progress.mjs', [
+        'init-milestone',
+        '--slug',
+        slugA,
+        '--id',
+        'M1',
+        '--title',
+        'Alpha',
+        '--waves',
+        '1',
+        '--tasks-json',
+        JSON.stringify([{ id: 'T1', title: 'Alpha task', wave: 1 }]),
+        '--json',
+      ]);
+      await runToolAsync(proj, 'progress.mjs', [
+        'init-milestone',
+        '--slug',
+        slugB,
+        '--id',
+        'M2',
+        '--title',
+        'Beta',
+        '--waves',
+        '1',
+        '--tasks-json',
+        JSON.stringify([{ id: 'T1', title: 'Beta task', wave: 1 }]),
+        '--json',
+      ]);
+
+      await withBoardServer(proj, async ({ port }) => {
+        // Switch milestone API: invalid, missing, valid
+        const swBad = await httpRequest(port, 'POST', '/api/milestone/switch', { slug: '../bad' });
+        assert.equal(swBad.status, 400);
+
+        const swMiss = await httpRequest(port, 'POST', '/api/milestone/switch', { slug: 'no-such-ms' });
+        assert.equal(swMiss.status, 404);
+        assert.ok(!swMiss.body.includes('Command failed:'));
+
+        const swOk = await httpRequest(port, 'POST', '/api/milestone/switch', { slug: slugA });
+        assert.equal(swOk.status, 200);
+        const swJson = parseJsonStrict(swOk.body, 'switch milestone ok');
+        assert.equal(swJson.status.milestoneProgress.slug, slugA);
+
+        // Compliant change -> /api/health scopeCheck.ok === true
+        writeTextFile(path.join(proj, 'src', 'app.js'), 'export const v = 2;\n');
+        const hPassRes = await httpRequest(port, 'GET', '/api/health');
+        assert.equal(hPassRes.status, 200);
+        const hPass = parseJsonStrict(hPassRes.body, 'health pass');
+        assert.equal(hPass.ok, true);
+        assert.ok(hPass.docSync && typeof hPass.docSync.hasHardDrift === 'boolean');
+        assert.ok(hPass.hotspots && Array.isArray(hPass.hotspots.hotspots));
+        assert.ok(hPass.scopeCheck && hPass.scopeCheck.ok === true);
+
+        // Out-of-scope / forbidden change -> /api/health returns 200 with scopeCheck.ok === false
+        writeTextFile(path.join(proj, 'src', 'forbidden.js'), 'export const sec = 999;\n');
+        const hFailRes = await httpRequest(port, 'GET', '/api/health');
+        assert.equal(hFailRes.status, 200);
+        const hFail = parseJsonStrict(hFailRes.body, 'health fail');
+        assert.equal(hFail.scopeCheck.ok, false);
+        assert.ok(
+          hFail.scopeCheck.forbiddenViolations.some((v) => v.file === 'src/forbidden.js'),
+          'health scopeCheck must surface forbidden violation'
+        );
+      });
+    });
+  });
+});

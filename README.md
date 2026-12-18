@@ -1,17 +1,23 @@
 # Dev Coach — 新手科学 AI 开发助手
 
-一套**零外部依赖、单仓库自举**的科学 AI 开发辅助套件，专为 **Cursor** 与 **Codex** 设计。  
+一套**零外部依赖、单仓库自举**的科学 AI 开发辅助套件，专为 **Cursor**、**Codex** 以及支持**开放 Agent Skills 标准（`.agents/skills/`）**的编程工具设计。  
 让零基础或刚接触 AI 编程的开发者，用最自然的大白话就能走完“一键体检配置 → 需求讨论 → 自适应原型反复调整与确认 → 架构讨论与确认 → 里程碑方案确认 → 里程碑分身管家推进 & 实时进度同步 → 验收归档 & 下一里程碑 / 交付测试”的完整工程闭环，彻底告别“AI 越改越乱、改完白屏不会回退”。
 
 ---
 
-## 一、一句话自动部署 & `/dc-init` 首次配置（在任意项目中直接对 AI 说）
+## 一、一句话自动部署 / 零门槛命令行安装与 `/dc-init` 首次配置
 
 在 **Cursor** 或 **Codex** 中打开你的新项目或已有项目，把下面这句话发给它（将 `<你的GitHub仓库地址>` 替换为你的实际仓库链接）：
 
 ```text
 请从 <你的GitHub仓库地址> 拉取开发助手，严格按照仓库里的 BOOTSTRAP.md 在当前项目空间自动部署并完成体检，部署完成后直接带我开始下一步。
 ```
+
+> **或直接用零依赖一键安装 CLI（支持 `dev-coach` / `npx`）**：
+> ```bash
+> node scripts/install.mjs --target <你的项目目录> --agents cursor,codex   # 也可传 agents 启用 .agents/skills/
+> ```
+> 安装器会在系统临时目录拉取源仓库并委托 `scripts/bootstrap.mjs` 部署，同时支持 `--mode stealth`、`--style pinyin|en|both` 与 `--dry-run`，不在目标项目残留临时目录，安装结束自动执行 `doctor.mjs` 自检。
 
 部署完成后，所有快捷指令统一以 `dc-` 开头；在对话中输入统一初始化入口 `/dc-init`（Codex 也支持 `$dc-init`），AI 会自动完成：
 1. **全自动体检与默认方案探测**（静默检查 Node/Git、宿主 `--agents`、项目新旧与 `ui`/`non-ui` 形态、托管模式 `managed`/`stealth`、真实技术栈/命令、`commandStyle`、`coach-manager` 及 Codex 嵌套配置，已有项目同时自动跑完 `continue.mjs analyze`、`doc-sync.mjs scan-legacy` 与 `legacy-archive.mjs scan`）；
@@ -40,7 +46,7 @@
 4. **里程碑分身管家（`coach-manager`）推进 + 同目录并发护栏 + `attack-the-premise` 熔断**：
    - **主对话只留讨论，底层执行不刷屏**：确认里程碑后先核对是否存在其他 `in_progress` 里程碑（**严禁在同一工作目录并发写多个里程碑的业务代码**，需等待或使用 `worktree.mjs create --slug <slug>` 物理隔离），随后交由 `coach-manager` 统筹 `coach-explorer`（只读侦察）、`coach-worker`（隔离切片 TDD）与 `coach-verifier`（**Spec 一致性 vs Standards 代码规范双轴独立审查 + 实证缺陷门槛** + `spec-check.mjs <slug> --check-scope --json` 爆炸半径硬门禁 + 只读 `doc-sync.mjs check`），严格以脚本校验 `git diff --name-only` 与 `plan.md` 白名单/禁止清单（越界直接非 `0` 拦截）、拒绝垃圾代码、每切片自动存档检查点（`checkpoint.mjs save` 提交前自动拦截 `.env`、硬编码密钥/密码及超限大文件），并在 3 轮熔断的第 2 轮失败后强制插入 `attack-the-premise` 前提证伪实验（`06-bug-fix` 同步支持 7 级复现反馈环与 `<REDACTED>` 敏感凭据脱敏）。
    - **双端宿主自适应**：Codex 通过 `.codex/config.toml`（`max_depth = 2`、`max_concurrent_threads_per_session = 6`）原生支持两层嵌套与波次同步；Cursor 桌面端支持 1 层 `Task` 嵌套；若处于 Cursor CLI 或 `max_depth = 1` 等受限环境，自动**静默降级**为扁平波次推进，绝不报错卡死。
-   - **实时进度同步**：通过 `progress.mjs` 显式带 `--slug <slug>` 将各里程碑状态隔离写入 `.dev-coach/milestones/<slug>.json`（兼容 `.dev-coach/milestone-progress.json`），支持 `list-milestones` / `switch-milestone` 切换，配合 `board.mjs` 浏览器看板每 2 秒自动轮询刷新，同时在主对话按波次播报精简进度卡。
+   - **实时进度与可视化控制台**：通过 `progress.mjs` 显式带 `--slug <slug>` 将各里程碑状态隔离写入 `.dev-coach/milestones/<slug>.json`（兼容 `.dev-coach/milestone-progress.json`），支持 `list-milestones` / `switch-milestone` 切换，配合 `board.mjs` 浏览器可视化控制台每 2 秒自动轮询刷新，同时支持沙盒内嵌原型预览、文档/项目记忆与测试报告浏览、按需健康度/爆炸半径/热点巡检，以及时光机检查点与旧资料归档一键还原；主对话按波次播报精简进度卡。
 5. **里程碑证据验收、记忆沉淀与周期性复盘**：AI 必须给出真实测试/构建证据与 3~5 条白话验收步骤；你确认通过后，变更说明合并进 `specs/current/`，增量更新项目术语表 `specs/glossary.md`、简明 ADR `specs/adr.md` 与 `qa/verify-<app>.md` 本地自测剧本，当前提案归档至 `specs/archive/`，并自动运行 `doc-sync.mjs check --json` 验证无漂移（L 级或每约 3 个里程碑配合 `doc-sync.mjs hotspots --json` 巡检热点深模块记入 `specs/backlog.md`；会话复盘优先将重复踩坑转化为回归测试/Lint/机械检查而非堆砌 `AGENTS.md`）。
 6. **平滑延续**：归档前自动排查 `specs/backlog.md` 排队需求与 `progress.mjs list-milestones --json` 挂起/并行里程碑，明确引导你继续下一个里程碑，或者输入 `/dc-ceshijiaofu`（或 `/dc-qa`）开展**交付整体测试**。
 
@@ -178,12 +184,12 @@ node .dev-coach/scripts/checkpoint.mjs save "完成首页布局"
 node .dev-coach/scripts/checkpoint.mjs list
 node .dev-coach/scripts/checkpoint.mjs restore devcoach-cp-001
 
-# 6. 启动本地浏览器 6 阶段自动轮询看板（每 2 秒刷新里程碑与子分身进度，127.0.0.1）
+# 6. 启动本地浏览器可视化控制台（6 阶段进度轮询、沙盒原型预览、文档/报告浏览、按需健康体检与时光机/归档一键还原，127.0.0.1）
 node .dev-coach/scripts/board.mjs
 
 # 7. 两阶段接续开发命令行工具（analyze / takeover 需从套件源目录运行，mode / clean-check / shell-off 在目标项目运行）
 node <套件目录>/kit/tools/continue.mjs analyze --source <仓库地址或本地目录> [--direction "<接续方向>"] [--json]
-node <套件目录>/kit/tools/continue.mjs takeover --source <仓库地址或本地目录> [--target <目录>] [--base-dir <目录>] [--direction "<方向>"] [--mode stealth|managed] [--agents cursor,codex] [--skip-probe] [--json]
+node <套件目录>/kit/tools/continue.mjs takeover --source <仓库地址或本地目录> [--target <目录>] [--base-dir <目录>] [--direction "<方向>"] [--mode stealth|managed] [--agents cursor,codex,agents] [--skip-probe] [--json]
 node .dev-coach/scripts/continue.mjs mode --target . --set managed
 node .dev-coach/scripts/continue.mjs mode --target . --set stealth
 node .dev-coach/scripts/continue.mjs env-wizard --target . --json

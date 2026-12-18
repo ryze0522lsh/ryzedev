@@ -69,7 +69,7 @@ function printHelp() {
   console.log('');
   console.log('子命令:');
   console.log('  init-config      [--mode managed|stealth] [--category ui|non-ui] [--layout-style en|zh]');
-  console.log('                   [--command-style pinyin|en|both] [--agents cursor|codex|cursor,codex]');
+  console.log('                   [--command-style pinyin|en|both] [--agents cursor|codex|agents|组合]');
   console.log('                   [--manager true|false] [--sync wave|manual|off]');
   console.log('                   [--project-name "..."] [--project-type new|existing] [--poll-ms <N>] [--json]');
   console.log('  get-config       [--json]');
@@ -353,7 +353,7 @@ function buildDefaultConfig() {
       ? state.commandStyle.trim().toLowerCase()
       : DEFAULT_COMMAND_STYLE;
   const stateAdapters = Array.isArray(state.adapters)
-    ? ['cursor', 'codex'].filter((a) =>
+    ? ['cursor', 'codex', 'agents'].filter((a) =>
         state.adapters.map((x) => String(x).trim().toLowerCase()).filter((x) => VALID_ADAPTERS.has(x)).includes(a)
       )
     : [];
@@ -383,7 +383,7 @@ function sanitizeConfig(raw, defaults = buildDefaultConfig()) {
   const rawStyle = typeof src.commandStyle === 'string' ? src.commandStyle.trim().toLowerCase() : '';
   const rawLayoutStyle = typeof src.layoutStyle === 'string' ? src.layoutStyle.trim().toLowerCase() : '';
   const rawAdapters = Array.isArray(src.adapters)
-    ? ['cursor', 'codex'].filter((a) =>
+    ? ['cursor', 'codex', 'agents'].filter((a) =>
         src.adapters.map((x) => String(x).trim().toLowerCase()).filter((x) => VALID_ADAPTERS.has(x)).includes(a)
       )
     : [];

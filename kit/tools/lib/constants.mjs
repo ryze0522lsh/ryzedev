@@ -1,4 +1,4 @@
-export const SUPPORTED_AGENTS = new Set(['cursor', 'codex']);
+export const SUPPORTED_AGENTS = new Set(['cursor', 'codex', 'agents']);
 export const SUPPORTED_MODES = new Set(['managed', 'stealth']);
 
 export const PROJECT_RULES_START_MARKER = '<!-- project-rules:start -->';
@@ -25,12 +25,14 @@ export const KIT_INFRA_DIRS = new Set([
   'qa',
   '.cursor',
   '.codex',
+  '.agents',
 ]);
 
 export const KIT_META_PREFIXES = [
   '.dev-coach/',
   '.cursor/',
   '.codex/',
+  '.agents/',
   'specs/',
   'qa/',
   '.git/',
@@ -41,6 +43,7 @@ export const STEALTH_EXCLUDE_RULES = [
   '.dev-coach/',
   '.cursor/',
   '.codex/',
+  '.agents/',
   'specs/',
   'qa/',
   '.dev-coach-tmp/',
@@ -172,4 +175,7 @@ export const REQUIRED_TOOL_LIB_FILES = [
   'fs-git.mjs',
   'toml.mjs',
   'spec.mjs',
+  'env-wizard.mjs',
+  'continue-detect.mjs',
+  'code-refs.mjs',
 ];

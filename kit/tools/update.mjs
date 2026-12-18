@@ -29,6 +29,7 @@ const MANAGED_CLEANUP_PREFIXES = [
   '.cursor/agents/',
   '.codex/skills/',
   '.codex/agents/',
+  '.agents/skills/',
   '.dev-coach/scripts/',
 ];
 
@@ -47,7 +48,7 @@ function assertNotKitRepo(dir) {
 
 function printHelp() {
   console.log(
-    '用法: node .dev-coach/scripts/update.mjs [check|apply] [--check] [--source <仓库地址或本地目录>] [--branch <分支名>] [--agents cursor,codex] [--target <目录>] [--force] [--json] [--help]'
+    '用法: node .dev-coach/scripts/update.mjs [check|apply] [--check] [--source <仓库地址或本地目录>] [--branch <分支名>] [--agents cursor,codex[,agents]] [--target <目录>] [--force] [--json] [--help]'
   );
   console.log('');
   console.log('子命令 / 选项:');
@@ -55,7 +56,7 @@ function printHelp() {
   console.log('  apply                  拉取最新版本并更新当前项目的开发/测试助手文件（默认动作）');
   console.log('  --source <地址或目录>  指定套件 GitHub 仓库地址或本地套件目录（首次指定后自动记住）');
   console.log('  --branch <分支名>      指定跟踪的套件分支（默认沿用上次记录或远端默认分支）');
-  console.log('  --agents <列表>        指定适配端（cursor, codex，默认沿用项目当前配置）');
+  console.log('  --agents <列表>        指定适配端（cursor, codex, agents，默认沿用项目当前配置）');
   console.log('  --target <目录>        指定待更新的目标项目目录（默认为当前工作目录）');
   console.log('  --force                即使提交哈希一致也强制重新同步并修复受管文件');
   console.log('  --json                 输出单行或多行合法 JSON 结果');
@@ -207,9 +208,11 @@ function pruneEmptyManagedParent(targetDir, relPath) {
     ? '.cursor/skills'
     : norm.startsWith('.codex/skills/')
       ? '.codex/skills'
-      : norm.startsWith('.dev-coach/scripts/')
-        ? '.dev-coach/scripts'
-        : null;
+      : norm.startsWith('.agents/skills/')
+        ? '.agents/skills'
+        : norm.startsWith('.dev-coach/scripts/')
+          ? '.dev-coach/scripts'
+          : null;
   if (!rootPrefix) {
     return;
   }
