@@ -9,6 +9,7 @@ const CONCLUSION_RE =
   /^\s*(?:[-*]\s*)?(?:结论|交付结论)\s*[:：]\s*(?:[✅⚠️❌]\s*)?(建议交付|带条件交付|暂不建议交付)\s*$/m;
 const RELEASE_REPORT_NAME_RE = /^(\d{4}-\d{2}-\d{2})-release-test(?:-(\d+))?\.md$/i;
 const DEFECT_SHEET_NAME_RE = /-defects(?:-\d+)?\.md$/i;
+const VERIFY_PLAYBOOK_NAME_RE = /^verify-.+\.md$/i;
 const OPEN_DEFECT_RE = /^\s*-\s*\[\s\]\s*\[(P0|P1|P2)\]\s+(.+)$/i;
 const CLOSED_DEFECT_RE = /^\s*-\s*\[[xX]\]\s*\[(P0|P1|P2)\]\s+(.+)$/i;
 
@@ -59,7 +60,8 @@ function findLatestReport() {
         d.isFile() &&
         d.name.toLowerCase().endsWith('.md') &&
         d.name.toLowerCase() !== 'readme.md' &&
-        !DEFECT_SHEET_NAME_RE.test(d.name)
+        !DEFECT_SHEET_NAME_RE.test(d.name) &&
+        !VERIFY_PLAYBOOK_NAME_RE.test(d.name)
     );
 
   if (entries.length === 0) {

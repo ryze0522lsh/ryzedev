@@ -1,8 +1,17 @@
 #!/usr/bin/env node
 import fs from 'node:fs';
 import path from 'node:path';
-import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
+import { SUPPORTED_AGENTS as VALID_ADAPTERS } from './lib/constants.mjs';
+import {
+  escapeRegExp,
+  sha256Buffer,
+  normalizePathSlashes as normalizeRel,
+  readJsonSafe,
+  buildProtectedPaths,
+  listRelativeFilesSorted as listFilesRecursivelyRel,
+  pruneEmptyDirsUpTo,
+} from './lib/fs-git.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 
@@ -10,7 +19,7 @@ export const UNIFIED_INIT_COMMAND = 'dc-init';
 export const LEGACY_INIT_COMMAND = 'first';
 export const VALID_COMMAND_STYLES = new Set(['pinyin', 'en', 'both']);
 export const DEFAULT_COMMAND_STYLE = 'both';
-export const VALID_ADAPTERS = new Set(['cursor', 'codex']);
+export { VALID_ADAPTERS };
 
 export function parseAdaptersList(raw) {
   const arr = Array.isArray(raw)
@@ -39,28 +48,6 @@ export const COMMAND_PAIRS = [
   { id: 'update', module: 'dev', pinyin: 'dc-gengxin', en: 'dc-update', legacy: 'gengxin' },
   { id: 'qa', module: 'qa', pinyin: 'dc-ceshijiaofu', en: 'dc-qa', legacy: 'ceshijiaofu' },
 ];
-
-function escapeRegExp(str) {
-  return String(str).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-}
-
-function sha256Buffer(buf) {
-  return crypto.createHash('sha256').update(buf).digest('hex');
-}
-
-function normalizeRel(relPath) {
-  return String(relPath).replace(/\\/g, '/');
-}
-
-function readJsonSafe(filePath) {
-  if (!fs.existsSync(filePath)) return null;
-  try {
-    const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
-    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null;
-  } catch {
-    return null;
-  }
-}
 
 export function normalizeCommandStyle(raw, fallback = DEFAULT_COMMAND_STYLE) {
   if (typeof raw === 'string') {
@@ -114,12 +101,14 @@ export function getAllKnownCommandFilePaths() {
     paths.add(`.cursor/commands/${name}.md`);
     paths.add(`.cursor/skills/${name}/SKILL.md`);
     paths.add(`.codex/skills/${name}/SKILL.md`);
+    paths.add(`.codex/skills/${name}/agents/openai.yaml`);
   }
   for (const pair of COMMAND_PAIRS) {
     for (const name of [pair.pinyin, pair.en, pair.legacy].filter(Boolean)) {
       paths.add(`.cursor/commands/${name}.md`);
       paths.add(`.cursor/skills/${name}/SKILL.md`);
       paths.add(`.codex/skills/${name}/SKILL.md`);
+      paths.add(`.codex/skills/${name}/agents/openai.yaml`);
     }
   }
   return [...paths].sort();
@@ -162,6 +151,17 @@ export function renderSkillContent(rawContent, pair, targetVariant) {
   const nextBody = fmMatch[2].replace(h1Re, `$1${targetName}`);
 
   return `---${lineEnding}${nextFm}${lineEnding}---${lineEnding}${nextBody}`;
+}
+
+export function renderOpenAiYamlContent(rawContent, pair, targetVariant) {
+  const targetName = pair && pair[targetVariant];
+  if (!targetName) {
+    throw new Error(`无效的目标技能变体: ${targetVariant}`);
+  }
+  const candidates = [pair.pinyin, pair.en, pair.legacy].filter(Boolean).map(escapeRegExp);
+  const alternation = candidates.join('|');
+  const tokenRe = new RegExp(`(^|[^A-Za-z0-9_.-])([$/]?)(?:${alternation})(?=$|[^A-Za-z0-9_.-])`, 'g');
+  return String(rawContent).replace(tokenRe, `$1$2${targetName}`);
 }
 
 export function resolveProjectCommandStyle(projectRoot, explicitStyle = null) {
@@ -207,37 +207,12 @@ function resolveInstalledAdapters(projectRoot, stateObj, explicitAdapters) {
   return detected;
 }
 
-function buildProtectedPaths(continueState) {
-  const set = new Set();
-  if (!continueState || typeof continueState !== 'object') {
-    return set;
-  }
-  for (const field of ['preExistingTrackedKitFiles', 'preExistingUntrackedKitDirFiles']) {
-    if (Array.isArray(continueState[field])) {
-      for (const rel of continueState[field]) {
-        if (typeof rel === 'string' && rel.trim()) {
-          set.add(normalizeRel(rel.trim()));
-        }
-      }
-    }
-  }
-  return set;
-}
-
 function pruneEmptySkillDir(projectRoot, relPath) {
-  if (
-    !(relPath.startsWith('.cursor/skills/') || relPath.startsWith('.codex/skills/')) ||
-    !relPath.endsWith('/SKILL.md')
-  ) {
-    return;
-  }
-  const skillDir = path.dirname(path.join(projectRoot, relPath));
-  try {
-    if (fs.existsSync(skillDir) && fs.readdirSync(skillDir).length === 0) {
-      fs.rmdirSync(skillDir);
-    }
-  } catch {
-    // ignore cleanup error
+  const norm = normalizeRel(relPath);
+  if (norm.startsWith('.cursor/skills/')) {
+    pruneEmptyDirsUpTo(projectRoot, path.join(projectRoot, norm), '.cursor/skills', true);
+  } else if (norm.startsWith('.codex/skills/')) {
+    pruneEmptyDirsUpTo(projectRoot, path.join(projectRoot, norm), '.codex/skills', true);
   }
 }
 
@@ -293,13 +268,13 @@ export function syncProjectCommandStyle(projectRoot, targetStyle, options = {}) 
     });
     areas.push({
       kind: 'skill',
-      relForName: (name) => `.cursor/skills/${name}/SKILL.md`,
+      skillRootRel: '.cursor/skills',
     });
   }
   if (adapters.includes('codex')) {
     areas.push({
       kind: 'skill',
-      relForName: (name) => `.codex/skills/${name}/SKILL.md`,
+      skillRootRel: '.codex/skills',
     });
   }
 
@@ -309,76 +284,175 @@ export function syncProjectCommandStyle(projectRoot, targetStyle, options = {}) 
   const preservedCustomFiles = [];
   let manifestDirty = false;
 
+  const recordPreservedCustomFile = (norm) => {
+    if (!preservedCustomFiles.includes(norm)) {
+      preservedCustomFiles.push(norm);
+    }
+  };
+
+  const pickBestCandidateFile = (candidates, relForCandidate) => {
+    let firstExisting = null;
+    for (const candidateName of candidates) {
+      const rel = normalizeRel(relForCandidate(candidateName));
+      const fullPath = path.join(resolvedRoot, rel);
+      if (!fs.existsSync(fullPath)) continue;
+      if (firstExisting === null) {
+        firstExisting = fullPath;
+      }
+      const recordedHash = manifestFiles[rel];
+      if (recordedHash) {
+        const diskHash = sha256Buffer(fs.readFileSync(fullPath));
+        if (diskHash === recordedHash) {
+          return fullPath;
+        }
+      }
+    }
+    return firstExisting;
+  };
+
+  const syncManagedTextFile = (rel, contentText) => {
+    const norm = normalizeRel(rel);
+    if (protectedPaths.has(norm)) return;
+    const fullPath = path.join(resolvedRoot, norm);
+    const existed = fs.existsSync(fullPath);
+    if (existed) {
+      const recordedHash = manifestFiles[norm];
+      const diskHash = sha256Buffer(fs.readFileSync(fullPath));
+      if (recordedHash && diskHash !== recordedHash) {
+        recordPreservedCustomFile(norm);
+        return;
+      }
+      const existingText = fs.readFileSync(fullPath, 'utf8');
+      if (existingText !== contentText) {
+        fs.writeFileSync(fullPath, contentText, 'utf8');
+      }
+    } else {
+      fs.mkdirSync(path.dirname(fullPath), { recursive: true });
+      fs.writeFileSync(fullPath, contentText, 'utf8');
+      added.push(norm);
+    }
+    const nextHash = sha256Buffer(Buffer.from(contentText, 'utf8'));
+    if (manifestFiles[norm] !== nextHash) {
+      manifestFiles[norm] = nextHash;
+      manifestDirty = true;
+    }
+  };
+
+  const cleanupManagedFileIfUnmodified = (rel) => {
+    const norm = normalizeRel(rel);
+    if (protectedPaths.has(norm)) return;
+    const fullPath = path.join(resolvedRoot, norm);
+    if (!fs.existsSync(fullPath)) {
+      if (Object.prototype.hasOwnProperty.call(manifestFiles, norm)) {
+        delete manifestFiles[norm];
+        manifestDirty = true;
+      }
+      return;
+    }
+    const recordedHash = manifestFiles[norm];
+    if (!recordedHash) {
+      return;
+    }
+    const diskHash = sha256Buffer(fs.readFileSync(fullPath));
+    if (diskHash === recordedHash) {
+      fs.rmSync(fullPath, { force: true });
+      pruneEmptySkillDir(resolvedRoot, norm);
+      delete manifestFiles[norm];
+      removed.push(norm);
+      manifestDirty = true;
+    } else {
+      recordPreservedCustomFile(norm);
+    }
+  };
+
   for (const pair of COMMAND_PAIRS) {
     if (!modSet.has(pair.module)) continue;
+    const candidates = [pair.pinyin, pair.en, pair.legacy].filter(Boolean);
     const activeNames = new Set(activeVariants.map((v) => pair[v]));
 
     for (const area of areas) {
-      let sourceContent = null;
-      for (const candidateName of [pair.pinyin, pair.en, pair.legacy].filter(Boolean)) {
-        const candidateFull = path.join(resolvedRoot, area.relForName(candidateName));
-        if (fs.existsSync(candidateFull)) {
-          sourceContent = fs.readFileSync(candidateFull, 'utf8');
-          break;
+      if (area.kind === 'command') {
+        const sourcePath = pickBestCandidateFile(candidates, area.relForName);
+        if (sourcePath !== null) {
+          const sourceContent = fs.readFileSync(sourcePath, 'utf8');
+          for (const variant of activeVariants) {
+            const targetName = pair[variant];
+            const rendered = renderCommandContent(sourceContent, pair, variant);
+            syncManagedTextFile(area.relForName(targetName), rendered);
+          }
         }
+        for (const candidateName of candidates) {
+          if (activeNames.has(candidateName)) continue;
+          cleanupManagedFileIfUnmodified(area.relForName(candidateName));
+        }
+        continue;
       }
 
-      if (sourceContent !== null) {
+      // skill area (.cursor/skills or .codex/skills)
+      const skillRootRel = area.skillRootRel;
+      const isCodexArea = skillRootRel === '.codex/skills';
+
+      const skillSourcePath = pickBestCandidateFile(candidates, (c) => `${skillRootRel}/${c}/SKILL.md`);
+      if (skillSourcePath !== null) {
+        const skillSource = fs.readFileSync(skillSourcePath, 'utf8');
         for (const variant of activeVariants) {
           const targetName = pair[variant];
-          const rel = normalizeRel(area.relForName(targetName));
-          if (protectedPaths.has(rel)) continue;
+          const rendered = renderSkillContent(skillSource, pair, variant);
+          syncManagedTextFile(`${skillRootRel}/${targetName}/SKILL.md`, rendered);
+        }
+      }
 
-          const rendered =
-            area.kind === 'command'
-              ? renderCommandContent(sourceContent, pair, variant)
-              : renderSkillContent(sourceContent, pair, variant);
-
-          const fullPath = path.join(resolvedRoot, rel);
-          const existed = fs.existsSync(fullPath);
-          const existingText = existed ? fs.readFileSync(fullPath, 'utf8') : null;
-          if (!existed || existingText !== rendered) {
-            fs.mkdirSync(path.dirname(fullPath), { recursive: true });
-            fs.writeFileSync(fullPath, rendered, 'utf8');
-            if (!existed) {
-              added.push(rel);
-            }
-          }
-          const nextHash = sha256Buffer(Buffer.from(rendered, 'utf8'));
-          if (manifestFiles[rel] !== nextHash) {
-            manifestFiles[rel] = nextHash;
-            manifestDirty = true;
+      const refEntriesSet = new Set();
+      for (const candidateName of candidates) {
+        const candRefsDir = path.join(resolvedRoot, skillRootRel, candidateName, 'references');
+        const foundRefs = listFilesRecursivelyRel(candRefsDir).filter((r) => r.toLowerCase().endsWith('.md'));
+        for (const r of foundRefs) {
+          refEntriesSet.add(r);
+        }
+      }
+      if (refEntriesSet.size > 0) {
+        for (const refRel of [...refEntriesSet].sort()) {
+          const refSourcePath = pickBestCandidateFile(candidates, (c) => `${skillRootRel}/${c}/references/${refRel}`);
+          if (!refSourcePath) continue;
+          const refText = fs.readFileSync(refSourcePath, 'utf8');
+          for (const variant of activeVariants) {
+            const targetName = pair[variant];
+            syncManagedTextFile(`${skillRootRel}/${targetName}/references/${refRel}`, refText);
           }
         }
       }
 
-      for (const candidateName of [pair.pinyin, pair.en, pair.legacy].filter(Boolean)) {
-        if (activeNames.has(candidateName)) continue;
-        const rel = normalizeRel(area.relForName(candidateName));
-        if (protectedPaths.has(rel)) continue;
-
-        const fullPath = path.join(resolvedRoot, rel);
-        if (!fs.existsSync(fullPath)) {
-          if (Object.prototype.hasOwnProperty.call(manifestFiles, rel)) {
-            delete manifestFiles[rel];
-            manifestDirty = true;
+      if (isCodexArea) {
+        const yamlSourcePath = pickBestCandidateFile(candidates, (c) => `${skillRootRel}/${c}/agents/openai.yaml`);
+        if (yamlSourcePath !== null) {
+          const yamlSource = fs.readFileSync(yamlSourcePath, 'utf8');
+          for (const variant of activeVariants) {
+            const targetName = pair[variant];
+            const renderedYaml = renderOpenAiYamlContent(yamlSource, pair, variant);
+            syncManagedTextFile(`${skillRootRel}/${targetName}/agents/openai.yaml`, renderedYaml);
           }
-          continue;
         }
+      }
 
-        const recordedHash = manifestFiles[rel];
-        if (!recordedHash) {
-          continue;
+      for (const candidateName of candidates) {
+        if (activeNames.has(candidateName)) continue;
+        const inactivePrefix = `${skillRootRel}/${candidateName}/`;
+        const targetsToClean = new Set([`${inactivePrefix}SKILL.md`]);
+        if (isCodexArea) {
+          targetsToClean.add(`${inactivePrefix}agents/openai.yaml`);
         }
-        const diskHash = sha256Buffer(fs.readFileSync(fullPath));
-        if (diskHash === recordedHash) {
-          fs.rmSync(fullPath, { force: true });
-          pruneEmptySkillDir(resolvedRoot, rel);
-          delete manifestFiles[rel];
-          removed.push(rel);
-          manifestDirty = true;
-        } else {
-          preservedCustomFiles.push(rel);
+        const diskSubFiles = listFilesRecursivelyRel(path.join(resolvedRoot, skillRootRel, candidateName));
+        for (const subRel of diskSubFiles) {
+          targetsToClean.add(`${inactivePrefix}${subRel}`);
+        }
+        for (const relKey of Object.keys(manifestFiles)) {
+          const normKey = normalizeRel(relKey);
+          if (normKey.startsWith(inactivePrefix)) {
+            targetsToClean.add(normKey);
+          }
+        }
+        for (const relToClean of [...targetsToClean].sort()) {
+          cleanupManagedFileIfUnmodified(relToClean);
         }
       }
     }
@@ -441,24 +515,6 @@ export function syncProjectCommandStyle(projectRoot, targetStyle, options = {}) 
     removed,
     preservedCustomFiles,
   };
-}
-
-function pruneEmptyDirsUpTo(projectRoot, filePath, adapterDirName) {
-  const stopDir = path.join(projectRoot, adapterDirName);
-  let cur = path.dirname(filePath);
-  while (cur && (cur === stopDir || cur.startsWith(`${stopDir}${path.sep}`))) {
-    try {
-      if (fs.existsSync(cur) && fs.readdirSync(cur).length === 0) {
-        fs.rmdirSync(cur);
-      } else {
-        break;
-      }
-    } catch {
-      break;
-    }
-    if (cur === stopDir) break;
-    cur = path.dirname(cur);
-  }
 }
 
 function isDefaultKitCodexConfig(content) {

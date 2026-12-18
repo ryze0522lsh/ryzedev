@@ -1,62 +1,20 @@
 #!/usr/bin/env node
 import fs from 'node:fs';
 import path from 'node:path';
-import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import {
+  isValidSlug,
+  normalizeDir as normalizeFsPath,
+  runGit,
+  tryGit,
+  readJsonSafe,
+  expandEqualsArgs,
+  isReadonlyGitError,
+  buildReadonlyGitGuidance,
+} from './lib/fs-git.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const PROJECT_ROOT = process.cwd();
-const SLUG_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/;
-
-function isValidSlug(slug) {
-  if (typeof slug !== 'string' || !slug) return false;
-  if (slug === '.' || slug === '..' || slug.includes('..') || slug.endsWith('.')) return false;
-  return SLUG_RE.test(slug);
-}
-
-function normalizeFsPath(p) {
-  const resolved = fs.existsSync(p) ? fs.realpathSync(p) : path.resolve(p);
-  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
-}
-
-function runGit(cwd, args) {
-  try {
-    return execFileSync('git', ['-c', 'core.quotepath=false', ...args], {
-      cwd,
-      encoding: 'utf8',
-      stdio: ['ignore', 'pipe', 'pipe'],
-    }).trimEnd();
-  } catch (err) {
-    const stderr = err.stderr ? String(err.stderr).trim() : '';
-    const stdout = err.stdout ? String(err.stdout).trim() : '';
-    throw new Error(`Git 执行失败 (${args.join(' ')}): ${stderr || stdout || err.message}`);
-  }
-}
-
-function tryGit(cwd, args) {
-  try {
-    return {
-      ok: true,
-      out: execFileSync('git', ['-c', 'core.quotepath=false', ...args], {
-        cwd,
-        encoding: 'utf8',
-        stdio: ['ignore', 'pipe', 'pipe'],
-      }).trimEnd(),
-    };
-  } catch {
-    return { ok: false, out: '' };
-  }
-}
-
-function readJsonSafe(filePath) {
-  if (!fs.existsSync(filePath)) return null;
-  try {
-    const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
-    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null;
-  } catch {
-    return null;
-  }
-}
 
 function copyIfMissingRecursive(srcPath, destPath) {
   let lstat;
@@ -150,19 +108,6 @@ function printHelp() {
   console.log('         安全清理并行工作目录（默认拦截存在未提交改动的目录）');
   console.log('  --help, -h');
   console.log('         显示帮助并退出');
-}
-
-function expandEqualsArgs(argv) {
-  const out = [];
-  for (const arg of argv) {
-    if (arg.startsWith('--') && arg.includes('=')) {
-      const idx = arg.indexOf('=');
-      out.push(arg.slice(0, idx), arg.slice(idx + 1));
-    } else {
-      out.push(arg);
-    }
-  }
-  return out;
 }
 
 function parseFlags(argv, allowedFlags, booleanFlags = new Set()) {
@@ -264,7 +209,19 @@ function handleCreate(args) {
   if (opts['--from']) {
     gitArgs.push(opts['--from'].trim());
   }
-  runGit(PROJECT_ROOT, gitArgs);
+  try {
+    runGit(PROJECT_ROOT, gitArgs);
+  } catch (err) {
+    if (isReadonlyGitError(err)) {
+      const wrapped = new Error(
+        `检测到 .git/ 只读权限受限，无法创建并行工作树（${err.message}）。请改用 -s danger-full-access 或宿主终端执行。`
+      );
+      wrapped.sandboxReadonlyGit = true;
+      wrapped.guidance = buildReadonlyGitGuidance('创建并行 worktree');
+      throw wrapped;
+    }
+    throw err;
+  }
 
   let copiedActiveSpec = false;
   const srcActiveDir = path.join(PROJECT_ROOT, 'specs', 'active', slug);
@@ -277,6 +234,8 @@ function handleCreate(args) {
   for (const rel of [
     'specs/project.md',
     'specs/backlog.md',
+    'specs/glossary.md',
+    'specs/adr.md',
     'specs/current',
     '.dev-coach/config.json',
     '.dev-coach/state.json',
@@ -414,11 +373,35 @@ function handleRemove(args) {
   const rmArgs = ['worktree', 'remove'];
   if (force) rmArgs.push('--force');
   rmArgs.push(targetWt.dir);
-  runGit(PROJECT_ROOT, rmArgs);
+  try {
+    runGit(PROJECT_ROOT, rmArgs);
+  } catch (err) {
+    if (isReadonlyGitError(err)) {
+      const wrapped = new Error(
+        `检测到 .git/ 只读权限受限，无法移除并行工作树（${err.message}）。请改用 -s danger-full-access 或宿主终端执行。`
+      );
+      wrapped.sandboxReadonlyGit = true;
+      wrapped.guidance = buildReadonlyGitGuidance('移除并行 worktree');
+      throw wrapped;
+    }
+    throw err;
+  }
 
   let deletedBranch = false;
   if (opts['--delete-branch'] && targetWt.branch) {
-    runGit(PROJECT_ROOT, ['branch', force ? '-D' : '-d', targetWt.branch]);
+    try {
+      runGit(PROJECT_ROOT, ['branch', force ? '-D' : '-d', targetWt.branch]);
+    } catch (err) {
+      if (isReadonlyGitError(err)) {
+        const wrapped = new Error(
+          `检测到 .git/ 只读权限受限，无法删除分支 ${targetWt.branch}（${err.message}）。请改用 -s danger-full-access 或宿主终端执行。`
+        );
+        wrapped.sandboxReadonlyGit = true;
+        wrapped.guidance = buildReadonlyGitGuidance('删除 worktree 分支');
+        throw wrapped;
+      }
+      throw err;
+    }
     deletedBranch = true;
   }
 
@@ -477,10 +460,29 @@ if (isMainModule()) {
   try {
     main();
   } catch (err) {
+    const isReadonlyGit = Boolean(err.sandboxReadonlyGit || isReadonlyGitError(err));
+    const guidance = err.guidance || (isReadonlyGit ? buildReadonlyGitGuidance('worktree 操作') : undefined);
     if (process.argv.includes('--json')) {
-      console.log(JSON.stringify({ ok: false, error: err.message }, null, 2));
+      console.log(
+        JSON.stringify(
+          {
+            ok: false,
+            error: err.message,
+            ...(isReadonlyGit ? { sandboxReadonlyGit: true } : {}),
+            ...(guidance ? { guidance } : {}),
+          },
+          null,
+          2
+        )
+      );
     } else {
       console.error(`❌ ${err.message}`);
+      if (guidance && guidance.length > 0) {
+        console.error('处理建议：');
+        for (const g of guidance) {
+          console.error(`  * ${g}`);
+        }
+      }
     }
     process.exit(1);
   }

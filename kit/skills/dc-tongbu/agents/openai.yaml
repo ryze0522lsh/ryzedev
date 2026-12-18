@@ -1,0 +1,7 @@
+interface:
+  display_name: "dc-tongbu 文档核真同步"
+  short_description: "只读核验代码与 specs/current/ 漂移，并按 1A/2A/3A 原则转换存量旧文档"
+  default_prompt: "请运行 $dc-tongbu 检查文档漂移并按 1A/2A/3A 原则核真同步 specs/ 文档"
+
+policy:
+  allow_implicit_invocation: false

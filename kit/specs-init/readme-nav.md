@@ -19,9 +19,9 @@
 | :--- | :--- |
 | `AGENTS.md` | 两层精简守则（顶部项目自身规则最高优先 + 底部 Dev/QA 通用红线与路由） |
 | `specs/project.md` | 项目总览（形态、技术栈、运行与验证基准命令） |
+| `specs/glossary.md` / `adr.md` | 轻量项目术语表（防命名漂移）与简明架构决策记录（ADR） |
 | `specs/current/` | 权威模块规格（3~8 份核心模块白话说明 + `legacy-docs-index.md` 旧资料溯源表） |
-| `specs/active/` | 进行中的需求边界、原型、架构与里程碑方案 |
-| `specs/archive/` | 已验收归档的历史变更提案 |
-| `specs/backlog.md` | 待展开需求池 |
-| `qa/reports/` | 交付整体测试报告与缺陷单 |
+| `specs/active/` & `archive/` | 进行中的提案方案与已验收归档提案 |
+| `specs/backlog.md` | 待展开需求池（含周期性热点重构建议） |
+| `qa/verify-<app>.md` & `qa/reports/` | 本地实操自测剧本（启动/点测/留证）与交付测试报告、缺陷单 |
 | `.dev-coach/legacy-archive/` | 历史旧文档/旧规则/退役目录本机归档（已自动排除出 Git，支持一键 `restore`） |

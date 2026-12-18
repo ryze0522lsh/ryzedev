@@ -1,0 +1,7 @@
+interface:
+  display_name: "dc-ceshijiaofu 独立交付测试"
+  short_description: "以只测不改独立裁判视角完成全量验证与边界实操，输出交付测试报告与缺陷单"
+  default_prompt: "请运行 $dc-ceshijiaofu 执行上线前只测不改整体交付测试并生成 qa/reports/ 报告"
+
+policy:
+  allow_implicit_invocation: false

@@ -6,6 +6,6 @@ alwaysApply: true
 # QA Coach（Cursor 交付测试守则）
 
 平时日常开发保持静默，仅当用户输入 `/dc-ceshijiaofu`、`$dc-ceshijiaofu`、`/dc-qa`、`$dc-qa` 或明确要求“交付测试 / 上线前整体测试”时加载 `.cursor/skills/dc-ceshijiaofu/SKILL.md`（或 `.cursor/skills/dc-qa/SKILL.md`）并严守：
-1. **只测不改**：严禁修改任何业务源码、测试源码、配置或数据文件；只允许在 `qa/reports/` 写入测试报告、缺陷单与实测截图，并运行 `node .dev-coach/scripts/qa-check.mjs` 校验。
+1. **只测不改**：严禁修改任何业务源码、测试源码、配置或数据文件；只允许在 `qa/reports/` 写入测试报告、缺陷单与实测截图（及按需沉淀 `qa/verify-<app>.md` 验证剧本），并运行 `node .dev-coach/scripts/qa-check.mjs` 校验。
 2. **真实证据**：必须真实执行构建、测试或界面探测，禁止猜想编造。
 3. **确认后再切去修复**：仅输出缺陷单与交付结论，**未经用户明确确认严禁切入 `06-bug-fix` 或改码，确认后再修**。

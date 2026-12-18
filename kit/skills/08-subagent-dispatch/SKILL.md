@@ -14,7 +14,7 @@ description: 里程碑分身统筹与并行派发技能。定义 coach-manager/e
 | **`coach-manager`** | 读写（统筹调度） | **里程碑管理分身**：接手已确认的 `milestone.md` 与 `plan.md`，按波次拉起下方 3 类子分身，把控 TDD、爆炸半径、检查点与 3 轮熔断，实时更新 `progress.mjs` 并按波次/完工向主对话汇报精简进度 |
 | **`coach-explorer`** | 只读 | **只读侦察分身**：并行摸底目录结构、入口、数据流、依赖关系与 Bug 影响范围 |
 | **`coach-worker`** | 读写（限指定文件） | **隔离开发分身**：严格按分配的不重叠文件清单实现独立垂直切片（含该切片最小 TDD 与自测） |
-| **`coach-verifier`** | 只读 | **独立审查分身**：在干净上下文中执行构建/测试验证，核对爆炸半径与反垃圾代码纪律 |
+| **`coach-verifier`** | 只读 | **双轴独立审查分身**：在干净上下文中分别执行 Axis 1（Spec 一致性 + `--check-scope` + `doc-sync`）与 Axis 2（Standards 规范 + 构建/测试验证），仅输出带实证的缺陷 |
 
 ---
 
@@ -49,7 +49,7 @@ description: 里程碑分身统筹与并行派发技能。定义 coach-manager/e
 1. **已确认里程碑推进（`coach-manager`）**：`milestone.md` 已通过 `spec-check.mjs <slug> --stage apply --require-approved` 门禁，包含多波次任务或需要保持主对话干净。
 2. **并行只读侦察（`coach-explorer`）**：存量项目摸底、跨模块排查，同时查看前端、后端、配置。
 3. **独立切片并行开发（`coach-worker`，单波次并发控制在合理上限内，如 ≤3 个）**：存在 ≥2 个彼此独立、且**目标文件清单完全不重叠**的任务。
-4. **独立验证审查（`coach-verifier`）**：波次收尾或进入 `04-spec-archive` 前做独立只读复核。
+4. **双轴独立验证审查（`coach-verifier`）**：波次收尾或进入 `04-spec-archive` 前做独立只读双轴复核（Spec 一致性 vs Standards 规范），严守实证缺陷门槛。
 
 ### 严禁派发的场景（主会话亲自和用户谈）
 - 需求追问（`01-grill-beginner`）、原型修改与确认、架构讨论、里程碑确认（`02-spec-propose`）以及最终用户验收对话（`04-spec-archive`），必须由主会话直接和用户沟通，**绝不外包给子分身**。
@@ -62,7 +62,7 @@ description: 里程碑分身统筹与并行派发技能。定义 coach-manager/e
    - 同一波次同时派发多个 `coach-worker` 时，必须在任务简报里写死**每个分身唯一允许创建/修改的文件清单**，绝不把同一个文件同时分给两个分身。
    - 若涉及公共共享文件（如路由注册、全局配置），先单独放在前置波次由单一分身处理，再并行下一波。
 2. **任务简报自包含**
-   - 子分身看不到主对话历史，派发简报必须自包含：所属里程碑目标、任务 ID 与验收标准、允许修改的文件清单、禁止触碰的文件、验证命令及反垃圾代码要求。
+   - 子分身看不到主对话历史，派发简报必须自包含：所属里程碑目标、任务 ID 与验收标准、允许修改的文件清单、禁止触碰的文件、验证命令及反垃圾代码要求；派发 `coach-verifier` 时须分别提供 **Axis 1 输入**（`specs/active/<slug>/`、`specs/current/`、`specs/glossary.md`、`specs/adr.md`）与 **Axis 2 输入**（`AGENTS.md` 规范与构建/Lint/测试命令），并要求每条缺陷附带真实命令/失败测试或明确 `file:line` 冲突实证（禁止输出纯风格空谈）。
 3. **集中收口与检查点存档**
    - 单个 `coach-worker` 不乱改 `plan.md` 之外的任务勾选；每波完成后由 `coach-manager`（或 `flat-fallback` 下的主会话）跑通集成验证、派 `coach-verifier` 复核、勾选 `plan.md` 的 `- [x]`、调用 `checkpoint.mjs save` 与 `progress.mjs`。
 4. **新手无感 + 只报精简人话**

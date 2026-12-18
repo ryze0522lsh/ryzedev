@@ -1,7 +1,6 @@
 #!/usr/bin/env node
 import fs from 'node:fs';
 import path from 'node:path';
-import crypto from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import {
@@ -11,8 +10,31 @@ import {
   getActiveVariants,
   renderCommandContent,
   renderSkillContent,
+  renderOpenAiYamlContent,
   resolveProjectCommandStyle,
 } from '../kit/tools/command-style.mjs';
+import {
+  PROJECT_RULES_START_MARKER,
+  PROJECT_RULES_END_MARKER,
+  DEV_START_MARKER,
+  DEV_END_MARKER,
+  QA_START_MARKER,
+  QA_END_MARKER,
+  SUPPORTED_AGENTS,
+  SUPPORTED_MODES,
+} from '../kit/tools/lib/constants.mjs';
+import {
+  isSameDir,
+  isSubDir,
+  isKitSourceRepo,
+  sha256Buffer as sha256,
+  normalizePathSlashes as normalizeRel,
+  hasAgentsKitMarkers,
+  injectAgentsBlock,
+  stripAgentsBlocks,
+  listRelativeFilesSorted,
+  tryGit,
+} from '../kit/tools/lib/fs-git.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -21,16 +43,23 @@ const KIT_DIR = path.join(REPO_ROOT, 'kit');
 const QA_KIT_DIR = path.join(REPO_ROOT, 'qa-kit');
 const PAIR_BY_PINYIN = new Map(COMMAND_PAIRS.map((p) => [p.pinyin, p]));
 
-export const PROJECT_RULES_START_MARKER = '<!-- project-rules:start -->';
-export const PROJECT_RULES_END_MARKER = '<!-- project-rules:end -->';
-export const DEV_START_MARKER = '<!-- dev-coach:start -->';
-export const DEV_END_MARKER = '<!-- dev-coach:end -->';
-export const QA_START_MARKER = '<!-- qa-coach:start -->';
-export const QA_END_MARKER = '<!-- qa-coach:end -->';
+export {
+  PROJECT_RULES_START_MARKER,
+  PROJECT_RULES_END_MARKER,
+  DEV_START_MARKER,
+  DEV_END_MARKER,
+  QA_START_MARKER,
+  QA_END_MARKER,
+  SUPPORTED_AGENTS,
+  SUPPORTED_MODES,
+  isSameDir,
+  isSubDir,
+  isKitSourceRepo,
+  injectAgentsBlock,
+  stripAgentsBlocks,
+};
 
-export const SUPPORTED_AGENTS = new Set(['cursor', 'codex']);
 export const PAIRED_MODULES = ['dev', 'qa'];
-export const SUPPORTED_MODES = new Set(['managed', 'stealth']);
 const IGNORED_ENTRIES = new Set([
   '.git',
   '.gitignore',
@@ -45,25 +74,6 @@ const IGNORED_ENTRIES = new Set([
   '.DS_Store',
   'Thumbs.db',
 ]);
-
-export function isSameDir(a, b) {
-  const normalizeDir = (p) => {
-    const resolved = fs.existsSync(p) ? fs.realpathSync(p) : path.resolve(p);
-    return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
-  };
-  return normalizeDir(a) === normalizeDir(b);
-}
-
-export function isSubDir(targetPath, parentPath) {
-  const normalizeDir = (p) => {
-    const resolved = fs.existsSync(p) ? fs.realpathSync(p) : path.resolve(p);
-    return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
-  };
-  const targetNorm = normalizeDir(targetPath);
-  const parentNorm = normalizeDir(parentPath);
-  const rel = path.relative(parentNorm, targetNorm);
-  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
-}
 
 export function readKitVersion() {
   try {
@@ -86,22 +96,9 @@ export function detectRepoGitMeta(repoDir) {
   if (!repoDir || !fs.existsSync(path.join(repoDir, '.git'))) {
     return meta;
   }
-  const gitEnv = {
-    ...process.env,
-    GIT_TERMINAL_PROMPT: '0',
-    GCM_INTERACTIVE: 'never',
-  };
   const runGitQuery = (args) => {
-    try {
-      return execFileSync('git', ['-c', 'core.quotepath=false', ...args], {
-        cwd: repoDir,
-        encoding: 'utf8',
-        stdio: ['ignore', 'pipe', 'pipe'],
-        env: gitEnv,
-      }).trim();
-    } catch {
-      return '';
-    }
+    const res = tryGit(repoDir, args);
+    return res.ok ? res.out.trim() : '';
   };
   const remoteUrl = runGitQuery(['config', '--get', 'remote.origin.url']);
   if (remoteUrl) meta.sourceRepo = remoteUrl;
@@ -120,27 +117,6 @@ function readExistingStateSafe(targetRoot) {
     return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null;
   } catch {
     return null;
-  }
-}
-
-export function isKitSourceRepo(dir) {
-  const pkgPath = path.join(dir, 'package.json');
-  const bootstrapPath = path.join(dir, 'scripts', 'bootstrap.mjs');
-  const doctorSrcPath = path.join(dir, 'kit', 'tools', 'doctor.mjs');
-  const entrySrcPath = path.join(dir, 'kit', 'rules', 'agents-entry.md');
-  if (
-    !fs.existsSync(pkgPath) ||
-    !fs.existsSync(bootstrapPath) ||
-    !fs.existsSync(doctorSrcPath) ||
-    !fs.existsSync(entrySrcPath)
-  ) {
-    return false;
-  }
-  try {
-    const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
-    return Boolean(pkg && pkg.name === 'dev-coach-kit');
-  } catch {
-    return false;
   }
 }
 
@@ -231,14 +207,6 @@ function parseArgs(argv) {
   return opts;
 }
 
-function sha256(content) {
-  return crypto.createHash('sha256').update(content).digest('hex');
-}
-
-function normalizeRel(relPath) {
-  return relPath.replace(/\\/g, '/');
-}
-
 function writeManagedFile(targetRoot, relPath, content, manifest, options = {}) {
   const norm = normalizeRel(relPath);
   if (options.protectedPaths && options.protectedPaths.has(norm)) {
@@ -317,79 +285,6 @@ function detectProjectType(targetRoot, existingState = null) {
   return 'new';
 }
 
-function hasAgentsKitMarkers(content) {
-  if (!content || typeof content !== 'string') return false;
-  return (
-    content.includes(DEV_START_MARKER) ||
-    content.includes(DEV_END_MARKER) ||
-    content.includes(QA_START_MARKER) ||
-    content.includes(QA_END_MARKER)
-  );
-}
-
-export function injectAgentsBlock(targetRoot, startMarker, endMarker, entryContent, manifestKey, manifest) {
-  const agentsPath = path.join(targetRoot, 'AGENTS.md');
-  const block = `${startMarker}\n${entryContent.trimEnd()}\n${endMarker}`;
-
-  let nextContent = '';
-  if (!fs.existsSync(agentsPath)) {
-    nextContent = `${block}\n`;
-  } else {
-    const existing = fs.readFileSync(agentsPath, 'utf8');
-    const startIdx = existing.indexOf(startMarker);
-    const endIdx = existing.indexOf(endMarker);
-    if (startIdx !== -1 && endIdx !== -1 && endIdx > startIdx) {
-      const before = existing.slice(0, startIdx).trimEnd();
-      const after = existing.slice(endIdx + endMarker.length).trimStart();
-      const parts = [];
-      if (before) parts.push(before);
-      parts.push(block);
-      if (after) parts.push(after);
-      nextContent = parts.join('\n\n') + '\n';
-    } else {
-      const trimmed = existing.trimEnd();
-      nextContent = trimmed ? `${trimmed}\n\n${block}\n` : `${block}\n`;
-    }
-  }
-
-  fs.writeFileSync(agentsPath, nextContent, 'utf8');
-  if (manifest && manifestKey) {
-    manifest[manifestKey] = sha256(block);
-  }
-}
-
-export function stripAgentsBlocks(content, options = {}) {
-  const { stripProjectRules = false } = options;
-  let out = content;
-  const markerPairs = [
-    [DEV_START_MARKER, DEV_END_MARKER],
-    [QA_START_MARKER, QA_END_MARKER],
-  ];
-  if (stripProjectRules) {
-    markerPairs.unshift([PROJECT_RULES_START_MARKER, PROJECT_RULES_END_MARKER]);
-  }
-  for (const [startMarker, endMarker] of markerPairs) {
-    while (true) {
-      const startIdx = out.indexOf(startMarker);
-      if (startIdx === -1) break;
-      const endIdx = out.indexOf(endMarker, startIdx + startMarker.length);
-      if (endIdx === -1) break;
-      const before = out.slice(0, startIdx).trimEnd();
-      const after = out.slice(endIdx + endMarker.length).trimStart();
-      if (before && after) {
-        out = `${before}\n\n${after}`;
-      } else if (before) {
-        out = before;
-      } else if (after) {
-        out = after;
-      } else {
-        out = '';
-      }
-    }
-  }
-  return out.trim() ? `${out.trimEnd()}\n` : '';
-}
-
 export function readEntryTemplates() {
   const devEntry = fs.readFileSync(path.join(KIT_DIR, 'rules', 'agents-entry.md'), 'utf8');
   const qaEntry = fs.readFileSync(path.join(QA_KIT_DIR, 'rules', 'qa-agents-entry.md'), 'utf8');
@@ -426,26 +321,56 @@ function deploySkills(skillsSrcDir, targetRoot, destSkillsRelDir, manifest, opti
   if (!fs.existsSync(skillsSrcDir)) return;
   const commandStyle = options && options.commandStyle ? options.commandStyle : DEFAULT_COMMAND_STYLE;
   const variants = getActiveVariants(commandStyle);
+  const isCodexDest = normalizeRel(destSkillsRelDir).startsWith('.codex/');
   const skillDirs = fs
     .readdirSync(skillsSrcDir, { withFileTypes: true })
     .filter((d) => d.isDirectory())
     .sort((a, b) => a.name.localeCompare(b.name));
 
   for (const dir of skillDirs) {
-    const srcSkillFile = path.join(skillsSrcDir, dir.name, 'SKILL.md');
+    const srcSkillDir = path.join(skillsSrcDir, dir.name);
+    const srcSkillFile = path.join(srcSkillDir, 'SKILL.md');
     if (!fs.existsSync(srcSkillFile)) continue;
     const pair = PAIR_BY_PINYIN.get(dir.name);
+    const targetNames = pair ? variants.map((v) => ({ variant: v, name: pair[v] })) : [{ variant: null, name: dir.name }];
+
     if (pair) {
       const raw = fs.readFileSync(srcSkillFile, 'utf8');
-      for (const variant of variants) {
-        const targetName = pair[variant];
+      for (const { variant, name } of targetNames) {
         const rendered = renderSkillContent(raw, pair, variant);
-        const rel = path.join(destSkillsRelDir, targetName, 'SKILL.md');
+        const rel = path.join(destSkillsRelDir, name, 'SKILL.md');
         writeManagedFile(targetRoot, rel, rendered, manifest, options);
       }
     } else {
       const rel = path.join(destSkillsRelDir, dir.name, 'SKILL.md');
       copyManagedFile(srcSkillFile, targetRoot, rel, manifest, options);
+    }
+
+    const srcRefsDir = path.join(srcSkillDir, 'references');
+    const refFiles = listRelativeFilesSorted(srcRefsDir).filter((r) => r.toLowerCase().endsWith('.md'));
+    for (const refRel of refFiles) {
+      const srcRefFile = path.join(srcRefsDir, refRel);
+      for (const { name } of targetNames) {
+        const destRefRel = path.join(destSkillsRelDir, name, 'references', refRel);
+        copyManagedFile(srcRefFile, targetRoot, destRefRel, manifest, options);
+      }
+    }
+
+    if (isCodexDest) {
+      const srcYamlFile = path.join(srcSkillDir, 'agents', 'openai.yaml');
+      if (fs.existsSync(srcYamlFile)) {
+        if (pair) {
+          const rawYaml = fs.readFileSync(srcYamlFile, 'utf8');
+          for (const { variant, name } of targetNames) {
+            const renderedYaml = renderOpenAiYamlContent(rawYaml, pair, variant);
+            const destYamlRel = path.join(destSkillsRelDir, name, 'agents', 'openai.yaml');
+            writeManagedFile(targetRoot, destYamlRel, renderedYaml, manifest, options);
+          }
+        } else {
+          const destYamlRel = path.join(destSkillsRelDir, dir.name, 'agents', 'openai.yaml');
+          copyManagedFile(srcYamlFile, targetRoot, destYamlRel, manifest, options);
+        }
+      }
     }
   }
 }
@@ -493,15 +418,15 @@ function deploySubagents(agentsSrcDir, targetRoot, destAgentsRelDir, ext, manife
 
 function deployTools(toolsSrcDir, targetRoot, manifest, options) {
   if (!fs.existsSync(toolsSrcDir)) return;
-  const files = fs
-    .readdirSync(toolsSrcDir)
-    .filter((file) => file.endsWith('.mjs'))
+  const files = listRelativeFilesSorted(toolsSrcDir)
+    .filter((rel) => rel.endsWith('.mjs'))
     .sort();
-  for (const file of files) {
+  for (const rel of files) {
+    const relParts = rel.split('/');
     copyManagedFile(
-      path.join(toolsSrcDir, file),
+      path.join(toolsSrcDir, ...relParts),
       targetRoot,
-      path.join('.dev-coach', 'scripts', file),
+      path.join('.dev-coach', 'scripts', ...relParts),
       manifest,
       options
     );
@@ -691,6 +616,20 @@ export function deployKit(rawOptions = {}) {
     path.join(KIT_DIR, 'specs-init', 'backlog.md'),
     targetRoot,
     path.join('specs', 'backlog.md'),
+    null,
+    trackOpts
+  );
+  copyIfMissing(
+    path.join(KIT_DIR, 'specs-init', 'glossary.md'),
+    targetRoot,
+    path.join('specs', 'glossary.md'),
+    null,
+    trackOpts
+  );
+  copyIfMissing(
+    path.join(KIT_DIR, 'specs-init', 'adr.md'),
+    targetRoot,
+    path.join('specs', 'adr.md'),
     null,
     trackOpts
   );

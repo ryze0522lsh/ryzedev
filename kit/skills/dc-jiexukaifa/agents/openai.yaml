@@ -1,0 +1,7 @@
+interface:
+  display_name: "dc-jiexukaifa 接续接管开发"
+  short_description: "安全拉取或就地接管老项目，建立快照与独立分支并输出接盘交底报告"
+  default_prompt: "请运行 $dc-jiexukaifa 完成老项目零污染接管、基线试跑并输出接盘交底报告"
+
+policy:
+  allow_implicit_invocation: false

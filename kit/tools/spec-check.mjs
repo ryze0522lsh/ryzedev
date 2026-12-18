@@ -1,196 +1,80 @@
 #!/usr/bin/env node
 import fs from 'node:fs';
 import path from 'node:path';
+import {
+  isValidSlug,
+  expandEqualsArgs,
+  tryGitRaw,
+} from './lib/fs-git.mjs';
+import {
+  BRIEF_PROTO_MODE_LINE_RE,
+  PROTO_CATEGORY_LINE_RE,
+  MILESTONE_REQ_HEADING_RE,
+  MILESTONE_TASK_HEADING_RE,
+  stripMarkdownFences as stripMarkdownFencesBase,
+  analyzeStatusLines as analyzeStatusLinesBase,
+  hasNonEmptyMarkdownSection as hasNonEmptyMarkdownSectionBase,
+  parseLaneLines as parseLaneLinesBase,
+  parseModeLines as parseModeLinesBase,
+  parseSkipReason as parseSkipReasonBase,
+  countPlanTasks as countPlanTasksBase,
+} from './lib/spec.mjs';
 
-const PROJECT_ROOT = process.cwd();
-const SPECS_DIR = path.join(PROJECT_ROOT, 'specs');
-const STATUS_LINE_RE = /^\s*(?:[-*]\s*)?(?:\*\*)?(?:状态|status)(?:\*\*)?\s*[:：]\s*(.+?)\s*$/i;
-const APPROVED_VALUE_RE = /^(?:\*\*)?(?:已确认|approved)(?:\*\*)?$/i;
-const BRIEF_PROTO_MODE_LINE_RE = /^\s*(?:[-*]\s*)?(?:\*\*)?(?:原型需求|原型形态|变更类型|prototype\s*mode|prototype\s*type)(?:\*\*)?\s*[:：]\s*(.+?)\s*$/i;
-const PROTO_CATEGORY_LINE_RE = /^\s*(?:[-*]\s*)?(?:\*\*)?(?:项目类型|变更类型|原型需求|原型形态|project\s*category|category|prototype\s*mode|prototype\s*type)(?:\*\*)?\s*[:：]\s*(.+?)\s*$/i;
-const SKIP_REASON_LINE_RE = /^\s*(?:[-*]\s*)?(?:\*\*)?(?:免原型原因|跳过原型原因|skip\s*reason)(?:\*\*)?\s*[:：]\s*(.+?)\s*$/i;
-const MILESTONE_REQ_HEADING_RE = /^#{1,6}\s+.*(?:本里程碑解决的需求|需求范围)/;
-const MILESTONE_TASK_HEADING_RE = /^#{1,6}\s+.*(?:本里程碑开启的开发任务|开发任务)/;
 const VALID_STAGES = ['brief', 'prototype', 'architecture', 'milestone', 'apply'];
 const VALID_STAGE_SET = new Set(VALID_STAGES);
+const VALID_LANES = ['auto', 's', 'm', 'l'];
+const VALID_LANE_SET = new Set(VALID_LANES);
+const META_EXCLUDE_PREFIXES = ['.dev-coach/', '.dev-coach-tmp/', 'specs/', 'qa/reports/'];
+const ALLOW_LABEL_CORE =
+  '(?:预计新增\\s*[\\/或]\\s*修改的文件|允许新增\\s*[\\/或]\\s*修改的文件|允许修改的文件|白名单文件|变更白名单|allowed\\s*files?|allowlist)(?:\\s*[（(][^()（）]*[)）])?';
+const FORBID_LABEL_CORE =
+  '(?:明确不触碰的既有文件\\s*[\\/或]\\s*模块|明确不触碰的文件\\s*[\\/或]\\s*模块|明确不触碰的既有文件|明确不触碰的文件|禁止触碰的文件\\s*[\\/或]\\s*模块|禁止修改的文件|禁止清单|forbidden\\s*files?|do\\s*not\\s*touch)(?:\\s*[（(][^()（）]*[)）])?';
+const ALLOW_LABEL_RE = new RegExp(`^${ALLOW_LABEL_CORE}$`, 'i');
+const FORBID_LABEL_RE = new RegExp(`^${FORBID_LABEL_CORE}$`, 'i');
+const EMPTY_SCOPE_RE = /^(?:\(无\)|（无）|无|none|n\/a|暂无)[。.]?$/i;
+const PLACEHOLDER_TOKEN_RE = /^<[^>]+>$/;
+const PLACEHOLDER_TEXT_RE = /待确认|待补充|待定|按接续范围待定/;
 
 function stripMarkdownFences(content) {
-  const lines = String(content || '').split(/\r?\n/);
-  const out = [];
-  let activeFence = null;
-  for (const line of lines) {
-    if (!activeFence) {
-      const openMatch = /^\s{0,3}(`{3,}|~{3,})(.*)$/.exec(line);
-      if (openMatch) {
-        const marker = openMatch[1];
-        const info = openMatch[2] || '';
-        if (!(marker[0] === '`' && info.includes('`'))) {
-          activeFence = { char: marker[0], len: marker.length };
-          out.push('');
-          continue;
-        }
-      }
-      out.push(line);
-    } else {
-      const closeMatch = /^\s{0,3}(`{3,}|~{3,})\s*$/.exec(line);
-      if (closeMatch && closeMatch[1][0] === activeFence.char && closeMatch[1].length >= activeFence.len) {
-        activeFence = null;
-      }
-      out.push('');
-    }
-  }
-  return out.join('\n');
+  return stripMarkdownFencesBase(content, { allowIndented: true });
 }
 
 function analyzeStatusLines(content) {
-  const stripped = stripMarkdownFences(content);
-  const statuses = [];
-  for (const line of stripped.split(/\r?\n/)) {
-    const match = STATUS_LINE_RE.exec(line);
-    if (!match) continue;
-    const rawVal = match[1].trim();
-    statuses.push({
-      raw: rawVal,
-      isApproved: APPROVED_VALUE_RE.test(rawVal),
-    });
-  }
-  const hasStatus = statuses.length > 0;
-  const approvedCount = statuses.filter((s) => s.isApproved).length;
-  const unapprovedCount = statuses.length - approvedCount;
-  const conflicting = hasStatus && approvedCount > 0 && unapprovedCount > 0;
-  const approved = hasStatus && unapprovedCount === 0;
-  return { hasStatus, approved, conflicting, count: statuses.length };
+  return analyzeStatusLinesBase(content, { allowIndented: true });
 }
 
 function hasNonEmptyMarkdownSection(content, headingRe) {
-  const stripped = stripMarkdownFences(content);
-  const lines = stripped.split(/\r?\n/);
-  let hasHeading = false;
-  for (let i = 0; i < lines.length; i += 1) {
-    const m = /^(#{1,6})\s+/.exec(lines[i]);
-    if (!m || !headingRe.test(lines[i])) continue;
-    hasHeading = true;
-    const level = m[1].length;
-    for (let j = i + 1; j < lines.length; j += 1) {
-      const sub = /^(#{1,6})\s+/.exec(lines[j]);
-      if (sub) {
-        if (sub[1].length <= level) break;
-        continue;
-      }
-      if (lines[j].trim().length > 0) {
-        return { hasHeading: true, hasBody: true };
-      }
-    }
-  }
-  return { hasHeading, hasBody: false };
+  return hasNonEmptyMarkdownSectionBase(content, headingRe, { allowIndented: true });
 }
 
 function printHelp() {
-  console.log('用法: node .dev-coach/scripts/spec-check.mjs [slug] [--require-approved] [--stage brief|prototype|architecture|milestone|apply] [--json] [--help]');
-  console.log('检查 specs/ 目录骨架、阶段顺序（brief -> prototype[支持免原型跳过] -> architecture -> milestone -> apply）、原型形态与确认门禁。');
+  console.log(
+    '用法: node .dev-coach/scripts/spec-check.mjs [slug] [--require-approved] [--stage brief|prototype|architecture|milestone|apply] [--lane auto|s|m|l] [--check-scope] [--staged] [--base <ref>] [--target <dir>] [--json] [--help]'
+  );
+  console.log(
+    '检查 specs/ 目录骨架、S/M/L 风险分级车道、阶段顺序（brief -> prototype[支持免原型跳过] -> architecture -> milestone -> apply）、原型形态、确认门禁，以及基于 git diff --name-only 的 plan.md 爆炸半径硬门禁（--check-scope）。'
+  );
 }
 
-function expandEqualsArgs(argv) {
-  const out = [];
-  for (const arg of argv) {
-    if (arg.startsWith('--') && arg.includes('=')) {
-      const idx = arg.indexOf('=');
-      out.push(arg.slice(0, idx), arg.slice(idx + 1));
-    } else {
-      out.push(arg);
-    }
-  }
-  return out;
-}
-
-function normalizePrototypeMode(raw) {
-  const cleaned = String(raw || '').trim().replace(/^\*\*|\*\*$/g, '').trim();
-  if (/^(?:界面类|界面变更|界面原型|网页原型|ui)(?:\s*[（(].*[)）])?$/i.test(cleaned)) {
-    return 'ui';
-  }
-  if (/^(?:非界面类|非界面变更|文字原型|流程原型|non-ui|text)(?:\s*[（(].*[)）])?$/i.test(cleaned)) {
-    return 'non-ui';
-  }
-  if (/^(?:免原型|无需原型|跳过原型|不适用|无原型|跳过|none|skip|no-prototype|n\/a)(?:\s*[（(].*[)）])?$/i.test(cleaned)) {
-    return 'none';
-  }
-  return 'invalid';
+function parseLaneLines(content) {
+  return parseLaneLinesBase(content, { allowIndented: true });
 }
 
 function parseModeLines(content, lineRe) {
-  const stripped = stripMarkdownFences(content);
-  const matches = [];
-  for (const line of stripped.split(/\r?\n/)) {
-    const match = lineRe.exec(line);
-    if (!match) continue;
-    const raw = match[1].trim().replace(/^\*\*|\*\*$/g, '').trim();
-    matches.push({
-      raw,
-      mode: normalizePrototypeMode(raw),
-    });
-  }
-  if (matches.length === 0) {
-    return { raw: '', mode: null, conflicting: false };
-  }
-  const distinctModes = new Set(matches.map((m) => m.mode));
-  if (distinctModes.size > 1) {
-    return {
-      raw: matches.map((m) => m.raw).join(' / '),
-      mode: 'conflict',
-      conflicting: true,
-    };
-  }
-  return {
-    raw: matches[0].raw,
-    mode: matches[0].mode,
-    conflicting: false,
-  };
+  return parseModeLinesBase(content, lineRe, { allowIndented: true });
 }
 
 function parseSkipReason(content) {
-  const stripped = stripMarkdownFences(content);
-  for (const line of stripped.split(/\r?\n/)) {
-    const match = SKIP_REASON_LINE_RE.exec(line);
-    if (match) {
-      const val = match[1].trim().replace(/^\*\*|\*\*$/g, '').trim();
-      if (val) return val;
-    }
-  }
-  for (const line of stripped.split(/\r?\n/)) {
-    const modeMatch = BRIEF_PROTO_MODE_LINE_RE.exec(line) || PROTO_CATEGORY_LINE_RE.exec(line);
-    if (!modeMatch) continue;
-    const raw = modeMatch[1].trim().replace(/^\*\*|\*\*$/g, '').trim();
-    if (normalizePrototypeMode(raw) === 'none') {
-      const paren = /[（(]([^()（）]+)[)）]\s*$/.exec(raw);
-      if (paren && paren[1].trim()) {
-        return paren[1].trim();
-      }
-    }
-  }
-  return '';
+  return parseSkipReasonBase(content, { allowIndented: true });
 }
 
 function countPlanTasks(planContent) {
-  let doneCount = 0;
-  let todoCount = 0;
-  const stripped = stripMarkdownFences(planContent);
-  for (const line of stripped.split(/\r?\n/)) {
-    if (/^\s*-\s*\[[xX]\]\s+/.test(line)) {
-      doneCount += 1;
-    } else if (/^\s*-\s*\[\s\]\s+/.test(line)) {
-      todoCount += 1;
-    }
-  }
-  return {
-    done: doneCount,
-    pending: todoCount,
-    total: doneCount + todoCount,
-  };
+  return countPlanTasksBase(planContent, { allowIndented: true });
 }
 
-function readStageFile(dir, filename) {
+function readStageFile(dir, filename, projectRoot = process.cwd()) {
   const filePath = path.join(dir, filename);
-  const relPath = path.relative(PROJECT_ROOT, filePath);
+  const relPath = path.relative(projectRoot, filePath);
   if (!fs.existsSync(filePath)) {
     return {
       filename,
@@ -239,15 +123,16 @@ function readStageFile(dir, filename) {
   };
 }
 
-function inspectFeature(slug, effectiveStage) {
-  const dir = path.join(SPECS_DIR, 'active', slug);
-  const briefFile = readStageFile(dir, 'brief.md');
-  const protoFile = readStageFile(dir, 'prototype.md');
-  const protoHtmlFile = readStageFile(dir, 'prototype.html');
-  const archFile = readStageFile(dir, 'architecture.md');
-  const milestoneFile = readStageFile(dir, 'milestone.md');
-  const planFile = readStageFile(dir, 'plan.md');
-  const changesFile = readStageFile(dir, 'changes.md');
+function inspectFeature(slug, effectiveStage, cliLane = 'auto', projectRoot = process.cwd()) {
+  const specsDir = path.join(projectRoot, 'specs');
+  const dir = path.join(specsDir, 'active', slug);
+  const briefFile = readStageFile(dir, 'brief.md', projectRoot);
+  const protoFile = readStageFile(dir, 'prototype.md', projectRoot);
+  const protoHtmlFile = readStageFile(dir, 'prototype.html', projectRoot);
+  const archFile = readStageFile(dir, 'architecture.md', projectRoot);
+  const milestoneFile = readStageFile(dir, 'milestone.md', projectRoot);
+  const planFile = readStageFile(dir, 'plan.md', projectRoot);
+  const changesFile = readStageFile(dir, 'changes.md', projectRoot);
 
   const errors = [];
   const orderViolations = [];
@@ -258,6 +143,16 @@ function inspectFeature(slug, effectiveStage) {
   const requireArchitecture = stageIndex >= 2;
   const requireMilestone = stageIndex >= 3;
   const requireApply = stageIndex >= 4;
+
+  const briefLane = briefFile.nonEmpty
+    ? parseLaneLines(briefFile.content)
+    : { raw: '', mode: null, conflicting: false };
+  const effectiveLane =
+    cliLane !== 'auto'
+      ? cliLane
+      : briefLane.mode && briefLane.mode !== 'invalid' && briefLane.mode !== 'conflict'
+        ? briefLane.mode
+        : 'l';
 
   const briefStatus = briefFile.nonEmpty
     ? analyzeStatusLines(briefFile.content)
@@ -276,6 +171,248 @@ function inspectFeature(slug, effectiveStage) {
     : { hasStatus: false, approved: false, conflicting: false };
   const protoHasStatus = protoStatus.hasStatus;
   const protoApproved = protoStatus.approved;
+
+  const briefLaneInvalid = briefLane.conflicting || briefLane.mode === 'invalid';
+  const briefGateReady =
+    briefFile.nonEmpty &&
+    briefApproved &&
+    !briefProto.conflicting &&
+    briefProto.mode !== 'invalid' &&
+    !briefLaneInvalid;
+
+  const validateBriefFile = () => {
+    if (!briefFile.exists) {
+      errors.push(`缺少 brief.md (${briefFile.relPath})`);
+    } else if (briefFile.notFile) {
+      errors.push(`brief.md 是目录而非文件 (${briefFile.relPath})`);
+    } else if (!briefFile.nonEmpty) {
+      errors.push('brief.md 内容为空');
+    } else {
+      if (briefLane.conflicting) {
+        errors.push('brief.md 存在相互冲突的风险等级/开发车道声明（不能同时指定多种车道）');
+      } else if (briefLane.mode === 'invalid') {
+        errors.push(`brief.md 的风险等级/开发车道无效 (${briefLane.raw})，须为“S”、“M”或“L”`);
+      }
+      if (briefProto.conflicting) {
+        errors.push('brief.md 存在相互冲突的原型需求声明（不能同时指定多种原型形态）');
+      } else if (briefProto.mode === 'invalid') {
+        errors.push(`brief.md 的原型需求无效 (${briefProto.raw})，须为“界面原型/ui”、“文字原型/non-ui”或“免原型/none”`);
+      }
+      if (briefStatus.conflicting) {
+        errors.push('brief.md 存在相互冲突的状态标记行（不能同时包含已确认与未确认状态）');
+      } else if (!briefHasStatus) {
+        errors.push('brief.md 缺少状态标记行（如：- 状态: 待确认）');
+      }
+      if (stageIndex >= 0 && briefHasStatus && !briefApproved && !briefStatus.conflicting) {
+        errors.push(`门禁拦截：${slug} 的 brief.md 尚未获得用户确认（需标记“状态: 已确认”）`);
+      }
+    }
+  };
+
+  if (effectiveLane === 's') {
+    if (briefFile.exists) {
+      validateBriefFile();
+    }
+    const sTasks = planFile.nonEmpty
+      ? countPlanTasks(planFile.content)
+      : briefFile.nonEmpty
+        ? countPlanTasks(briefFile.content)
+        : { done: 0, pending: 0, total: 0 };
+    const sReady = briefFile.exists ? briefGateReady : cliLane === 's';
+    const sGates = {
+      brief: sReady,
+      prototype: sReady,
+      architecture: sReady,
+      milestone: sReady,
+      apply: sReady,
+    };
+    const stageApproved = effectiveStage ? Boolean(sGates[effectiveStage]) : (briefFile.exists ? briefApproved : true);
+    return {
+      slug,
+      lane: effectiveLane,
+      valid: errors.length === 0,
+      approved: briefFile.exists ? briefApproved : true,
+      stage: effectiveStage || 'structural',
+      stageApproved,
+      projectCategory: null,
+      prototypeMode: 'none',
+      prototypeSkipped: true,
+      prototypeSkipReason: 'S 级微改动免建完整原型与架构方案',
+      gates: sGates,
+      orderViolations,
+      tasks: sTasks,
+      errors,
+    };
+  }
+
+  if (effectiveLane === 'm') {
+    const mPrototypeSkipped =
+      briefProto.mode === 'none' ||
+      protoCat.mode === 'none' ||
+      (briefProto.mode !== 'ui' && !protoFile.exists);
+    const mPrototypeMode = mPrototypeSkipped
+      ? 'none'
+      : protoCat.mode === 'ui' || protoCat.mode === 'non-ui' || protoCat.mode === 'none'
+        ? protoCat.mode
+        : briefProto.mode === 'ui' || briefProto.mode === 'non-ui'
+          ? briefProto.mode
+          : null;
+    const mPrototypeSkipReason =
+      parseSkipReason(briefFile.content) ||
+      parseSkipReason(protoFile.content) ||
+      (mPrototypeSkipped ? 'M 级非界面单模块变更，跳过原型阶段' : '');
+
+    const mProtoGateReady = mPrototypeSkipped
+      ? briefGateReady &&
+        !protoHtmlFile.exists &&
+        !(protoFile.exists && (protoFile.notFile || protoCat.conflicting || protoCat.mode === 'ui' || protoStatus.conflicting))
+      : protoFile.nonEmpty &&
+        protoApproved &&
+        ((protoCat.mode === 'non-ui' && !protoHtmlFile.exists) ||
+          (protoCat.mode === 'none' && !protoHtmlFile.exists) ||
+          (protoCat.mode === 'ui' && protoHtmlFile.nonEmpty));
+
+    const planStatus = planFile.nonEmpty
+      ? analyzeStatusLines(planFile.content)
+      : { hasStatus: false, approved: false, conflicting: false };
+    const planTasks = planFile.nonEmpty
+      ? countPlanTasks(planFile.content)
+      : briefFile.nonEmpty
+        ? countPlanTasks(briefFile.content)
+        : { done: 0, pending: 0, total: 0 };
+
+    if (protoApproved && !briefGateReady) {
+      orderViolations.push('阶段顺序违规：prototype.md 已标记已确认，但 brief.md 尚未确认');
+    }
+    if (planStatus.approved && (!briefGateReady || !mProtoGateReady)) {
+      orderViolations.push('阶段顺序违规：plan.md 已标记已确认，但前置需求（brief.md）或原型（prototype.md / prototype.html）尚未确认');
+    }
+    for (const v of orderViolations) {
+      errors.push(v);
+    }
+
+    if (requireBrief || briefFile.exists) {
+      validateBriefFile();
+    }
+
+    if (mPrototypeSkipped) {
+      if (protoHtmlFile.exists) {
+        errors.push(`免原型/M 级非界面变更不应生成网页原型 prototype.html (${protoHtmlFile.relPath})，请删除多余的 prototype.html 或调整原型需求`);
+      }
+      if (protoFile.exists) {
+        if (protoFile.notFile) {
+          errors.push(`prototype.md 是目录而非文件 (${protoFile.relPath})`);
+        } else if (protoCat.conflicting) {
+          errors.push('prototype.md 存在相互冲突的变更/项目类型声明');
+        } else if (protoCat.mode === 'ui') {
+          errors.push('brief.md 未声明界面原型，但 prototype.md 声明为界面类，请保持一致');
+        } else if (protoStatus.conflicting) {
+          errors.push('prototype.md 存在相互冲突的状态标记行（不能同时包含已确认与未确认状态）');
+        }
+      }
+    } else if (requirePrototype || protoFile.exists) {
+      if (!protoFile.exists) {
+        errors.push(`缺少 prototype.md (${protoFile.relPath})`);
+      } else if (protoFile.notFile) {
+        errors.push(`prototype.md 是目录而非文件 (${protoFile.relPath})`);
+      } else if (!protoFile.nonEmpty) {
+        errors.push('prototype.md 内容为空');
+      } else {
+        if (protoCat.conflicting) {
+          errors.push('prototype.md 存在相互冲突的变更/项目类型声明（不能同时指定多种类型）');
+        } else if (protoCat.mode === null) {
+          errors.push('prototype.md 缺少变更/项目类型声明（需包含“变更类型/项目类型: 界面类|非界面类|免原型”）');
+        } else if (protoCat.mode === 'invalid') {
+          errors.push(`prototype.md 的变更/项目类型无效 (${protoCat.raw})，须为“界面类/界面原型/ui”、“非界面类/文字原型/non-ui”或“免原型/none”`);
+        } else if (protoCat.mode === 'ui') {
+          if (!protoHtmlFile.exists) {
+            errors.push(`界面类项目缺少可预览页面原型 prototype.html (${protoHtmlFile.relPath})`);
+          } else if (protoHtmlFile.notFile) {
+            errors.push(`prototype.html 是目录而非文件 (${protoHtmlFile.relPath})`);
+          } else if (!protoHtmlFile.nonEmpty) {
+            errors.push('界面类项目的 prototype.html 内容为空');
+          }
+        } else if (protoCat.mode === 'non-ui' || protoCat.mode === 'none') {
+          if (protoHtmlFile.exists) {
+            errors.push(
+              `${protoCat.mode === 'none' ? '免原型' : '非界面类/文字原型'}变更不应生成网页原型 prototype.html (${protoHtmlFile.relPath})，请删除多余的 prototype.html 或调整变更类型`
+            );
+          }
+        }
+        if (protoStatus.conflicting) {
+          errors.push('prototype.md 存在相互冲突的状态标记行（不能同时包含已确认与未确认状态）');
+        } else if (!protoHasStatus) {
+          errors.push('prototype.md 缺少状态标记行（如：- 状态: 待确认）');
+        }
+        if (requirePrototype && protoHasStatus && !protoApproved && !protoStatus.conflicting) {
+          errors.push(`门禁拦截：${slug} 的 prototype.md 尚未获得用户确认（需标记“状态: 已确认”）`);
+        }
+      }
+    }
+
+    if (planFile.exists) {
+      if (planFile.notFile) {
+        errors.push(`plan.md 是目录而非文件 (${planFile.relPath})`);
+      } else if (!planFile.nonEmpty) {
+        errors.push('plan.md 内容为空');
+      } else {
+        if (planTasks.total === 0) {
+          errors.push('plan.md 缺少至少 1 条切片任务清单（- [ ] ...）');
+        }
+        if (planStatus.conflicting) {
+          errors.push('plan.md 存在相互冲突的状态标记行（不能同时包含已确认与未确认状态）');
+        } else if (
+          (requireMilestone || requireApply) &&
+          planStatus.hasStatus &&
+          !planStatus.approved
+        ) {
+          errors.push(`门禁拦截：${slug} 的 plan.md 尚未获得用户确认（需标记“状态: 已确认”）`);
+        }
+      }
+    } else if (requireMilestone || requireApply) {
+      if (planTasks.total === 0) {
+        errors.push(`缺少 plan.md (${planFile.relPath})，且 brief.md 中未包含切片任务清单（- [ ] ...）`);
+      }
+    }
+
+    if (changesFile.exists && changesFile.notFile) {
+      errors.push(`changes.md 是目录而非文件 (${changesFile.relPath})`);
+    }
+
+    const planGateReady = planFile.exists
+      ? planFile.nonEmpty && planTasks.total > 0 && !planStatus.conflicting && (!planStatus.hasStatus || planStatus.approved)
+      : planTasks.total > 0;
+
+    const mGates = {
+      brief: briefGateReady,
+      prototype: false,
+      architecture: false,
+      milestone: false,
+      apply: false,
+    };
+    mGates.prototype = mGates.brief && mProtoGateReady;
+    mGates.architecture = mGates.prototype;
+    mGates.milestone = mGates.prototype;
+    mGates.apply = mGates.milestone && planGateReady;
+
+    const stageApproved = effectiveStage ? Boolean(mGates[effectiveStage]) : briefApproved;
+    return {
+      slug,
+      lane: effectiveLane,
+      valid: errors.length === 0,
+      approved: briefApproved,
+      stage: effectiveStage || 'structural',
+      stageApproved,
+      projectCategory: protoCat.mode === 'ui' || protoCat.mode === 'non-ui' ? protoCat.mode : null,
+      prototypeMode: mPrototypeMode,
+      prototypeSkipped: mPrototypeSkipped,
+      prototypeSkipReason: mPrototypeSkipReason,
+      gates: mGates,
+      orderViolations,
+      tasks: planTasks,
+      errors,
+    };
+  }
 
   const briefSkipsPrototype = briefProto.mode === 'none';
   const protoDeclaresSkip = protoCat.mode === 'none';
@@ -311,8 +448,6 @@ function inspectFeature(slug, effectiveStage) {
 
   const tasks = planFile.nonEmpty ? countPlanTasks(planFile.content) : { done: 0, pending: 0, total: 0 };
 
-  const briefGateReady =
-    briefFile.nonEmpty && briefApproved && !briefProto.conflicting && briefProto.mode !== 'invalid';
   const protoGateReady = briefSkipsPrototype
     ? briefGateReady &&
       !protoHtmlFile.exists &&
@@ -339,27 +474,7 @@ function inspectFeature(slug, effectiveStage) {
 
   // Validate brief.md
   if (requireBrief || briefFile.exists) {
-    if (!briefFile.exists) {
-      errors.push(`缺少 brief.md (${briefFile.relPath})`);
-    } else if (briefFile.notFile) {
-      errors.push(`brief.md 是目录而非文件 (${briefFile.relPath})`);
-    } else if (!briefFile.nonEmpty) {
-      errors.push('brief.md 内容为空');
-    } else {
-      if (briefProto.conflicting) {
-        errors.push('brief.md 存在相互冲突的原型需求声明（不能同时指定多种原型形态）');
-      } else if (briefProto.mode === 'invalid') {
-        errors.push(`brief.md 的原型需求无效 (${briefProto.raw})，须为“界面原型/ui”、“文字原型/non-ui”或“免原型/none”`);
-      }
-      if (briefStatus.conflicting) {
-        errors.push('brief.md 存在相互冲突的状态标记行（不能同时包含已确认与未确认状态）');
-      } else if (!briefHasStatus) {
-        errors.push('brief.md 缺少状态标记行（如：- 状态: 待确认）');
-      }
-      if (stageIndex >= 0 && briefHasStatus && !briefApproved && !briefStatus.conflicting) {
-        errors.push(`门禁拦截：${slug} 的 brief.md 尚未获得用户确认（需标记“状态: 已确认”）`);
-      }
-    }
+    validateBriefFile();
   }
 
   // Validate prototype.md (+ prototype.html for ui)
@@ -513,6 +628,7 @@ function inspectFeature(slug, effectiveStage) {
 
   return {
     slug,
+    lane: effectiveLane,
     valid,
     approved: briefApproved,
     stage: effectiveStage || 'structural',
@@ -528,6 +644,679 @@ function inspectFeature(slug, effectiveStage) {
   };
 }
 
+function normalizeScopeRelPath(raw) {
+  return String(raw || '')
+    .trim()
+    .replace(/\\/g, '/')
+    .replace(/^(\.\/)+/, '')
+    .replace(/^\/+/, '')
+    .replace(/\/{2,}/g, '/');
+}
+
+function stripPairedBoldWrappers(text) {
+  return String(text || '').replace(
+    /(^|[\s,，、;；(（])(?:\*\*)(?!\*|\/)([^\r\n]+?)(?<!\/|\*)(?:\*\*)(?=$|[\s,，、;；)）:：—-])/g,
+    '$1$2'
+  );
+}
+
+function matchScopeLabel(rawText, labelRe) {
+  const text = String(rawText || '').trim();
+  const colonMatch = /^([^:：\r\n]+?)\s*([:：])([\s\S]*)$/.exec(text);
+  if (colonMatch) {
+    const cleanLabel = colonMatch[1].replace(/\*\*/g, '').trim();
+    if (!labelRe.test(cleanLabel)) return null;
+    let postColon = colonMatch[3];
+    if (colonMatch[1].includes('**') && !colonMatch[1].trim().endsWith('**') && /^\s*\*\*(?![/*])/.test(postColon)) {
+      postColon = postColon.replace(/^\s*\*\*/, '');
+    }
+    return { inlineValue: postColon.trim() };
+  }
+  const cleanLabel = text.replace(/\*\*/g, '').trim();
+  if (!labelRe.test(cleanLabel)) return null;
+  return { inlineValue: '' };
+}
+
+function extractScopeTokens(lineText) {
+  const items = [];
+  const placeholders = [];
+  const emptyMarkers = [];
+  const raw = String(lineText || '').trim();
+  if (!raw) {
+    return { items, placeholders, emptyMarkers };
+  }
+
+  const backtickMatches = [];
+  const btRe = /`([^`\r\n]+)`/g;
+  let btMatch;
+  while ((btMatch = btRe.exec(raw)) !== null) {
+    const val = btMatch[1].trim();
+    if (val) backtickMatches.push(val);
+  }
+
+  if (backtickMatches.length > 0) {
+    for (const tok of backtickMatches) {
+      if (EMPTY_SCOPE_RE.test(tok)) {
+        emptyMarkers.push(tok);
+      } else if (PLACEHOLDER_TOKEN_RE.test(tok) || PLACEHOLDER_TEXT_RE.test(tok)) {
+        placeholders.push(tok);
+      } else {
+        items.push(tok);
+      }
+    }
+    const outsideBackticks = raw.replace(/`[^`\r\n]+`/g, ' ').trim();
+    const outsidePh = PLACEHOLDER_TEXT_RE.exec(outsideBackticks);
+    if (outsidePh) {
+      placeholders.push(outsidePh[0]);
+    }
+    const outsideAnglePh = /<[^>\r\n]+>/.exec(outsideBackticks);
+    if (outsideAnglePh && !/^<\/?[a-z][a-z0-9]*(?:\s[^>]*)?>$/i.test(outsideAnglePh[0])) {
+      placeholders.push(outsideAnglePh[0]);
+    }
+    return { items, placeholders, emptyMarkers };
+  }
+
+  const unbolded = stripPairedBoldWrappers(raw).trim();
+  if (EMPTY_SCOPE_RE.test(unbolded)) {
+    emptyMarkers.push(unbolded);
+    return { items, placeholders, emptyMarkers };
+  }
+  if (PLACEHOLDER_TOKEN_RE.test(unbolded) || PLACEHOLDER_TEXT_RE.test(unbolded)) {
+    placeholders.push(unbolded);
+    return { items, placeholders, emptyMarkers };
+  }
+  if (/[:：]\s*$/.test(unbolded)) {
+    return { items, placeholders, emptyMarkers };
+  }
+
+  const headPart = unbolded
+    .split(/\s+(?:—|--|-)\s+|[：]|:\s+|[（(]/)[0]
+    .trim();
+  if (!headPart) {
+    return { items, placeholders, emptyMarkers };
+  }
+  if (EMPTY_SCOPE_RE.test(headPart)) {
+    emptyMarkers.push(headPart);
+    return { items, placeholders, emptyMarkers };
+  }
+  if (/[:：]\s*$/.test(headPart)) {
+    return { items, placeholders, emptyMarkers };
+  }
+
+  for (const part of headPart.split(/[、,，]/)) {
+    const tok = stripPairedBoldWrappers(part).trim();
+    if (!tok) continue;
+    if (EMPTY_SCOPE_RE.test(tok)) {
+      emptyMarkers.push(tok);
+    } else if (PLACEHOLDER_TOKEN_RE.test(tok) || PLACEHOLDER_TEXT_RE.test(tok)) {
+      placeholders.push(tok);
+    } else if (!/\s/.test(tok)) {
+      items.push(tok);
+    }
+  }
+  return { items, placeholders, emptyMarkers };
+}
+
+function parsePlanScope(content) {
+  const withoutFences = stripMarkdownFences(content);
+  const stripped = withoutFences.replace(/<!--[\s\S]*?-->/g, '');
+  const lines = stripped.split(/\r?\n/);
+
+  const allowlist = [];
+  const forbidden = [];
+  const placeholders = [];
+  let hasAllowSection = false;
+  let hasForbidSection = false;
+  let section = null;
+  let sectionKind = null;
+  let sectionLevel = 0;
+  let labelIndent = 0;
+
+  const pushTokens = (targetSection, text) => {
+    const parsed = extractScopeTokens(text);
+    for (const p of parsed.placeholders) {
+      if (!placeholders.includes(p)) placeholders.push(p);
+    }
+    const bucket = targetSection === 'allow' ? allowlist : forbidden;
+    for (const item of parsed.items) {
+      if (!bucket.includes(item)) bucket.push(item);
+    }
+  };
+
+  for (const line of lines) {
+    const hMatch = /^(#{1,6})\s+(.*)$/.exec(line);
+    if (hMatch) {
+      const level = hMatch[1].length;
+      const headingText = hMatch[2].trim();
+      const allowHit = matchScopeLabel(headingText, ALLOW_LABEL_RE);
+      const forbidHit = matchScopeLabel(headingText, FORBID_LABEL_RE);
+      if (allowHit) {
+        section = 'allow';
+        sectionKind = 'heading';
+        sectionLevel = level;
+        labelIndent = 0;
+        hasAllowSection = true;
+        if (allowHit.inlineValue) {
+          pushTokens('allow', allowHit.inlineValue);
+        }
+      } else if (forbidHit) {
+        section = 'forbid';
+        sectionKind = 'heading';
+        sectionLevel = level;
+        labelIndent = 0;
+        hasForbidSection = true;
+        if (forbidHit.inlineValue) {
+          pushTokens('forbid', forbidHit.inlineValue);
+        }
+      } else if (sectionKind !== 'heading' || level <= sectionLevel) {
+        section = null;
+        sectionKind = null;
+      }
+      continue;
+    }
+
+    const bMatch = /^(\s*)(?:[-*+]|\d+\.)\s+(.*)$/.exec(line);
+    if (bMatch) {
+      const indent = bMatch[1].length;
+      const rawText = bMatch[2].trim();
+      const allowHit = matchScopeLabel(rawText, ALLOW_LABEL_RE);
+      const forbidHit = matchScopeLabel(rawText, FORBID_LABEL_RE);
+      if (allowHit) {
+        section = 'allow';
+        sectionKind = 'bullet';
+        labelIndent = indent;
+        hasAllowSection = true;
+        if (allowHit.inlineValue) {
+          pushTokens('allow', allowHit.inlineValue);
+        }
+        continue;
+      }
+      if (forbidHit) {
+        section = 'forbid';
+        sectionKind = 'bullet';
+        labelIndent = indent;
+        hasForbidSection = true;
+        if (forbidHit.inlineValue) {
+          pushTokens('forbid', forbidHit.inlineValue);
+        }
+        continue;
+      }
+      if (section !== null) {
+        if (sectionKind === 'bullet' && indent <= labelIndent) {
+          section = null;
+          sectionKind = null;
+        } else {
+          pushTokens(section, rawText);
+        }
+      }
+      continue;
+    }
+
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    const allowHit = matchScopeLabel(trimmed, ALLOW_LABEL_RE);
+    const forbidHit = matchScopeLabel(trimmed, FORBID_LABEL_RE);
+    if (allowHit) {
+      section = 'allow';
+      sectionKind = 'label';
+      labelIndent = 0;
+      hasAllowSection = true;
+      if (allowHit.inlineValue) {
+        pushTokens('allow', allowHit.inlineValue);
+      }
+      continue;
+    }
+    if (forbidHit) {
+      section = 'forbid';
+      sectionKind = 'label';
+      labelIndent = 0;
+      hasForbidSection = true;
+      if (forbidHit.inlineValue) {
+        pushTokens('forbid', forbidHit.inlineValue);
+      }
+      continue;
+    }
+    if (section !== null && (sectionKind === 'heading' || sectionKind === 'label')) {
+      pushTokens(section, trimmed);
+    }
+  }
+
+  return {
+    hasAllowSection,
+    hasForbidSection,
+    allowlist,
+    forbidden,
+    placeholders,
+  };
+}
+
+function isExistingDirectory(repoRoot, relPath) {
+  if (!relPath) return false;
+  try {
+    const full = path.join(repoRoot, relPath);
+    return fs.existsSync(full) && fs.statSync(full).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+function compileScopeMatcher(rawPattern, repoRoot) {
+  let p = normalizeScopeRelPath(rawPattern);
+  if (!p) {
+    throw new Error(`空的范围路径规则: ${rawPattern}`);
+  }
+  const hasTrailingSlash = p.endsWith('/');
+  p = p.replace(/\/+$/, '');
+  const segments = p.split('/');
+  if (!p || p === '.' || segments.includes('.') || segments.includes('..')) {
+    throw new Error(`非法的范围路径规则: ${rawPattern}`);
+  }
+
+  const caseInsensitive = process.platform === 'win32';
+  const normCase = (s) => (caseInsensitive ? s.toLowerCase() : s);
+
+  if (p.includes('*') || p.includes('?')) {
+    const globPattern = hasTrailingSlash ? `${p}/` : p;
+    let reSrc = '';
+    for (let i = 0; i < globPattern.length; ) {
+      if (globPattern.startsWith('**/', i)) {
+        reSrc += '(?:.+/)?';
+        i += 3;
+      } else if (!hasTrailingSlash && globPattern.slice(i) === '/**') {
+        reSrc += '(?:/.*)?';
+        i += 3;
+      } else if (globPattern.startsWith('**', i)) {
+        reSrc += '.*';
+        i += 2;
+      } else if (globPattern[i] === '*') {
+        reSrc += '[^/]*';
+        i += 1;
+      } else if (globPattern[i] === '?') {
+        reSrc += '[^/]';
+        i += 1;
+      } else {
+        reSrc += globPattern[i].replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        i += 1;
+      }
+    }
+    if (hasTrailingSlash) {
+      reSrc += '.+';
+    }
+    const re = new RegExp(`^${reSrc}$`, caseInsensitive ? 'i' : '');
+    return {
+      raw: rawPattern,
+      test(fileRel) {
+        return re.test(normalizeScopeRelPath(fileRel));
+      },
+    };
+  }
+
+  if (hasTrailingSlash || isExistingDirectory(repoRoot, p)) {
+    const prefix = normCase(p);
+    return {
+      raw: rawPattern,
+      test(fileRel) {
+        const f = normCase(normalizeScopeRelPath(fileRel));
+        return f === prefix || f.startsWith(`${prefix}/`);
+      },
+    };
+  }
+
+  const exact = normCase(p);
+  return {
+    raw: rawPattern,
+    test(fileRel) {
+      return normCase(normalizeScopeRelPath(fileRel)) === exact;
+    },
+  };
+}
+
+function tryGit(repoRoot, args) {
+  const res = tryGitRaw(repoRoot, args);
+  return res.ok ? { ok: true, out: res.out } : { ok: false, out: '', error: res.stderr };
+}
+
+function splitNulPaths(raw) {
+  if (!raw) return [];
+  return String(raw)
+    .split('\0')
+    .filter((item) => item.length > 0)
+    .map(normalizeScopeRelPath)
+    .filter(Boolean);
+}
+
+function isMetaScopePath(relPath) {
+  const norm = normalizeScopeRelPath(relPath);
+  return META_EXCLUDE_PREFIXES.some((prefix) => norm === prefix.slice(0, -1) || norm.startsWith(prefix));
+}
+
+function collectGitChangedFiles(repoRoot, options = {}) {
+  const inside = tryGit(repoRoot, ['rev-parse', '--is-inside-work-tree']);
+  if (!inside.ok || inside.out.trim() !== 'true') {
+    return {
+      ok: false,
+      error: `当前目录不是有效的 Git 仓库 (${repoRoot})，无法执行 --check-scope 变更范围校验`,
+      files: [],
+    };
+  }
+
+  const hasHead = tryGit(repoRoot, ['rev-parse', '--verify', 'HEAD']).ok;
+  const changedSet = new Set();
+
+  if (options.staged) {
+    if (hasHead) {
+      const cachedRes = tryGit(repoRoot, ['diff', '--cached', '--name-only', '--no-renames', '-z']);
+      if (!cachedRes.ok) {
+        return { ok: false, error: `读取暂存区改动失败: ${cachedRes.error}`, files: [] };
+      }
+      for (const f of splitNulPaths(cachedRes.out)) changedSet.add(f);
+    } else {
+      const indexRes = tryGit(repoRoot, ['ls-files', '-z']);
+      if (!indexRes.ok) {
+        return { ok: false, error: `读取暂存区文件失败: ${indexRes.error}`, files: [] };
+      }
+      for (const f of splitNulPaths(indexRes.out)) changedSet.add(f);
+    }
+  } else if (hasHead) {
+    const unstagedRes = tryGit(repoRoot, ['diff', '--name-only', '--no-renames', '-z']);
+    if (!unstagedRes.ok) {
+      return { ok: false, error: `读取工作区改动失败: ${unstagedRes.error}`, files: [] };
+    }
+    for (const f of splitNulPaths(unstagedRes.out)) changedSet.add(f);
+
+    const stagedRes = tryGit(repoRoot, ['diff', '--cached', '--name-only', '--no-renames', '-z']);
+    if (!stagedRes.ok) {
+      return { ok: false, error: `读取暂存区改动失败: ${stagedRes.error}`, files: [] };
+    }
+    for (const f of splitNulPaths(stagedRes.out)) changedSet.add(f);
+
+    const untrackedRes = tryGit(repoRoot, ['ls-files', '--others', '--exclude-standard', '-z']);
+    if (!untrackedRes.ok) {
+      return { ok: false, error: `读取未跟踪文件失败: ${untrackedRes.error}`, files: [] };
+    }
+    for (const f of splitNulPaths(untrackedRes.out)) changedSet.add(f);
+  } else {
+    const statusRes = tryGit(repoRoot, ['status', '--porcelain=v1', '-uall', '-z']);
+    if (!statusRes.ok) {
+      return { ok: false, error: `读取仓库状态失败: ${statusRes.error}`, files: [] };
+    }
+    const entries = String(statusRes.out || '').split('\0');
+    for (let i = 0; i < entries.length; i += 1) {
+      const entry = entries[i];
+      if (!entry || entry.length < 4) continue;
+      const xy = entry.slice(0, 2);
+      const filePath = normalizeScopeRelPath(entry.slice(3));
+      if (filePath) changedSet.add(filePath);
+      if (xy[0] === 'R' || xy[0] === 'C' || xy[1] === 'R' || xy[1] === 'C') {
+        const origPath = normalizeScopeRelPath(entries[i + 1] || '');
+        if (origPath) changedSet.add(origPath);
+        i += 1;
+      }
+    }
+  }
+
+  if (options.base) {
+    if (!hasHead) {
+      return { ok: false, error: '--base 需要仓库至少有一次提交 (HEAD)', files: [] };
+    }
+    const baseVerify = tryGit(repoRoot, ['rev-parse', '--verify', options.base]);
+    if (!baseVerify.ok) {
+      return { ok: false, error: `无效的 --base 引用 (${options.base}): ${baseVerify.error}`, files: [] };
+    }
+    const baseDiffRes = tryGit(repoRoot, ['diff', '--name-only', '--no-renames', `${options.base}...HEAD`, '-z']);
+    if (!baseDiffRes.ok) {
+      return { ok: false, error: `对比 --base ${options.base}...HEAD 失败: ${baseDiffRes.error}`, files: [] };
+    }
+    for (const f of splitNulPaths(baseDiffRes.out)) changedSet.add(f);
+  }
+
+  return {
+    ok: true,
+    error: '',
+    files: [...changedSet].sort(),
+  };
+}
+
+function resolveActiveSlugForScope(targetRoot, explicitSlug) {
+  const activeDir = path.join(targetRoot, 'specs', 'active');
+  const activeSlugs = fs.existsSync(activeDir)
+    ? fs
+        .readdirSync(activeDir, { withFileTypes: true })
+        .filter((d) => d.isDirectory())
+        .map((d) => d.name)
+        .sort()
+    : [];
+
+  if (explicitSlug) {
+    if (!activeSlugs.includes(explicitSlug)) {
+      return { slug: explicitSlug, found: false, activeSlugs, error: `未找到活跃功能提案 specs/active/${explicitSlug}/` };
+    }
+    return { slug: explicitSlug, found: true, activeSlugs, error: '' };
+  }
+
+  const mpPath = path.join(targetRoot, '.dev-coach', 'milestone-progress.json');
+  if (fs.existsSync(mpPath)) {
+    try {
+      const mp = JSON.parse(fs.readFileSync(mpPath, 'utf8'));
+      if (mp && typeof mp.slug === 'string' && activeSlugs.includes(mp.slug.trim())) {
+        return { slug: mp.slug.trim(), found: true, activeSlugs, error: '' };
+      }
+    } catch {
+      // ignore invalid milestone-progress.json
+    }
+  }
+
+  if (activeSlugs.length === 1) {
+    return { slug: activeSlugs[0], found: true, activeSlugs, error: '' };
+  }
+  if (activeSlugs.length > 1) {
+    return {
+      slug: null,
+      found: false,
+      activeSlugs,
+      error: `存在多个活跃提案 (${activeSlugs.join(', ')})，请显式指定 <slug> 后再运行 --check-scope`,
+    };
+  }
+  return {
+    slug: null,
+    found: false,
+    activeSlugs,
+    error: '未找到活跃功能提案 specs/active/<slug>/，无法执行爆炸半径门禁校验（如为 S 级微改动请附加 --lane s）',
+  };
+}
+
+function readMilestoneBaseCommit(targetRoot, slug) {
+  const candidates = [];
+  if (slug) {
+    candidates.push(path.join(targetRoot, '.dev-coach', 'milestones', `${slug}.json`));
+  }
+  candidates.push(path.join(targetRoot, '.dev-coach', 'milestone-progress.json'));
+
+  for (const mpPath of candidates) {
+    if (!fs.existsSync(mpPath)) continue;
+    try {
+      const mp = JSON.parse(fs.readFileSync(mpPath, 'utf8'));
+      if (!mp || typeof mp !== 'object' || Array.isArray(mp)) continue;
+      if (slug && typeof mp.slug === 'string' && mp.slug.trim() && mp.slug.trim() !== slug) {
+        continue;
+      }
+      if (typeof mp.baseCommit === 'string' && mp.baseCommit.trim()) {
+        return mp.baseCommit.trim();
+      }
+    } catch {
+      // ignore malformed milestone progress file
+    }
+  }
+  return null;
+}
+
+function evaluateScopeGate(targetRoot, explicitSlug, cliLane = 'auto', scopeOpts = {}) {
+  const baseReport = {
+    ok: false,
+    skipped: false,
+    skipReason: '',
+    slug: explicitSlug || null,
+    lane: cliLane,
+    planSource: null,
+    stagedOnly: Boolean(scopeOpts.staged),
+    baseRef: scopeOpts.base || null,
+    scopeBaseSource: scopeOpts.base ? 'cli' : scopeOpts.staged ? 'staged' : 'working-tree',
+    allowlist: [],
+    forbidden: [],
+    changedFiles: [],
+    excludedMetaFiles: [],
+    checkedFiles: [],
+    outOfScopeFiles: [],
+    forbiddenViolations: [],
+    warnings: [],
+    errors: [],
+  };
+
+  let gitRes = collectGitChangedFiles(targetRoot, scopeOpts);
+  if (!gitRes.ok) {
+    baseReport.errors.push(gitRes.error);
+    return baseReport;
+  }
+
+  const resolved = resolveActiveSlugForScope(targetRoot, explicitSlug);
+  if (!scopeOpts.base && !scopeOpts.staged && gitRes.files.length === 0) {
+    const candidateSlug = resolved.found ? resolved.slug : explicitSlug || null;
+    const autoBase = readMilestoneBaseCommit(targetRoot, candidateSlug);
+    if (autoBase) {
+      const verifyBase = tryGit(targetRoot, ['rev-parse', '--verify', autoBase]);
+      if (verifyBase.ok) {
+        const autoGitRes = collectGitChangedFiles(targetRoot, { ...scopeOpts, base: autoBase });
+        if (autoGitRes.ok) {
+          gitRes = autoGitRes;
+          baseReport.baseRef = autoBase;
+          baseReport.scopeBaseSource = 'milestone-progress';
+        }
+      }
+    }
+  }
+  baseReport.changedFiles = gitRes.files;
+
+  if (!resolved.found) {
+    if (!explicitSlug && resolved.activeSlugs.length === 0 && cliLane === 's') {
+      return {
+        ...baseReport,
+        ok: true,
+        skipped: true,
+        skipReason: 'S 级微改动免建 specs/active/ 提案，已跳过 plan.md 爆炸半径校验',
+      };
+    }
+    baseReport.errors.push(resolved.error);
+    return baseReport;
+  }
+
+  const slug = resolved.slug;
+  baseReport.slug = slug;
+  const dir = path.join(targetRoot, 'specs', 'active', slug);
+  const briefFile = readStageFile(dir, 'brief.md', targetRoot);
+  const planFile = readStageFile(dir, 'plan.md', targetRoot);
+
+  const briefLane = briefFile.nonEmpty ? parseLaneLines(briefFile.content) : { raw: '', mode: null, conflicting: false };
+  const effectiveLane =
+    cliLane !== 'auto'
+      ? cliLane
+      : briefLane.mode && briefLane.mode !== 'invalid' && briefLane.mode !== 'conflict'
+        ? briefLane.mode
+        : 'l';
+  baseReport.lane = effectiveLane;
+
+  if (effectiveLane === 's' && !planFile.exists) {
+    return {
+      ...baseReport,
+      ok: true,
+      skipped: true,
+      skipReason: 'S 级微改动未建 plan.md，已跳过爆炸半径校验',
+    };
+  }
+
+  let scopeFile = null;
+  if (planFile.exists) {
+    scopeFile = planFile;
+  } else if (effectiveLane === 'm' && briefFile.exists) {
+    scopeFile = briefFile;
+  } else {
+    baseReport.errors.push(`缺少 plan.md (${planFile.relPath})，无法校验爆炸半径`);
+    return baseReport;
+  }
+
+  baseReport.planSource = normalizeScopeRelPath(scopeFile.relPath);
+  if (scopeFile.notFile) {
+    baseReport.errors.push(`${scopeFile.filename} 是目录而非文件 (${baseReport.planSource})`);
+    return baseReport;
+  }
+  if (!scopeFile.nonEmpty) {
+    baseReport.errors.push(`${scopeFile.filename} 内容为空 (${baseReport.planSource})`);
+    return baseReport;
+  }
+
+  const parsed = parsePlanScope(scopeFile.content);
+  baseReport.allowlist = parsed.allowlist;
+  baseReport.forbidden = parsed.forbidden;
+
+  if (parsed.placeholders.length > 0) {
+    baseReport.errors.push(
+      `${scopeFile.filename} 的白名单/禁止清单仍包含未填写占位符: ${parsed.placeholders.join(', ')}`
+    );
+  }
+  if (!parsed.hasAllowSection || parsed.allowlist.length === 0) {
+    baseReport.errors.push(
+      `${scopeFile.filename} 缺少有效的“预计新增/修改的文件”白名单清单，无法放行 --check-scope`
+    );
+  }
+
+  const allowMatchers = [];
+  for (const rawPat of parsed.allowlist) {
+    try {
+      allowMatchers.push(compileScopeMatcher(rawPat, targetRoot));
+    } catch (err) {
+      baseReport.errors.push(err.message);
+    }
+  }
+  const forbiddenMatchers = [];
+  for (const rawPat of parsed.forbidden) {
+    try {
+      forbiddenMatchers.push(compileScopeMatcher(rawPat, targetRoot));
+    } catch (err) {
+      baseReport.errors.push(err.message);
+    }
+  }
+
+  if (baseReport.errors.length > 0) {
+    return baseReport;
+  }
+
+  for (const file of gitRes.files) {
+    const forbiddenHit = forbiddenMatchers.find((m) => m.test(file));
+    if (forbiddenHit) {
+      baseReport.forbiddenViolations.push({ file, matchedRule: forbiddenHit.raw });
+      continue;
+    }
+    if (isMetaScopePath(file)) {
+      baseReport.excludedMetaFiles.push(file);
+      continue;
+    }
+    baseReport.checkedFiles.push(file);
+    if (!allowMatchers.some((m) => m.test(file))) {
+      baseReport.outOfScopeFiles.push(file);
+    }
+  }
+
+  baseReport.ok =
+    baseReport.errors.length === 0 &&
+    baseReport.forbiddenViolations.length === 0 &&
+    baseReport.outOfScopeFiles.length === 0;
+  if (baseReport.ok && gitRes.files.length === 0) {
+    baseReport.warnings.push(
+      '工作区与基准提交之间暂无变更文件（若已执行 checkpoint.mjs save 提交波次，请确认 milestone-progress.json 已记录 baseCommit 或显式传入 --base <commit>）'
+    );
+  }
+  return baseReport;
+}
+
 function main() {
   const args = expandEqualsArgs(process.argv.slice(2));
   if (args.includes('--help') || args.includes('-h')) {
@@ -538,6 +1327,11 @@ function main() {
   const asJson = args.includes('--json');
   let requireApproved = false;
   let stageArg = null;
+  let laneArg = 'auto';
+  let checkScope = false;
+  let stagedOnly = false;
+  let baseRef = null;
+  let targetDir = process.cwd();
   const positional = [];
 
   try {
@@ -547,6 +1341,24 @@ function main() {
         continue;
       } else if (arg === '--require-approved') {
         requireApproved = true;
+      } else if (arg === '--check-scope') {
+        checkScope = true;
+      } else if (arg === '--staged') {
+        stagedOnly = true;
+      } else if (arg === '--base') {
+        const nextVal = args[i + 1];
+        if (!nextVal || nextVal.startsWith('-')) {
+          throw new Error('--base 缺少基准 Git 引用（如 HEAD~1 或 main）');
+        }
+        baseRef = nextVal;
+        i += 1;
+      } else if (arg === '--target') {
+        const nextVal = args[i + 1];
+        if (!nextVal || nextVal.startsWith('-')) {
+          throw new Error('--target 缺少目标项目目录路径');
+        }
+        targetDir = path.resolve(nextVal);
+        i += 1;
       } else if (arg === '--stage') {
         const nextVal = args[i + 1];
         if (!nextVal || nextVal.startsWith('-')) {
@@ -557,6 +1369,17 @@ function main() {
         }
         stageArg = nextVal;
         i += 1;
+      } else if (arg === '--lane') {
+        const nextVal = args[i + 1];
+        if (!nextVal || nextVal.startsWith('-')) {
+          throw new Error('--lane 缺少车道名称（可选: auto, s, m, l）');
+        }
+        const lowerVal = nextVal.toLowerCase();
+        if (!VALID_LANE_SET.has(lowerVal)) {
+          throw new Error(`无效车道: ${nextVal}（可选: ${VALID_LANES.join(', ')}）`);
+        }
+        laneArg = lowerVal;
+        i += 1;
       } else if (arg.startsWith('-')) {
         throw new Error(`未知参数: ${arg}（使用 --help 查看用法）`);
       } else {
@@ -564,32 +1387,77 @@ function main() {
       }
     }
 
+    if ((stagedOnly || baseRef) && !checkScope) {
+      throw new Error('--staged 与 --base 仅支持与 --check-scope 配合使用');
+    }
+
+    if (!fs.existsSync(targetDir) || !fs.statSync(targetDir).isDirectory()) {
+      throw new Error(`目标项目目录不存在或不是有效目录: ${targetDir}`);
+    }
+
     if (positional.length > 1) {
       throw new Error(`仅支持指定单个功能标识，收到多余参数: ${positional.slice(1).join(' ')}`);
     }
 
     const targetSlug = positional[0];
-    if (
-      targetSlug !== undefined &&
-      (!/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(targetSlug) ||
-        targetSlug === '.' ||
-        targetSlug === '..' ||
-        targetSlug.includes('..') ||
-        targetSlug.endsWith('.'))
-    ) {
+    if (targetSlug !== undefined && !isValidSlug(targetSlug)) {
       throw new Error(`非法的功能标识：${targetSlug}`);
     }
 
     const effectiveStage = stageArg || (requireApproved ? 'apply' : null);
 
+    // Standalone --check-scope mode (without --stage or --require-approved)
+    if (checkScope && !effectiveStage) {
+      const scopeReport = evaluateScopeGate(targetDir, targetSlug, laneArg, {
+        staged: stagedOnly,
+        base: baseRef,
+      });
+      const standaloneRes = {
+        ok: scopeReport.ok,
+        mode: 'scope-check',
+        slug: scopeReport.slug,
+        lane: scopeReport.lane,
+        scopeCheck: scopeReport,
+      };
+      if (asJson) {
+        console.log(JSON.stringify(standaloneRes, null, 2));
+        process.exit(scopeReport.ok ? 0 : 1);
+      }
+      if (scopeReport.skipped) {
+        console.log(`✅ 爆炸半径校验已跳过：${scopeReport.skipReason}`);
+        process.exit(0);
+      }
+      if (scopeReport.ok) {
+        console.log(
+          `✅ [${scopeReport.slug}] 爆炸半径门禁通过（校验文件: ${scopeReport.checkedFiles.length}，排除元数据: ${scopeReport.excludedMetaFiles.length}，对比基准: ${scopeReport.scopeBaseSource}）`
+        );
+        for (const w of scopeReport.warnings || []) {
+          console.log(`⚠️ ${w}`);
+        }
+        process.exit(0);
+      }
+      console.log(`❌ [${scopeReport.slug || 'scope-check'}] 爆炸半径门禁拦截：`);
+      for (const err of scopeReport.errors) {
+        console.log(`  - ${err}`);
+      }
+      for (const v of scopeReport.forbiddenViolations) {
+        console.log(`  - 触碰禁止清单 [${v.matchedRule}]: ${v.file}`);
+      }
+      for (const f of scopeReport.outOfScopeFiles) {
+        console.log(`  - 超出白名单范围: ${f}`);
+      }
+      process.exit(1);
+    }
+
+    const specsDir = path.join(targetDir, 'specs');
     const skeletonErrors = [];
     for (const rel of ['project.md', 'current', 'active', 'archive']) {
-      if (!fs.existsSync(path.join(SPECS_DIR, rel))) {
+      if (!fs.existsSync(path.join(specsDir, rel))) {
         skeletonErrors.push(`缺少 specs/${rel}`);
       }
     }
 
-    const activeDir = path.join(SPECS_DIR, 'active');
+    const activeDir = path.join(specsDir, 'active');
     let slugs = [];
     if (fs.existsSync(activeDir)) {
       slugs = fs
@@ -608,18 +1476,37 @@ function main() {
       }
     }
 
-    const features = slugs.map((s) => inspectFeature(s, effectiveStage));
+    const features = slugs.map((s) => inspectFeature(s, effectiveStage, laneArg, targetDir));
+    let scopeCheck = null;
+    if (checkScope) {
+      scopeCheck = evaluateScopeGate(targetDir, targetSlug, laneArg, {
+        staged: stagedOnly,
+        base: baseRef,
+      });
+      if (features.length > 0 && scopeCheck.slug) {
+        const matchedFeat = features.find((f) => f.slug === scopeCheck.slug);
+        if (matchedFeat) {
+          matchedFeat.scopeCheck = scopeCheck;
+        }
+      }
+    }
+
     const allStructurallyValid = skeletonErrors.length === 0 && features.every((f) => f.valid);
     const gateSatisfied =
-      !effectiveStage || (features.length > 0 && features.every((f) => f.stageApproved));
-    const ok = allStructurallyValid && gateSatisfied;
+      !effectiveStage ||
+      (laneArg === 's' && !targetSlug && features.length === 0) ||
+      (features.length > 0 && features.every((f) => f.stageApproved));
+    const scopeSatisfied = !checkScope || Boolean(scopeCheck && scopeCheck.ok);
+    const ok = allStructurallyValid && gateSatisfied && scopeSatisfied;
 
     const result = {
       ok,
       requireApproved: Boolean(requireApproved || effectiveStage !== null),
       stage: effectiveStage,
+      lane: laneArg,
       skeletonErrors,
       features,
+      ...(checkScope ? { scopeCheck } : {}),
     };
 
     if (asJson) {
@@ -637,11 +1524,15 @@ function main() {
     }
 
     if (features.length === 0 && skeletonErrors.length === 0) {
-      console.log(
-        effectiveStage
-          ? `❌ 当前没有任何可通过 [${effectiveStage}] 门禁的活跃提案，请先完成对应阶段确认。`
-          : 'ℹ️ 当前 specs/active/ 下没有进行中的功能提案。'
-      );
+      if (effectiveStage && laneArg === 's') {
+        console.log('✅ S 级微改动免建 specs/active/ 提案，骨架检查通过。');
+      } else {
+        console.log(
+          effectiveStage
+            ? `❌ 当前没有任何可通过 [${effectiveStage}] 门禁的活跃提案，请先完成对应阶段确认。`
+            : 'ℹ️ 当前 specs/active/ 下没有进行中的功能提案。'
+        );
+      }
     } else {
       for (const feat of features) {
         const statusText = feat.stageApproved ? '门禁已通过' : '待确认/未通过';
@@ -649,10 +1540,34 @@ function main() {
         const stageText = effectiveStage ? ` | 目标阶段: ${effectiveStage}` : '';
         const protoText = feat.prototypeSkipped ? ' | 原型: 免原型(已跳过)' : '';
         console.log(
-          `- [${feat.slug}] ${structText}${stageText}${protoText} | ${statusText} | 切片进度: ${feat.tasks.done}/${feat.tasks.total}`
+          `- [${feat.slug}] [lane=${feat.lane}] ${structText}${stageText}${protoText} | ${statusText} | 切片进度: ${feat.tasks.done}/${feat.tasks.total}`
         );
         for (const err of feat.errors) {
           console.log(`    ! ${err}`);
+        }
+      }
+    }
+
+    if (checkScope && scopeCheck) {
+      if (scopeCheck.skipped) {
+        console.log(`✅ 爆炸半径校验已跳过：${scopeCheck.skipReason}`);
+      } else if (scopeCheck.ok) {
+        console.log(
+          `✅ [${scopeCheck.slug}] 爆炸半径门禁通过（校验文件: ${scopeCheck.checkedFiles.length}，对比基准: ${scopeCheck.scopeBaseSource}）`
+        );
+        for (const w of scopeCheck.warnings || []) {
+          console.log(`⚠️ ${w}`);
+        }
+      } else {
+        console.log(`❌ [${scopeCheck.slug || 'scope-check'}] 爆炸半径门禁拦截：`);
+        for (const err of scopeCheck.errors) {
+          console.log(`  - ${err}`);
+        }
+        for (const v of scopeCheck.forbiddenViolations) {
+          console.log(`  - 触碰禁止清单 [${v.matchedRule}]: ${v.file}`);
+        }
+        for (const f of scopeCheck.outOfScopeFiles) {
+          console.log(`  - 超出白名单范围: ${f}`);
         }
       }
     }

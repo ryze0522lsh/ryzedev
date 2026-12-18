@@ -3,18 +3,31 @@ import fs from 'node:fs';
 import path from 'node:path';
 import http from 'node:http';
 import { execFileSync } from 'node:child_process';
+import { readJsonSafe, expandEqualsArgs } from './lib/fs-git.mjs';
+import {
+  STATUS_LINE_RE,
+  APPROVED_VALUE_RE,
+  BRIEF_PROTO_MODE_LINE_RE,
+  PROTO_CATEGORY_LINE_RE,
+  SKIP_REASON_LINE_RE,
+  MILESTONE_REQ_HEADING_RE,
+  MILESTONE_TASK_HEADING_RE,
+  LANE_LINE_RE,
+  stripMarkdownFences,
+  analyzeStatusLines,
+  hasNonEmptyMarkdownSection as hasNonEmptyMarkdownSectionBase,
+  normalizeLane,
+  parseLaneLines,
+  normalizePrototypeMode,
+  parseModeLines,
+  parseSkipReason,
+  countPlanTasks as countTasks,
+} from './lib/spec.mjs';
 
 const PROJECT_ROOT = process.cwd();
 const SPECS_DIR = path.join(PROJECT_ROOT, 'specs');
 const DEV_COACH_DIR = path.join(PROJECT_ROOT, '.dev-coach');
 const CHECKPOINT_SCRIPT = path.join(DEV_COACH_DIR, 'scripts', 'checkpoint.mjs');
-const STATUS_LINE_RE = /^\s*(?:[-*]\s*)?(?:\*\*)?(?:状态|status)(?:\*\*)?\s*[:：]\s*(.+?)\s*$/i;
-const APPROVED_VALUE_RE = /^(?:\*\*)?(?:已确认|approved)(?:\*\*)?$/i;
-const BRIEF_PROTO_MODE_LINE_RE = /^\s*(?:[-*]\s*)?(?:\*\*)?(?:原型需求|原型形态|变更类型|prototype\s*mode|prototype\s*type)(?:\*\*)?\s*[:：]\s*(.+?)\s*$/i;
-const PROTO_CATEGORY_LINE_RE = /^\s*(?:[-*]\s*)?(?:\*\*)?(?:项目类型|变更类型|原型需求|原型形态|project\s*category|category|prototype\s*mode|prototype\s*type)(?:\*\*)?\s*[:：]\s*(.+?)\s*$/i;
-const SKIP_REASON_LINE_RE = /^\s*(?:[-*]\s*)?(?:\*\*)?(?:免原型原因|跳过原型原因|skip\s*reason)(?:\*\*)?\s*[:：]\s*(.+?)\s*$/i;
-const MILESTONE_REQ_HEADING_RE = /^#{1,6}\s+.*(?:本里程碑解决的需求|需求范围)/;
-const MILESTONE_TASK_HEADING_RE = /^#{1,6}\s+.*(?:本里程碑开启的开发任务|开发任务)/;
 
 const WORKFLOW_STAGES = [
   { id: 1, key: 'brief', label: '1: 需求讨论' },
@@ -28,19 +41,6 @@ const WORKFLOW_STAGES = [
 function printHelp() {
   console.log('用法: node .dev-coach/scripts/board.mjs [--port <端口号>] [--help]');
   console.log('启动仅监听 127.0.0.1 的本地可视化开发进度与时光机看板（默认端口 4173）。');
-}
-
-function expandEqualsArgs(argv) {
-  const out = [];
-  for (const arg of argv) {
-    if (arg.startsWith('--') && arg.includes('=')) {
-      const idx = arg.indexOf('=');
-      out.push(arg.slice(0, idx), arg.slice(idx + 1));
-    } else {
-      out.push(arg);
-    }
-  }
-  return out;
 }
 
 function parseArgs(rawArgv) {
@@ -79,88 +79,17 @@ function safeRead(filePath) {
   }
 }
 
-function stripMarkdownFences(content) {
-  const lines = String(content || '').split(/\r?\n/);
-  const out = [];
-  let activeFence = null;
-  for (const line of lines) {
-    if (!activeFence) {
-      const openMatch = /^\s{0,3}(`{3,}|~{3,})(.*)$/.exec(line);
-      if (openMatch) {
-        const marker = openMatch[1];
-        const info = openMatch[2] || '';
-        if (!(marker[0] === '`' && info.includes('`'))) {
-          activeFence = { char: marker[0], len: marker.length };
-          out.push('');
-          continue;
-        }
-      }
-      out.push(line);
-    } else {
-      const closeMatch = /^\s{0,3}(`{3,}|~{3,})\s*$/.exec(line);
-      if (closeMatch && closeMatch[1][0] === activeFence.char && closeMatch[1].length >= activeFence.len) {
-        activeFence = null;
-      }
-      out.push('');
-    }
-  }
-  return out.join('\n');
-}
-
 function isApprovedContent(content) {
-  const stripped = stripMarkdownFences(content);
-  const statuses = [];
-  for (const line of stripped.split(/\r?\n/)) {
-    const match = STATUS_LINE_RE.exec(line);
-    if (!match) continue;
-    statuses.push(APPROVED_VALUE_RE.test(match[1].trim()));
-  }
-  return statuses.length > 0 && statuses.every(Boolean);
+  const res = analyzeStatusLines(content);
+  return res.hasStatus && res.approved;
 }
 
 function hasConflictingStatus(content) {
-  const stripped = stripMarkdownFences(content);
-  let approvedCount = 0;
-  let unapprovedCount = 0;
-  for (const line of stripped.split(/\r?\n/)) {
-    const match = STATUS_LINE_RE.exec(line);
-    if (!match) continue;
-    if (APPROVED_VALUE_RE.test(match[1].trim())) approvedCount += 1;
-    else unapprovedCount += 1;
-  }
-  return approvedCount > 0 && unapprovedCount > 0;
+  return analyzeStatusLines(content).conflicting;
 }
 
 function hasNonEmptyMarkdownSection(content, headingRe) {
-  const stripped = stripMarkdownFences(content);
-  const lines = stripped.split(/\r?\n/);
-  for (let i = 0; i < lines.length; i += 1) {
-    const m = /^(#{1,6})\s+/.exec(lines[i]);
-    if (!m || !headingRe.test(lines[i])) continue;
-    const level = m[1].length;
-    for (let j = i + 1; j < lines.length; j += 1) {
-      const sub = /^(#{1,6})\s+/.exec(lines[j]);
-      if (sub) {
-        if (sub[1].length <= level) break;
-        continue;
-      }
-      if (lines[j].trim().length > 0) {
-        return true;
-      }
-    }
-  }
-  return false;
-}
-
-function readJsonSafe(filePath) {
-  try {
-    const raw = safeRead(filePath);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw);
-    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null;
-  } catch {
-    return null;
-  }
+  return hasNonEmptyMarkdownSectionBase(content, headingRe).hasBody;
 }
 
 function readState() {
@@ -233,71 +162,6 @@ function readSpecsList(subdir) {
   return fs.readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
 }
 
-function countTasks(planContent) {
-  let done = 0;
-  let pending = 0;
-  const stripped = stripMarkdownFences(planContent);
-  for (const line of stripped.split(/\r?\n/)) {
-    if (/^\s*-\s*\[[xX]\]\s+/.test(line)) done += 1;
-    else if (/^\s*-\s*\[\s\]\s+/.test(line)) pending += 1;
-  }
-  return { done, pending, total: done + pending };
-}
-
-function normalizePrototypeMode(raw) {
-  const cleaned = String(raw || '').trim().replace(/^\*\*|\*\*$/g, '').trim();
-  if (/^(?:界面类|界面变更|界面原型|网页原型|ui)(?:\s*[（(].*[)）])?$/i.test(cleaned)) {
-    return 'ui';
-  }
-  if (/^(?:非界面类|非界面变更|文字原型|流程原型|non-ui|text)(?:\s*[（(].*[)）])?$/i.test(cleaned)) {
-    return 'non-ui';
-  }
-  if (/^(?:免原型|无需原型|跳过原型|不适用|无原型|跳过|none|skip|no-prototype|n\/a)(?:\s*[（(].*[)）])?$/i.test(cleaned)) {
-    return 'none';
-  }
-  return 'invalid';
-}
-
-function parseModeLines(content, lineRe) {
-  const stripped = stripMarkdownFences(content);
-  const matches = [];
-  for (const line of stripped.split(/\r?\n/)) {
-    const match = lineRe.exec(line);
-    if (!match) continue;
-    const raw = match[1].trim().replace(/^\*\*|\*\*$/g, '').trim();
-    matches.push({ raw, mode: normalizePrototypeMode(raw) });
-  }
-  if (matches.length === 0) {
-    return { raw: '', mode: null, conflicting: false };
-  }
-  const distinctModes = new Set(matches.map((m) => m.mode));
-  if (distinctModes.size > 1) {
-    return { raw: matches.map((m) => m.raw).join(' / '), mode: 'conflict', conflicting: true };
-  }
-  return { raw: matches[0].raw, mode: matches[0].mode, conflicting: false };
-}
-
-function parseSkipReason(content) {
-  const stripped = stripMarkdownFences(content);
-  for (const line of stripped.split(/\r?\n/)) {
-    const match = SKIP_REASON_LINE_RE.exec(line);
-    if (match) {
-      const val = match[1].trim().replace(/^\*\*|\*\*$/g, '').trim();
-      if (val) return val;
-    }
-  }
-  for (const line of stripped.split(/\r?\n/)) {
-    const modeMatch = BRIEF_PROTO_MODE_LINE_RE.exec(line) || PROTO_CATEGORY_LINE_RE.exec(line);
-    if (!modeMatch) continue;
-    const raw = modeMatch[1].trim().replace(/^\*\*|\*\*$/g, '').trim();
-    if (normalizePrototypeMode(raw) === 'none') {
-      const paren = /[（(]([^()（）]+)[)）]\s*$/.exec(raw);
-      if (paren && paren[1].trim()) return paren[1].trim();
-    }
-  }
-  return '';
-}
-
 function getStatusSnapshot() {
   const state = readState();
   const config = readConfig(state);
@@ -310,7 +174,8 @@ function getStatusSnapshot() {
       const base = path.join(SPECS_DIR, 'active', d.name);
       const brief = safeRead(path.join(base, 'brief.md'));
       const protoMdPath = path.join(base, 'prototype.md');
-      const protoMdNotFile = fs.existsSync(protoMdPath) && !fs.statSync(protoMdPath).isFile();
+      const protoMdExists = fs.existsSync(protoMdPath);
+      const protoMdNotFile = protoMdExists && !fs.statSync(protoMdPath).isFile();
       const prototype = safeRead(protoMdPath);
       const protoHtmlPath = path.join(base, 'prototype.html');
       const protoHtmlExists = fs.existsSync(protoHtmlPath);
@@ -320,48 +185,104 @@ function getStatusSnapshot() {
       const plan = safeRead(path.join(base, 'plan.md'));
       const changes = safeRead(path.join(base, 'changes.md'));
 
+      const briefLane = brief.trim() ? parseLaneLines(brief) : { raw: '', mode: null, conflicting: false };
+      const lane =
+        briefLane.mode && briefLane.mode !== 'invalid' && briefLane.mode !== 'conflict'
+          ? briefLane.mode
+          : 'l';
+
       const briefProto = brief.trim() ? parseModeLines(brief, BRIEF_PROTO_MODE_LINE_RE) : { raw: '', mode: null, conflicting: false };
       const protoCat = prototype.trim() ? parseModeLines(prototype, PROTO_CATEGORY_LINE_RE) : { raw: '', mode: null, conflicting: false };
       const briefSkipsPrototype = briefProto.mode === 'none';
       const protoDeclaresSkip = protoCat.mode === 'none';
-      const prototypeSkipped = briefSkipsPrototype || protoDeclaresSkip;
-      const prototypeMode = briefSkipsPrototype
-        ? 'none'
-        : protoCat.mode === 'ui' || protoCat.mode === 'non-ui' || protoCat.mode === 'none'
-          ? protoCat.mode
-          : briefProto.mode === 'ui' || briefProto.mode === 'non-ui'
-            ? briefProto.mode
-            : null;
-      const prototypeSkipReason = parseSkipReason(brief) || parseSkipReason(prototype);
+      const mSkipsPrototype =
+        lane === 'm' && (briefProto.mode !== 'ui' && !protoMdExists);
+      const sSkipsPrototype = lane === 's';
+      const prototypeSkipped = sSkipsPrototype || briefSkipsPrototype || protoDeclaresSkip || mSkipsPrototype;
+      const prototypeMode =
+        sSkipsPrototype || mSkipsPrototype || briefSkipsPrototype
+          ? 'none'
+          : protoCat.mode === 'ui' || protoCat.mode === 'non-ui' || protoCat.mode === 'none'
+            ? protoCat.mode
+            : briefProto.mode === 'ui' || briefProto.mode === 'non-ui'
+              ? briefProto.mode
+              : null;
+      const prototypeSkipReason =
+        parseSkipReason(brief) ||
+        parseSkipReason(prototype) ||
+        (sSkipsPrototype
+          ? 'S 级微改动免建完整原型与架构方案'
+          : mSkipsPrototype
+            ? 'M 级非界面单模块变更，跳过原型阶段'
+            : '');
       const projectCategory = protoCat.mode === 'ui' || protoCat.mode === 'non-ui' ? protoCat.mode : null;
 
       const briefApproved =
         Boolean(brief.trim()) &&
         isApprovedContent(brief) &&
         !briefProto.conflicting &&
-        briefProto.mode !== 'invalid';
-      const protoApproved = briefSkipsPrototype
-        ? briefApproved &&
-          !protoHtmlExists &&
-          !protoMdNotFile &&
-          !(prototype.trim() && (protoCat.conflicting || protoCat.mode === 'ui' || hasConflictingStatus(prototype)))
-        : briefApproved &&
-          Boolean(prototype.trim()) &&
-          isApprovedContent(prototype) &&
-          ((protoCat.mode === 'ui' && Boolean(prototypeHtml.trim())) ||
-            ((protoCat.mode === 'non-ui' || protoCat.mode === 'none') && !protoHtmlExists));
-      const archApproved = protoApproved && Boolean(architecture.trim()) && isApprovedContent(architecture);
-      const milestoneApproved =
-        archApproved &&
-        Boolean(milestone.trim()) &&
-        hasNonEmptyMarkdownSection(milestone, MILESTONE_REQ_HEADING_RE) &&
-        hasNonEmptyMarkdownSection(milestone, MILESTONE_TASK_HEADING_RE) &&
-        isApprovedContent(milestone);
-      const tasks = countTasks(plan);
-      const applyReady = milestoneApproved && tasks.total > 0 && Boolean(changes.trim());
+        briefProto.mode !== 'invalid' &&
+        !briefLane.conflicting &&
+        briefLane.mode !== 'invalid';
+
+      let protoApproved = false;
+      let archApproved = false;
+      let milestoneApproved = false;
+      let tasks = countTasks(plan);
+      let applyReady = false;
+
+      if (lane === 's') {
+        protoApproved = briefApproved;
+        archApproved = briefApproved;
+        milestoneApproved = briefApproved;
+        tasks = countTasks(plan || brief);
+        applyReady = briefApproved;
+      } else if (lane === 'm') {
+        protoApproved =
+          briefSkipsPrototype || mSkipsPrototype
+            ? briefApproved &&
+              !protoHtmlExists &&
+              !protoMdNotFile &&
+              !(prototype.trim() && (protoCat.conflicting || protoCat.mode === 'ui' || hasConflictingStatus(prototype)))
+            : briefApproved &&
+              Boolean(prototype.trim()) &&
+              isApprovedContent(prototype) &&
+              ((protoCat.mode === 'ui' && Boolean(prototypeHtml.trim())) ||
+                ((protoCat.mode === 'non-ui' || protoCat.mode === 'none') && !protoHtmlExists));
+        archApproved = protoApproved;
+        milestoneApproved = protoApproved;
+        tasks = countTasks(plan || brief);
+        const planHasStatusLine = stripMarkdownFences(plan)
+          .split(/\r?\n/)
+          .some((line) => STATUS_LINE_RE.test(line));
+        const planApproved = plan.trim()
+          ? !hasConflictingStatus(plan) && (planHasStatusLine ? isApprovedContent(plan) : true)
+          : tasks.total > 0;
+        applyReady = protoApproved && tasks.total > 0 && planApproved;
+      } else {
+        protoApproved = briefSkipsPrototype
+          ? briefApproved &&
+            !protoHtmlExists &&
+            !protoMdNotFile &&
+            !(prototype.trim() && (protoCat.conflicting || protoCat.mode === 'ui' || hasConflictingStatus(prototype)))
+          : briefApproved &&
+            Boolean(prototype.trim()) &&
+            isApprovedContent(prototype) &&
+            ((protoCat.mode === 'ui' && Boolean(prototypeHtml.trim())) ||
+              ((protoCat.mode === 'non-ui' || protoCat.mode === 'none') && !protoHtmlExists));
+        archApproved = protoApproved && Boolean(architecture.trim()) && isApprovedContent(architecture);
+        milestoneApproved =
+          archApproved &&
+          Boolean(milestone.trim()) &&
+          hasNonEmptyMarkdownSection(milestone, MILESTONE_REQ_HEADING_RE) &&
+          hasNonEmptyMarkdownSection(milestone, MILESTONE_TASK_HEADING_RE) &&
+          isApprovedContent(milestone);
+        applyReady = milestoneApproved && tasks.total > 0 && Boolean(changes.trim());
+      }
 
       return {
         slug: d.name,
+        lane,
         approved: briefApproved,
         projectCategory,
         prototypeMode,
@@ -437,7 +358,7 @@ function getStatusSnapshot() {
     if (!primaryActive.gates.brief) stage = 1;
     else if (!primaryActive.gates.prototype) stage = 2;
     else if (!primaryActive.gates.architecture) stage = 3;
-    else if (!primaryActive.gates.milestone) stage = 4;
+    else if (!primaryActive.gates.milestone || (primaryActive.lane === 'm' && !primaryActive.gates.apply)) stage = 4;
     else if (
       (milestoneProgress && milestoneProgress.slug === primaryActive.slug && milestoneProgress.status === 'completed') ||
       (primaryActive.tasks.total > 0 && primaryActive.tasks.done >= primaryActive.tasks.total)
@@ -965,6 +886,8 @@ const DASHBOARD_HTML = `<!doctype html>
             const g = f.gates || {};
             const gateBadge = (ok, label) =>
               '<span class="badge ' + (ok ? 'ok' : 'warn') + '">' + escapeHtml(label) + (ok ? ' ✓' : ' 待确认') + '</span>';
+            const laneLabel = f.lane === 's' ? 'S 级' : f.lane === 'm' ? 'M 级' : '';
+            const laneBadge = laneLabel ? '<span class="badge info">' + escapeHtml(laneLabel) + '</span>' : '';
             const modeKey = f.prototypeMode || f.projectCategory;
             const modeLabel = modeKey === 'ui' ? '界面原型' : modeKey === 'non-ui' ? '文字原型' : modeKey === 'none' ? '免原型' : '';
             const catBadge = modeLabel ? '<span class="badge info">' + escapeHtml(modeLabel) + '</span>' : '';
@@ -977,7 +900,7 @@ const DASHBOARD_HTML = `<!doctype html>
                 ? '<div class="muted" style="margin-top:6px;">原型阶段已跳过' + (f.prototypeSkipReason ? '：' + escapeHtml(f.prototypeSkipReason) : '（纯数据/底层变更）') + '</div>'
                 : '<details><summary>查看原型说明 (prototype.md)</summary><pre></pre></details>');
             return '<div class="feature-box">' +
-              '<div class="row"><strong>' + escapeHtml(f.slug) + '</strong>' + catBadge + '</div>' +
+              '<div class="row"><strong>' + escapeHtml(f.slug) + '</strong>' + laneBadge + catBadge + '</div>' +
               '<div class="gate-row">' +
                 gateBadge(g.brief, '需求') +
                 protoGateBadge +

@@ -32,9 +32,10 @@ node .dev-coach/scripts/doc-sync.mjs check --json
 
 ### 第 3 步：精准更新并复验
 
-1. 更新 `specs/project.md` 中的真实启动/构建/测试命令与技术栈说明；
-2. 更新对应受影响的 `specs/current/<模块>.md`（移除无效路径与废弃描述，补充真实行为）；
-3. 再次运行：
+1. 更新 `specs/project.md` 中的真实启动/构建/测试命令与技术栈说明（若 `qa/verify-<app>.md` 存在且命令变更一并提示/对齐）；
+2. 更新对应受影响的 `specs/current/<模块>.md`（核对 `specs/glossary.md` 术语一致性并保留 `specs/adr.md` 已采纳决策，除非代码真相已变化）；
+3. 若 `gitDrift.changedCodeFiles.length >= 3`，可顺带只读运行 `node .dev-coach/scripts/doc-sync.mjs hotspots --json` 巡检高频大文件，将重构建议记入 `specs/backlog.md`（严禁改业务源码）；
+4. 再次运行：
    ```bash
    node .dev-coach/scripts/doc-sync.mjs check --strict --json
    node .dev-coach/scripts/spec-check.mjs
@@ -68,6 +69,7 @@ node .dev-coach/scripts/doc-sync.mjs scan-legacy --json
 3. 写入后运行：
    ```bash
    node .dev-coach/scripts/doc-sync.mjs check --json
+   node .dev-coach/scripts/doc-sync.mjs hotspots --json
    node .dev-coach/scripts/spec-check.mjs
    ```
-   用大白话告知已完成转化及剩余注意点（附 `📍 当前阶段` 与 `👉 下一步`）。
+   核对 `specs/glossary.md` 与 `specs/adr.md`（结合 `git log` 历史设计动机），将 `hotspots` 检出的深模块重构候选记入 `specs/backlog.md`，用大白话告知已完成转化及剩余注意点（附 `📍 当前阶段` 与 `👉 下一步`）。

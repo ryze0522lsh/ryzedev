@@ -5,7 +5,13 @@ description: 里程碑证据验收与归档技能。当里程碑切片全部完�
 
 # 04-spec-archive：里程碑验收与文档归档
 
-核心原则：**没有真实运行证据，绝不算完成；只有用户亲眼确认好用，才算完成本里程碑并正式归档。**
+核心原则：**没有真实运行证据，绝不算完成；只有用户亲眼确认好用，才算完成本里程碑/变更并正式归档。**
+
+## 按风险车道简化归档（S / M / L）
+
+- **S 级微改动（免建 `specs/active/`）**：跑通真实测试/构建命令并向用户给出验证证据后，若改动了对外行为/命令/模块能力，顺手更新对应 `specs/current/<模块>.md`（或 `specs/project.md`），运行 `node .dev-coach/scripts/doc-sync.mjs check --json` 与 `node .dev-coach/scripts/checkpoint.mjs save "微改动: <白话简述>"` 即完成收尾。
+- **M 级单模块新能力**：同样要求真实验证证据与用户确认；归档时根据 `specs/active/<slug>/plan.md`（及 `changes.md` 若存在）将新增/变更行为合并写入 `specs/current/<模块>.md`，将 `specs/active/<slug>/` 移至 `specs/archive/YYYY-MM-DD-<slug>/`，再运行 `checkpoint.mjs save`、`spec-check.mjs` 与 `doc-sync.mjs check --json`。
+- **L 级大功能/里程碑**：严格按下方第一至第三阶段完整执行。
 
 ## 第一阶段：提供客观证据与白话验收清单
 
@@ -14,7 +20,7 @@ description: 里程碑证据验收与归档技能。当里程碑切片全部完�
    - 若当前运行过里程碑进度追踪，执行 `node .dev-coach/scripts/progress.mjs status --slug <slug> --json` 核对里程碑任务完成度与检查点记录。
    - 如果是界面类或 Web 应用，确保启动命令可用并给出本机访问地址。
 2. **输出证据 + 3~5 条傻瓜式验收清单**：
-   - 简明列出刚才跑过的真实测试/构建结果与 `coach-verifier` 复核结论（例如：“自动测试全部通过，页面打包无报错”）。
+   - 简明列出刚才跑过的真实测试/构建结果与 `coach-verifier` 双轴独立审查结论（`Axis 1 Spec 一致性` + `Axis 2 Standards 规范与实证测试`）。
    - 对照 `specs/active/<slug>/milestone.md` 与 `brief.md` 的验收标准，给出逐步操作提示（例如：“1. 打开网址；2. 输入 25 元点保存；3. 刷新页面确认数据还在”）。
    - 附带阶段指引：
      > 📍 **当前阶段**：6/6 里程碑验收与归档（等待你的试玩确认）  
@@ -29,9 +35,9 @@ description: 里程碑证据验收与归档技能。当里程碑切片全部完�
 仅当用户明确表示“没问题 / 验收通过”后，按顺序执行以下动作：
 
 1. **合并行为变化到权威真相 `specs/current/`**：
-   - 读取 `specs/active/<slug>/changes.md` 指定的目标模块文件 `specs/current/<module>.md`（不存在则新建）。
+   - 读取 `specs/active/<slug>/changes.md`（M 级若未单建 `changes.md`，则读取 `plan.md` 与 `brief.md`）指定的目标模块文件 `specs/current/<module>.md`（不存在则新建）。
    - 根据 `## 新增`、`## 修改`、`## 移除` 节，把最新行为准确合并写入 `specs/current/<module>.md`，保证 `specs/current/` 始终反映当前真实软件状态。
-   - 若项目启动/测试命令有更新，顺便同步更新 `specs/project.md`。
+   - 若项目启动/测试命令有更新，顺便同步更新 `specs/project.md` 与 `qa/verify-<app>.md`；若有新增/变更术语或架构决策（或被替代的旧决策），同步更新 `specs/glossary.md` 与 `specs/adr.md`。
 2. **归档本次里程碑/提案目录**：
    - 将 `specs/active/<slug>/` 整体移动到 `specs/archive/YYYY-MM-DD-<slug>/`（使用今天的实际日期）。
 3. **保存里程碑验收检查点并同步状态**：
@@ -45,7 +51,8 @@ description: 里程碑证据验收与归档技能。当里程碑切片全部完�
    node .dev-coach/scripts/doc-sync.mjs check --json
    ```
    - 核对 `deadPaths`、`commandDrift` 与 `gitDrift` 均已同步无漂移；若发现漂移，先补齐 `specs/current/` 与 `specs/project.md` 并保存检查点再结束归档。
-   - 若本次交付变更了运行/测试命令或暴露出下次还会踩的项目级避坑点，用 1 句话询问用户是否顺手精炼记入 `AGENTS.md` 顶部 `<!-- project-rules:start -->`（保持 ≤8 条，长篇细节放 `specs/current/`；`stealth` 模式下改记 `.dev-coach/AGENTS.dev-coach.md`）。
+   - **周期性热点深模块重构巡检**：L 级里程碑归档（或每完成约 3 个里程碑）只读运行 `node .dev-coach/scripts/doc-sync.mjs hotspots --json`；若检出高频大文件或分支密集热点，**不在归档期强行重构**，记入 `specs/backlog.md` 作为后续可选重构项并 1 句话提示用户。
+   - **会话复盘（机械检查优先，禁止堆砌 `AGENTS.md`）**：若本轮暴露出可复发坑点，按优先级固化——**① 自动化回归测试** → **② Lint / 类型检查 / 脚本级机械检查** → **③ 仅无法自动化校验的项目硬约束**才用 1 句话征得同意后精炼记入 `AGENTS.md` 顶部 `<!-- project-rules:start -->`（严守 ≤8 条，超限先合并或下沉 `specs/current/`；`stealth` 改记 `.dev-coach/AGENTS.dev-coach.md`）。
 
 ---
 

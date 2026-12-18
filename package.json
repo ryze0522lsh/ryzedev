@@ -11,7 +11,10 @@
     "check": "node scripts/repo-check.mjs",
     "audit": "node scripts/repo-check.mjs",
     "doctor": "node scripts/repo-check.mjs",
-    "e2e": "node scripts/e2e-test.mjs",
-    "test": "node scripts/repo-check.mjs && node scripts/e2e-test.mjs"
+    "eval": "node scripts/eval-skills.mjs",
+    "eval:live": "node scripts/eval-skills.mjs --live",
+    "e2e": "node scripts/test-runner.mjs --suite=all",
+    "test:fast": "node scripts/repo-check.mjs && node scripts/eval-skills.mjs && node scripts/test-runner.mjs --suite=fast",
+    "test": "node scripts/repo-check.mjs && node scripts/eval-skills.mjs && node scripts/test-runner.mjs --suite=all"
   }
 }

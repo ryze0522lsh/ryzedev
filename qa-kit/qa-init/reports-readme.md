@@ -1,6 +1,6 @@
-# 交付测试报告与缺陷单目录（`qa/reports/`）
+# 交付测试报告、缺陷单与项目实操指南（`qa/`）
 
-本目录用于存放通过 `/dc-ceshijiaofu` 或 `/dc-qa`（Codex 用 `$dc-ceshijiaofu` / `$dc-qa`）生成的历次交付整体测试报告与缺陷单（测试阶段只测不改，仅允许写入本目录）。
+本目录用于存放通过 `/dc-ceshijiaofu` 或 `/dc-qa`（Codex 用 `$dc-ceshijiaofu` / `$dc-qa`）生成的历次交付整体测试报告与缺陷单；项目级可复用本地启动/点测/留证指南则沉淀在上一级 `qa/verify-<app>.md`（测试阶段只测不改，仅允许写入 `qa/reports/` 与 `qa/verify-<app>.md`）。
 
 ## 命名规则
 

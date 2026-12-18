@@ -11,6 +11,20 @@ import {
   syncProjectCommandStyle,
   syncProjectAdapters,
 } from './command-style.mjs';
+import { SUPPORTED_MODES as VALID_MODES } from './lib/constants.mjs';
+import {
+  isValidSlug,
+  expandEqualsArgs,
+  readJsonSafe,
+  tryGit,
+} from './lib/fs-git.mjs';
+import {
+  parseTomlHeader,
+  splitTomlKeyValue,
+  parseStrictTomlInt,
+  parseTomlInlineTable,
+  collectTomlStatements,
+} from './lib/toml.mjs';
 
 const PROJECT_ROOT = process.cwd();
 const DEV_COACH_DIR = path.join(PROJECT_ROOT, '.dev-coach');
@@ -22,15 +36,7 @@ const STATE_LOCK_PATH = path.join(DEV_COACH_DIR, '.state.lock');
 const CODEX_CONFIG_PATH = path.join(PROJECT_ROOT, '.codex', 'config.toml');
 const SLEEP_VIEW = new Int32Array(new SharedArrayBuffer(4));
 const TRANSIENT_FS_ERRORS = new Set(['EPERM', 'EBUSY', 'EACCES']);
-const SLUG_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/;
 
-function isValidSlug(slug) {
-  if (typeof slug !== 'string' || !slug) return false;
-  if (slug === '.' || slug === '..' || slug.includes('..') || slug.endsWith('.')) return false;
-  return SLUG_RE.test(slug);
-}
-
-const VALID_MODES = new Set(['managed', 'stealth']);
 const VALID_CATEGORIES = new Set(['ui', 'non-ui']);
 const VALID_PROJECT_TYPES = new Set(['new', 'existing']);
 const VALID_LAYOUT_STYLES = new Set(['en', 'zh']);
@@ -50,6 +56,7 @@ const FREE_TEXT_FLAGS = new Set([
   '--project-name',
   '--label',
   '--tasks-json',
+  '--files',
   '--owner',
   '--id',
   '--task-id',
@@ -69,7 +76,7 @@ function printHelp() {
   console.log('  init-milestone   --slug <slug> --id <M1> --title "<标题>" [--mode manager-nested|flat-fallback]');
   console.log('                   [--fallback-reason "<原因>"] [--waves <N>] [--tasks-json <JSON>] [--json]');
   console.log('  update-task      --id <T1> --status <pending|in_progress|done|blocked> [--slug <slug>]');
-  console.log('                   [--owner <agent>] [--notes "<说明>"] [--wave <N>] [--json]');
+  console.log('                   [--owner <agent>] [--files <a,b|JSON>] [--notes "<说明>"] [--wave <N>] [--json]');
   console.log('  subagent         --id <agentId> --role <coach-manager|coach-explorer|coach-worker|coach-verifier>');
   console.log('                   --status <running|completed|failed|idle> [--slug <slug>] [--task-id <T1>] [--json]');
   console.log('  checkpoint       --label "<说明>" [--slug <slug>] [--task-id <T1>] [--json]');
@@ -77,19 +84,6 @@ function printHelp() {
   console.log('  list-milestones  [--json]');
   console.log('  switch-milestone --slug <slug> [--json]  (别名: resume-milestone)');
   console.log('  status           [--slug <slug>] [--json]');
-}
-
-function expandEqualsArgs(argv) {
-  const out = [];
-  for (const arg of argv) {
-    if (arg.startsWith('--') && arg.includes('=')) {
-      const idx = arg.indexOf('=');
-      out.push(arg.slice(0, idx), arg.slice(idx + 1));
-    } else {
-      out.push(arg);
-    }
-  }
-  return out;
 }
 
 function parseFlags(argv, allowedFlags) {
@@ -131,16 +125,6 @@ function parseFlags(argv, allowedFlags) {
 
 function sleepSync(ms) {
   Atomics.wait(SLEEP_VIEW, 0, 0, Math.max(1, ms));
-}
-
-function readJsonSafe(filePath) {
-  if (!fs.existsSync(filePath)) return null;
-  try {
-    const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
-    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null;
-  } catch {
-    return null;
-  }
 }
 
 function writeJsonAtomic(filePath, data) {
@@ -232,346 +216,9 @@ function withStateLock(lockPath, fn) {
   }
 }
 
-function isEscapedAt(str, idx) {
-  let backslashes = 0;
-  for (let j = idx - 1; j >= 0 && str[j] === '\\'; j -= 1) {
-    backslashes += 1;
-  }
-  return backslashes % 2 === 1;
-}
-
-function scanTomlLine(rawLine, state) {
-  const startedInMultiline = state.multilineDelim !== null;
-  let i = 0;
-  let inSingle = false;
-  let inDouble = false;
-  let commentIdx = -1;
-  let braceDelta = 0;
-  let bracketDelta = 0;
-
-  while (i < rawLine.length) {
-    if (state.multilineDelim === '"""') {
-      if (rawLine.startsWith('"""', i) && !isEscapedAt(rawLine, i)) {
-        state.multilineDelim = null;
-        i += 3;
-        continue;
-      }
-      i += 1;
-      continue;
-    }
-    if (state.multilineDelim === "'''") {
-      if (rawLine.startsWith("'''", i)) {
-        state.multilineDelim = null;
-        i += 3;
-        continue;
-      }
-      i += 1;
-      continue;
-    }
-
-    const ch = rawLine[i];
-    if (!inSingle && !inDouble) {
-      if (rawLine.startsWith('"""', i)) {
-        state.multilineDelim = '"""';
-        i += 3;
-        continue;
-      }
-      if (rawLine.startsWith("'''", i)) {
-        state.multilineDelim = "'''";
-        i += 3;
-        continue;
-      }
-      if (ch === '#') {
-        commentIdx = i;
-        break;
-      }
-      if (ch === '"') {
-        inDouble = true;
-        i += 1;
-        continue;
-      }
-      if (ch === "'") {
-        inSingle = true;
-        i += 1;
-        continue;
-      }
-      if (ch === '{') braceDelta += 1;
-      else if (ch === '}') braceDelta -= 1;
-      else if (ch === '[') bracketDelta += 1;
-      else if (ch === ']') bracketDelta -= 1;
-      i += 1;
-    } else if (inDouble) {
-      if (ch === '"' && !isEscapedAt(rawLine, i)) {
-        inDouble = false;
-      }
-      i += 1;
-    } else if (inSingle) {
-      if (ch === "'") {
-        inSingle = false;
-      }
-      i += 1;
-    }
-  }
-
-  return {
-    clean: commentIdx >= 0 ? rawLine.slice(0, commentIdx) : rawLine,
-    startedInMultiline,
-    endedInMultiline: state.multilineDelim !== null,
-    braceDelta,
-    bracketDelta,
-  };
-}
-
-function parseTomlKeySegments(rawKey) {
-  const inner = String(rawKey || '').trim();
-  if (!inner) return null;
-  const parts = [];
-  let i = 0;
-  while (i < inner.length) {
-    while (i < inner.length && /\s/.test(inner[i])) i += 1;
-    if (i >= inner.length) return null;
-    let part = '';
-    if (inner[i] === '"') {
-      i += 1;
-      while (i < inner.length && !(inner[i] === '"' && !isEscapedAt(inner, i))) {
-        part += inner[i];
-        i += 1;
-      }
-      if (i >= inner.length || inner[i] !== '"') return null;
-      i += 1;
-    } else if (inner[i] === "'") {
-      i += 1;
-      while (i < inner.length && inner[i] !== "'") {
-        part += inner[i];
-        i += 1;
-      }
-      if (i >= inner.length || inner[i] !== "'") return null;
-      i += 1;
-    } else {
-      const start = i;
-      while (i < inner.length && /[A-Za-z0-9_-]/.test(inner[i])) i += 1;
-      if (i === start) return null;
-      part = inner.slice(start, i);
-    }
-    parts.push(part);
-    while (i < inner.length && /\s/.test(inner[i])) i += 1;
-    if (i < inner.length) {
-      if (inner[i] !== '.') return null;
-      i += 1;
-    }
-  }
-  return parts;
-}
-
-function parseTomlHeader(cleanTrimmed) {
-  if (cleanTrimmed.startsWith('[[')) {
-    if (!cleanTrimmed.endsWith(']]')) return null;
-    const segments = parseTomlKeySegments(cleanTrimmed.slice(2, -2));
-    return segments ? { kind: 'array-table', name: segments.join('.') } : null;
-  }
-  if (cleanTrimmed.startsWith('[') && cleanTrimmed.endsWith(']')) {
-    const segments = parseTomlKeySegments(cleanTrimmed.slice(1, -1));
-    return segments ? { kind: 'table', name: segments.join('.') } : null;
-  }
-  return null;
-}
-
-function findTopLevelEqIndex(str) {
-  let inSingle = false;
-  let inDouble = false;
-  for (let i = 0; i < str.length; i += 1) {
-    const ch = str[i];
-    if (!inSingle && !inDouble) {
-      if (ch === '"') inDouble = true;
-      else if (ch === "'") inSingle = true;
-      else if (ch === '=') return i;
-    } else if (inDouble && ch === '"' && !isEscapedAt(str, i)) {
-      inDouble = false;
-    } else if (inSingle && ch === "'") {
-      inSingle = false;
-    }
-  }
-  return -1;
-}
-
-function splitTomlKeyValue(cleanTrimmed) {
-  let inSingle = false;
-  let inDouble = false;
-  for (let i = 0; i < cleanTrimmed.length; i += 1) {
-    const ch = cleanTrimmed[i];
-    if (!inSingle && !inDouble) {
-      if (ch === '"') inDouble = true;
-      else if (ch === "'") inSingle = true;
-      else if (ch === '=') {
-        const keyPart = cleanTrimmed.slice(0, i).trim();
-        const valPart = cleanTrimmed.slice(i + 1).trim();
-        const segments = parseTomlKeySegments(keyPart);
-        if (!segments || segments.length === 0 || !valPart) return null;
-        return { key: segments.join('.'), segments, val: valPart };
-      }
-    } else if (inDouble && ch === '"' && !isEscapedAt(cleanTrimmed, i)) {
-      inDouble = false;
-    } else if (inSingle && ch === "'") {
-      inSingle = false;
-    }
-  }
-  return null;
-}
-
-function parseStrictTomlInt(val) {
-  const trimmed = String(val || '').trim();
-  if (!/^\d+$/.test(trimmed)) return null;
-  const n = Number.parseInt(trimmed, 10);
-  return Number.isSafeInteger(n) ? n : null;
-}
-
-function parseTomlInlineTable(text) {
-  const trimmed = String(text || '').trim();
-  if (!trimmed.startsWith('{') || !trimmed.endsWith('}')) return null;
-  const obj = {};
-  let i = 1;
-  const end = trimmed.length - 1;
-
-  const skipWs = () => {
-    while (i < end && /\s/.test(trimmed[i])) i += 1;
-  };
-
-  while (i < end) {
-    skipWs();
-    if (i >= end) break;
-    if (trimmed[i] === ',') {
-      i += 1;
-      continue;
-    }
-    const keyStart = i;
-    let inS = false;
-    let inD = false;
-    while (i < end) {
-      const ch = trimmed[i];
-      if (!inS && !inD) {
-        if (ch === '"') inD = true;
-        else if (ch === "'") inS = true;
-        else if (ch === '=') break;
-      } else if (inD && ch === '"' && !isEscapedAt(trimmed, i)) {
-        inD = false;
-      } else if (inS && ch === "'") {
-        inS = false;
-      }
-      i += 1;
-    }
-    if (i >= end || trimmed[i] !== '=') return null;
-    const keySegs = parseTomlKeySegments(trimmed.slice(keyStart, i));
-    if (!keySegs) return null;
-    i += 1;
-    skipWs();
-    if (i >= end) return null;
-
-    let val;
-    if (trimmed[i] === '{') {
-      const valStart = i;
-      let depth = 0;
-      let vInS = false;
-      let vInD = false;
-      while (i < end) {
-        const ch = trimmed[i];
-        if (!vInS && !vInD) {
-          if (ch === '"') vInD = true;
-          else if (ch === "'") vInS = true;
-          else if (ch === '{') depth += 1;
-          else if (ch === '}') {
-            depth -= 1;
-            if (depth === 0) {
-              i += 1;
-              break;
-            }
-          }
-        } else if (vInD && ch === '"' && !isEscapedAt(trimmed, i)) {
-          vInD = false;
-        } else if (vInS && ch === "'") {
-          vInS = false;
-        }
-        i += 1;
-      }
-      if (depth !== 0) return null;
-      val = parseTomlInlineTable(trimmed.slice(valStart, i));
-      if (!val) return null;
-    } else {
-      const valStart = i;
-      let bDepth = 0;
-      let vInS = false;
-      let vInD = false;
-      while (i < end) {
-        const ch = trimmed[i];
-        if (!vInS && !vInD) {
-          if (ch === '"') vInD = true;
-          else if (ch === "'") vInS = true;
-          else if (ch === '[') bDepth += 1;
-          else if (ch === ']') bDepth = Math.max(0, bDepth - 1);
-          else if (ch === ',' && bDepth === 0) break;
-        } else if (vInD && ch === '"' && !isEscapedAt(trimmed, i)) {
-          vInD = false;
-        } else if (vInS && ch === "'") {
-          vInS = false;
-        }
-        i += 1;
-      }
-      val = trimmed.slice(valStart, i).trim();
-    }
-
-    let cursor = obj;
-    for (let s = 0; s < keySegs.length - 1; s += 1) {
-      if (!cursor[keySegs[s]] || typeof cursor[keySegs[s]] !== 'object') {
-        cursor[keySegs[s]] = {};
-      }
-      cursor = cursor[keySegs[s]];
-    }
-    cursor[keySegs[keySegs.length - 1]] = val;
-    skipWs();
-    if (i < end && trimmed[i] === ',') i += 1;
-  }
-  return obj;
-}
-
 function buildCleanTomlStatements(raw) {
-  const normalized = String(raw || '').replace(/^\uFEFF/, '');
-  const state = { multilineDelim: null };
-  const lines = normalized.split(/\r?\n/);
-  const statements = [];
-  for (let i = 0; i < lines.length; i += 1) {
-    const scanned = scanTomlLine(lines[i], state);
-    if (scanned.startedInMultiline) continue;
-    const trimmed = scanned.clean.trim();
-    if (!trimmed) continue;
-
-    // Support multiline inline tables `{...}`, multiline arrays `[...]`, and multiline strings
-    const eqIdx = findTopLevelEqIndex(trimmed);
-    const rhsTrimmed = eqIdx > 0 ? trimmed.slice(eqIdx + 1).trim() : '';
-    const isContainerRhs = eqIdx > 0 && (rhsTrimmed.startsWith('{') || rhsTrimmed.startsWith('['));
-
-    let combined = trimmed;
-    let braceDepth = isContainerRhs ? Math.max(0, scanned.braceDelta) : 0;
-    let bracketDepth = isContainerRhs ? Math.max(0, scanned.bracketDelta) : 0;
-    let inMultilineStr = scanned.endedInMultiline;
-
-    while ((braceDepth > 0 || bracketDepth > 0 || inMultilineStr) && i + 1 < lines.length) {
-      i += 1;
-      const nextScanned = scanTomlLine(lines[i], state);
-      if (isContainerRhs) {
-        braceDepth += nextScanned.braceDelta;
-        bracketDepth += nextScanned.bracketDelta;
-      }
-      inMultilineStr = nextScanned.endedInMultiline;
-      if (!nextScanned.startedInMultiline) {
-        const nextPart = nextScanned.clean.trim();
-        if (nextPart) {
-          combined += ` ${nextPart}`;
-        }
-      }
-    }
-
-    statements.push(combined);
-  }
-  return statements;
+  const lines = String(raw || '').replace(/^\uFEFF/, '').split(/\r?\n/);
+  return collectTomlStatements(lines).map((s) => s.text);
 }
 
 function detectCodexNesting() {
@@ -653,6 +300,44 @@ function parsePositiveInt(raw, flagName) {
     throw new Error(`${flagName} 必须为正整数`);
   }
   return parsed;
+}
+
+function parseFilesFlag(raw) {
+  const trimmed = String(raw || '').trim();
+  if (!trimmed) return [];
+  let list;
+  if (trimmed.startsWith('[')) {
+    let parsed;
+    try {
+      parsed = JSON.parse(trimmed);
+    } catch (err) {
+      throw new Error(`--files JSON 解析失败: ${err.message}`);
+    }
+    if (!Array.isArray(parsed)) {
+      throw new Error('--files 若以 [ 开头必须是 JSON 字符串数组');
+    }
+    list = parsed.map((item) => {
+      if (typeof item !== 'string') {
+        throw new Error('--files JSON 数组每项必须是文件路径字符串');
+      }
+      return item;
+    });
+  } else {
+    list = trimmed.split(/[,\n，]+/);
+  }
+  const out = [];
+  const seen = new Set();
+  for (const entry of list) {
+    const norm = String(entry || '')
+      .trim()
+      .replace(/^`+|`+$/g, '')
+      .replace(/\\/g, '/')
+      .replace(/^\.\//, '');
+    if (!norm || seen.has(norm)) continue;
+    seen.add(norm);
+    out.push(norm);
+  }
+  return out;
 }
 
 function buildDefaultConfig() {
@@ -1098,6 +783,15 @@ function handleInitMilestone(args) {
     throw new Error(`--waves (${totalWaves}) 不能小于任务最大波次 (${maxTaskWave})`);
   }
 
+  let baseCommit = '';
+  const inside = tryGit(PROJECT_ROOT, ['rev-parse', '--is-inside-work-tree']);
+  if (inside.ok && inside.out.trim() === 'true') {
+    const headRes = tryGit(PROJECT_ROOT, ['rev-parse', '--verify', 'HEAD']);
+    if (headRes.ok && headRes.out.trim()) {
+      baseCommit = headRes.out.trim();
+    }
+  }
+
   const progress = withStateLock(STATE_LOCK_PATH, () => {
     const existingPrimary = sanitizeMilestoneDoc(readJsonSafe(MILESTONE_PATH));
     if (existingPrimary && existingPrimary.slug && existingPrimary.slug !== slug) {
@@ -1111,6 +805,7 @@ function handleInitMilestone(args) {
       milestoneTitle,
       executionMode,
       fallbackReason,
+      baseCommit,
       status: computeMilestoneStatus(tasks),
       completionPercent: computeCompletionPercent(tasks),
       currentWave: 1,
@@ -1133,7 +828,7 @@ function handleInitMilestone(args) {
 }
 
 function handleUpdateTask(args) {
-  const allowed = new Set(['--id', '--status', '--owner', '--notes', '--wave', '--slug']);
+  const allowed = new Set(['--id', '--status', '--owner', '--files', '--notes', '--wave', '--slug']);
   const { opts, asJson, help, positional } = parseFlags(args, allowed);
   if (help) {
     printHelp();
@@ -1151,6 +846,7 @@ function handleUpdateTask(args) {
   }
   const explicitWave =
     opts['--wave'] !== undefined ? parsePositiveInt(opts['--wave'], '--wave') : undefined;
+  const parsedFiles = opts['--files'] !== undefined ? parseFilesFlag(opts['--files']) : undefined;
   const targetSlug = opts['--slug'];
 
   const { progress, task } = withStateLock(STATE_LOCK_PATH, () => {
@@ -1186,6 +882,11 @@ function handleUpdateTask(args) {
     targetTask.status = status;
     if (opts['--owner'] !== undefined) {
       targetTask.owner = opts['--owner'].trim();
+    }
+    if (parsedFiles !== undefined) {
+      targetTask.files = parsedFiles;
+    } else if (!Array.isArray(targetTask.files)) {
+      targetTask.files = [];
     }
     if (opts['--notes'] !== undefined) {
       targetTask.notes = opts['--notes'];
@@ -1464,6 +1165,7 @@ function handleStatus(args) {
           ? rawMilestone.executionMode
           : 'manager-nested',
         fallbackReason: rawMilestone.fallbackReason || '',
+        baseCommit: typeof rawMilestone.baseCommit === 'string' ? rawMilestone.baseCommit : '',
         status: rawMilestone.status || 'planned',
         completionPercent: clampedPct,
         currentWave: Math.min(rawWave, totalWaves),
@@ -1481,6 +1183,7 @@ function handleStatus(args) {
         milestoneTitle: '',
         executionMode: 'manager-nested',
         fallbackReason: '',
+        baseCommit: '',
         status: 'planned',
         completionPercent: 0,
         currentWave: 1,

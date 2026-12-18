@@ -2,15 +2,26 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import crypto from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { SUPPORTED_AGENTS } from './lib/constants.mjs';
+import {
+  normalizePathSlashes as normalizeRel,
+  isKitSourceRepo as isKitSourceRepoBase,
+  assertNotKitRepo as assertNotKitRepoBase,
+  sha256Buffer,
+  readJsonSafe,
+  runGit,
+  rmDirRobust,
+  expandEqualsArgs,
+  buildProtectedPaths,
+  pruneEmptyDirsUpTo,
+} from './lib/fs-git.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const KIT_ROOT_CANDIDATE = path.resolve(__dirname, '../..');
 
-const SUPPORTED_AGENTS = new Set(['cursor', 'codex']);
 const MANAGED_CLEANUP_PREFIXES = [
   '.cursor/rules/',
   '.cursor/commands/',
@@ -21,141 +32,17 @@ const MANAGED_CLEANUP_PREFIXES = [
   '.dev-coach/scripts/',
 ];
 
-function normalizeRel(relPath) {
-  return String(relPath).replace(/\\/g, '/');
-}
-
-function normalizeDir(p) {
-  const resolved = fs.existsSync(p) ? fs.realpathSync(p) : path.resolve(p);
-  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
-}
-
-function isSameDir(a, b) {
-  return normalizeDir(a) === normalizeDir(b);
-}
-
-function isSubDir(targetPath, parentPath) {
-  const targetNorm = normalizeDir(targetPath);
-  const parentNorm = normalizeDir(parentPath);
-  const rel = path.relative(parentNorm, targetNorm);
-  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
-}
-
 function isKitSourceRepo(dir) {
-  const pkgPath = path.join(dir, 'package.json');
-  const bootstrapPath = path.join(dir, 'scripts', 'bootstrap.mjs');
-  const doctorSrcPath = path.join(dir, 'kit', 'tools', 'doctor.mjs');
-  const entrySrcPath = path.join(dir, 'kit', 'rules', 'agents-entry.md');
-  const qaCheckSrcPath = path.join(dir, 'qa-kit', 'tools', 'qa-check.mjs');
-  if (
-    !fs.existsSync(pkgPath) ||
-    !fs.existsSync(bootstrapPath) ||
-    !fs.existsSync(doctorSrcPath) ||
-    !fs.existsSync(entrySrcPath) ||
-    !fs.existsSync(qaCheckSrcPath)
-  ) {
-    return false;
-  }
-  try {
-    const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
-    return Boolean(pkg && pkg.name === 'dev-coach-kit');
-  } catch {
-    return false;
-  }
+  return isKitSourceRepoBase(dir, { requireQaCheck: true });
 }
 
 function assertNotKitRepo(dir) {
-  if (
-    isKitSourceRepo(dir) ||
-    (isKitSourceRepo(KIT_ROOT_CANDIDATE) &&
-      (isSameDir(dir, KIT_ROOT_CANDIDATE) || isSubDir(dir, KIT_ROOT_CANDIDATE)))
-  ) {
-    throw new Error(`禁止对 dev-coach-kit 源套件仓库本身执行更新部署（${dir}）`);
-  }
-}
-
-function sha256Buffer(buf) {
-  return crypto.createHash('sha256').update(buf).digest('hex');
-}
-
-function readJsonSafe(filePath) {
-  if (!fs.existsSync(filePath)) return null;
-  try {
-    const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
-    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null;
-  } catch {
-    return null;
-  }
-}
-
-function buildGitEnv(extraEnv = {}) {
-  return {
-    ...process.env,
-    GIT_TERMINAL_PROMPT: '0',
-    GCM_INTERACTIVE: 'never',
-    ...extraEnv,
-  };
-}
-
-function runGit(cwd, args, options = {}) {
-  try {
-    return execFileSync('git', ['-c', 'core.quotepath=false', ...args], {
-      cwd,
-      encoding: 'utf8',
-      stdio: ['ignore', 'pipe', 'pipe'],
-      timeout: options.timeout || 60000,
-      ...options,
-      env: buildGitEnv(options.env),
-    }).trimEnd();
-  } catch (err) {
-    const stderr = err.stderr ? String(err.stderr).trim() : '';
-    const stdout = err.stdout ? String(err.stdout).trim() : '';
-    const detail = stderr || stdout || err.message;
-    throw new Error(`Git 执行失败 (${args.join(' ')}): ${detail}`);
-  }
-}
-
-function chmodRecursiveWritable(targetPath) {
-  if (!fs.existsSync(targetPath)) return;
-  let stat;
-  try {
-    stat = fs.lstatSync(targetPath);
-  } catch {
-    return;
-  }
-  if (stat.isSymbolicLink()) return;
-  if (stat.isDirectory()) {
-    try {
-      fs.chmodSync(targetPath, 0o777);
-    } catch {
-      // ignore
-    }
-    let entries = [];
-    try {
-      entries = fs.readdirSync(targetPath, { withFileTypes: true });
-    } catch {
-      entries = [];
-    }
-    for (const entry of entries) {
-      chmodRecursiveWritable(path.join(targetPath, entry.name));
-    }
-  } else {
-    try {
-      fs.chmodSync(targetPath, 0o666);
-    } catch {
-      // ignore
-    }
-  }
-}
-
-function rmDirRobust(targetDir) {
-  if (!targetDir || !fs.existsSync(targetDir)) return;
-  try {
-    fs.rmSync(targetDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
-  } catch {
-    chmodRecursiveWritable(targetDir);
-    fs.rmSync(targetDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 150 });
-  }
+  assertNotKitRepoBase(
+    dir,
+    KIT_ROOT_CANDIDATE,
+    `禁止对 dev-coach-kit 源套件仓库本身执行更新部署（${dir}）`,
+    { requireQaCheck: true }
+  );
 }
 
 function printHelp() {
@@ -173,19 +60,6 @@ function printHelp() {
   console.log('  --force                即使提交哈希一致也强制重新同步并修复受管文件');
   console.log('  --json                 输出单行或多行合法 JSON 结果');
   console.log('  --help, -h             显示帮助并退出');
-}
-
-function expandEqualsArgs(argv) {
-  const out = [];
-  for (const arg of argv) {
-    if (arg.startsWith('--') && arg.includes('=')) {
-      const idx = arg.indexOf('=');
-      out.push(arg.slice(0, idx), arg.slice(idx + 1));
-    } else {
-      out.push(arg);
-    }
-  }
-  return out;
 }
 
 function readFlagValue(argv, index, flag) {
@@ -327,21 +201,19 @@ function isCleanableManagedPath(relPath, protectedPaths) {
   return MANAGED_CLEANUP_PREFIXES.some((prefix) => relPath.startsWith(prefix));
 }
 
-function pruneEmptySkillParent(targetDir, relPath) {
-  if (
-    !(relPath.startsWith('.cursor/skills/') || relPath.startsWith('.codex/skills/')) ||
-    !relPath.endsWith('/SKILL.md')
-  ) {
+function pruneEmptyManagedParent(targetDir, relPath) {
+  const norm = normalizeRel(relPath);
+  const rootPrefix = norm.startsWith('.cursor/skills/')
+    ? '.cursor/skills'
+    : norm.startsWith('.codex/skills/')
+      ? '.codex/skills'
+      : norm.startsWith('.dev-coach/scripts/')
+        ? '.dev-coach/scripts'
+        : null;
+  if (!rootPrefix) {
     return;
   }
-  const skillDir = path.dirname(path.join(targetDir, relPath));
-  try {
-    if (fs.existsSync(skillDir) && fs.readdirSync(skillDir).length === 0) {
-      fs.rmdirSync(skillDir);
-    }
-  } catch {
-    // ignore
-  }
+  pruneEmptyDirsUpTo(targetDir, path.join(targetDir, norm), rootPrefix, true);
 }
 
 function resolveMode(state, continueState) {
@@ -367,23 +239,6 @@ function resolveAdapters(optsAgents, state) {
     }
   }
   return ['cursor', 'codex'];
-}
-
-function buildProtectedPaths(continueState) {
-  const set = new Set();
-  if (!continueState || typeof continueState !== 'object') {
-    return set;
-  }
-  for (const field of ['preExistingTrackedKitFiles', 'preExistingUntrackedKitDirFiles']) {
-    if (Array.isArray(continueState[field])) {
-      for (const p of continueState[field]) {
-        if (typeof p === 'string' && p.trim()) {
-          set.add(normalizeRel(p.trim()));
-        }
-      }
-    }
-  }
-  return set;
 }
 
 function syncContinueState(continueStatePath, continueState, addedFiles, removedFiles) {
@@ -706,7 +561,7 @@ async function runUpdate(opts) {
       const diskHash = sha256Buffer(fs.readFileSync(diskPath));
       if (diskHash === oldHash) {
         fs.rmSync(diskPath, { force: true });
-        pruneEmptySkillParent(targetDir, rel);
+        pruneEmptyManagedParent(targetDir, rel);
         removed.push(rel);
       } else {
         preservedCustomFiles.push(rel);

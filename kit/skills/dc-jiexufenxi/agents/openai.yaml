@@ -1,0 +1,7 @@
+interface:
+  display_name: "dc-jiexufenxi 接续只读分析"
+  short_description: "零污染只读摸底外部 GitHub 仓库或本机老项目现状、环境缺口与存量文档"
+  default_prompt: "请运行 $dc-jiexufenxi 对目标仓库或老项目目录执行只读摸底并对齐接续方向"
+
+policy:
+  allow_implicit_invocation: false

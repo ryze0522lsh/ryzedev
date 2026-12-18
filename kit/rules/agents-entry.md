@@ -8,17 +8,17 @@
 
 ## 6 条工程硬红线
 1. **技术栈策略**：已有项目必须**沿用项目现有技术栈**，严禁重新选型或套用黄金栈；仅全新空白项目按 `02-spec-propose` 自动锁定黄金栈。
-2. **四关顺序门禁**：新需求须经 `01-grill-beginner` → `02-spec-propose` 在 `specs/active/<slug>/` 逐关确认 `brief.md` → `prototype.md`（按**本次变更**判定：仅界面变更附 `prototype.html`，纯数据库/数据入库/内部重构等可在 `brief.md` 标 `原型需求: 免原型` 直接跳过原型）→ `architecture.md` → `milestone.md`（+ `plan.md` + `changes.md`）；未通过 `spec-check.mjs <slug> --stage apply --require-approved` 前严禁改业务源码。
-3. **先懂后改与原位保护**：面对已有代码先执行 `05-understand-first`；代码永远优先于旧文档，运行产物（`outputs/`/`.runtime/`）原位不动。日常开发对原 `README.md`/`docs/` 默认只读不改；**仅 `/dc-init` 经 1 张映射确认卡确认后，可在 `managed` 模式下按所选 `en`/`zh` 标准架构彻底归档旧文档（迁移活跃引用、退役旧脚本，做到 0 残留旧说明目录）、重组业务代码目录并同步修正 `import`/软链接/服务配置（先打检查点与备份，全量测试通过方生效，3 轮未过自动回滚）**，`stealth` 仍降级为 `copy` 快照不动原跟踪文件。
-4. **最小爆炸半径与并发护栏**：严禁改动 `plan.md` 范围外文件或写占位假代码；严禁同一工作目录对多个 `in_progress` 里程碑并发写代码（并发须用 `worktree.mjs` 物理隔离）。
-5. **切片存档与 3 轮熔断**：每通过 1 个切片运行 `checkpoint.mjs save`；同一报错连修 3 轮仍未过立即停止，引导 `07-time-machine` 无损回退。
-6. **证据验收与规矩沉淀**：交付必须附真实运行/测试证据与白话验收步骤；归档走 `04-spec-archive` 并运行 `doc-sync.mjs check`；发现可复发项目坑点时征得确认后精炼追加至上方项目自身规则。
+2. **S/M/L 分级车道与门禁**：经 `01-grill-beginner` → `02-spec-propose` 判定车道：S 级（≤2 文件、无架构/数据结构变更、可逆）1 句话确认边界后直接 TDD + 真实证据 + `checkpoint.mjs` + 顺手更新 `specs/current/`（免建 `specs/active/`）；M 级（单模块）合并 `brief.md` + `plan.md`（仅界面改动附 `prototype.html`）；L 级（新项目/跨模块/改库）走 `brief.md` → `prototype.md`（纯数据/重构可标 `原型需求: 免原型` 跳过）→ `architecture.md` → `milestone.md`（+ `plan.md` + `changes.md`）。M/L 级未过 `spec-check.mjs <slug> --stage apply --require-approved` 严禁改业务源码。
+3. **先懂后改与两档整理**：面对已有代码先跑 `05-understand-first`（含 `git log` 设计动机与 `env-wizard` `<REDACTED>` 脱敏修复）；代码优先于旧文档，运行产物（`outputs/`/`.runtime/`）原位不动。日常对原 `README.md`/`docs/` 默认只读不改；`/dc-init` 默认保持英文代码目录并分两档整理：第 1 档（默认）安全快整理（极简 `README.md` + 两层 `AGENTS.md` + 核真 `specs/current/` + `legacy-archive.mjs` 归档无引用旧文档/冲突规则 + 最小冒烟，不搬业务源码）；第 2 档（可选）补齐冒烟后逐模块迁移、每迁必验 + 检查点（`stealth` 仅 `copy` 快照）。
+4. **最小爆炸半径与并发护栏**：严禁改动 `plan.md` 范围外文件（由 `spec-check.mjs --check-scope` 校验）或写占位假代码；严禁同一工作目录对多个 `in_progress` 里程碑并发写代码（并发须用 `worktree.mjs` 物理隔离）。
+5. **切片存档与 3 轮熔断**：每通过 1 个切片运行 `checkpoint.mjs save`；第 2 轮失败后必须先执行 `attack-the-premise` 写 1 句话前提并实验证伪，第 3 轮仍败立即熔断停手并引导 `07-time-machine` 无损回退。
+6. **证据验收、记忆沉淀与复盘**：交付须附真实运行/测试证据（按需沉淀 `qa/verify-<app>.md`、`specs/glossary.md`、`specs/adr.md`）；归档走 `04-spec-archive` 并运行 `doc-sync.mjs check`（定期 `hotspots` 巡检记入 `specs/backlog.md`）；重复踩坑优先升级为回归测试/Lint/机械检查，无法机械化才精炼记入上方项目自身规则（≤8 条）。
 
 ## 极简技能与工具路由（详细流程见对应 `SKILL.md`）
 - **默认路由入口**：收到任何自然语言需求，先读 `00-auto-router` 判断阶段（含多会话新需求分流），再按需加载技能：
   - 日常流程：`01-grill-beginner`、`02-spec-propose`、`03-spec-apply`、`04-spec-archive`、`05-understand-first`、`06-bug-fix`、`07-time-machine`、`08-subagent-dispatch`（Cursor 在 `.cursor/skills/`，Codex 在 `.codex/skills/`）。
 - **统一 `dc-` 指令速查**：
-  - 初始化、统一目录重塑与旧资料归档：`dc-init`（`/dc-init` · `$dc-init`）
+  - 自动探测体检、单卡预览与两档目录重塑：`dc-init`（`/dc-init` · `$dc-init`）
   - 存量项目分析/接管：`dc-jiexufenxi`（`/dc-jiexufenxi` · `$dc-jiexufenxi` · `/dc-analyze` · `$dc-analyze`）→ `dc-jiexukaifa`（`/dc-jiexukaifa` · `$dc-jiexukaifa` · `/dc-takeover` · `$dc-takeover`）
   - 文档防漂移与旧文档核真转化：`dc-tongbu`（`/dc-tongbu` · `$dc-tongbu` · `/dc-sync` · `$dc-sync`）
   - 套件检查更新：`dc-gengxin`（`/dc-gengxin` · `$dc-gengxin` · `/dc-update` · `$dc-update`）

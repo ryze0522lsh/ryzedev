@@ -3,176 +3,48 @@ name: 02-spec-propose
 description: 四阶段顺序门禁提案技能。按本次变更内容判定原型需求（界面原型 / 文字原型 / 免原型跳过），严格按 brief -> prototype（免原型则跳过）-> architecture -> milestone/plan/changes 顺序逐关确认，未确认里程碑前严禁编码。
 ---
 
-# 02-spec-propose：顺序门禁提案（需求边界 → 按需原型 → 架构 → 里程碑）
+# 02-spec-propose：顺序门禁提案（S/M/L 风险分级与爆炸半径声明）
 
-核心原则：**按“需求边界 → 自适应原型（纯数据/底层变更可免原型直通架构） → 白话架构 → 结构化里程碑方案”逐关确认，每一关未点头绝不跳入下一关，未确认里程碑绝不写一行代码。**
+核心原则：**按 S / M / L 风险分级车道适配门禁：S 级免建 `specs/active/`；M 级合并轻量 `brief + plan`（仅界面改动出原型）；L 级按“需求边界 → 自适应原型（纯数据/底层变更可免原型直通架构） → 白话架构 → 结构化里程碑方案”逐关确认，未过门禁绝不写一行代码。**
 
-## 前置准备
+## 1. S / M / L 风险分级车道
 
-1. 为当前功能取一个简短英文小写连字符名字 `<slug>`（如 `expense-tracker`、`db-order-import`）。
-2. 若 `specs/current/` 已有模块文档，先只读相关文档，确保新提案不与已有功能冲突；同时可读取 `.dev-coach/config.json`（若存在）了解整仓默认 `projectCategory`，**但禁止因为整仓是 `ui` 界面项目就盲目给纯数据库/脚本/后端改动生成网页原型——原型形态必须严格按“本次具体变更内容”单独判定**。
-3. **检查其他活跃提案与模块冲突**：扫描 `specs/active/` 下除当前 `<slug>` 外的所有 `specs/active/*/plan.md` 与 `milestone.md`（并可运行 `node .dev-coach/scripts/progress.mjs list-milestones --json`），对比“影响范围 / 涉及文件”及目标 `specs/current/<module>.md`。若发现潜在模块或文件重叠，立即向用户明确预警并在各自 `plan.md` 划清边界。
-4. **支持新会话并行只写规划文档**：若当前已有其他 `in_progress` 里程碑正在开发，本新会话仍可安全完成当前 `<slug>` 的 `brief.md` → `prototype.md` → `architecture.md` → `milestone.md` / `plan.md` / `changes.md` 四道规划门禁（**全程绝不修改任何业务源码**）。规划全部确认后，提示用户按需选择：① 等原里程碑完成后再在主目录实施；或 ② 运行 `node .dev-coach/scripts/worktree.mjs create --slug <新slug>` 在独立 Git worktree 中并行写代码（也可将暂缓点子登记进 `specs/backlog.md`）。
-5. **范围变更遵循先改文档再改代码**：若本次是对已有活跃里程碑的扩充或范围调整，必须先更新对应 `specs/active/<当前slug>/` 下的 `brief.md`、`prototype.md`、`architecture.md`、`milestone.md`、`plan.md`、`changes.md` 并重新通过 `spec-check.mjs` 确认门禁，**严禁先改业务代码再补文档**。
+| 车道 | 适用范围 | 文档与门禁要求 | 开工校验命令 |
+| :--- | :--- | :--- | :--- |
+| **S 级**（微改动） | `≤2 个文件`、无架构/数据结构变更、可逆 | **免建 `specs/active/` 整套文件**：1 句话复述目标与边界，用户确认后直接 TDD + 证据 + `checkpoint.mjs save` + 更新 `specs/current/` | `node .dev-coach/scripts/spec-check.mjs --lane s --require-approved --json` |
+| **M 级**（单模块新能力） | 单个模块内新增接口、组件、脚本或局部功能 | 合并轻量 **`brief.md` + `plan.md`**（`- 风险等级: M`、`- 原型需求: 界面原型\|免原型`；**仅界面改动**补 `prototype.md` + `prototype.html`），免建 `architecture.md`/`milestone.md`，1～2 次确认开工 | `node .dev-coach/scripts/spec-check.mjs <slug> --stage apply --require-approved --json` |
+| **L 级**（大功能/新项目） | 新项目、跨模块大功能、改库迁移或高风险改造 | `- 风险等级: L`（省略默认 L 级），严格走完下方**四道顺序门禁**并由 `coach-manager` 多波次推进 | `node .dev-coach/scripts/spec-check.mjs <slug> --stage apply --require-approved --json` |
 
----
+### M 级轻量车道关键结构（完整模板见 `references/gate-templates.md`）
+- `plan.md`（推荐拆出以便 `--check-scope` 校验）必须包含 `## 影响范围（爆炸半径控制）`：
+  - **预计新增/修改的文件**：支持精确路径（`src/a.js`）、目录前缀（`src/utils/`）与通配符（`tests/*.test.mjs`、`src/**`），开工前不得留 `<...>` 占位符；
+  - **明确不触碰的既有文件/模块**：列出禁止触碰路径（若无写 `(无)`）。
+- 仅当 `原型需求: 界面原型` 时生成 `prototype.md` + `prototype.html`；否则展示 1 张 `brief + plan` 确认卡，确认后改 `状态: 已确认` 并运行 `spec-check.mjs <slug> --stage apply --require-approved --json` 放行。
 
-## 四道顺序门禁（严禁跳级，每关必须真实调用 `spec-check.mjs`）
+## 2. 前置准备（严禁跳过）
 
-### 门禁 1：需求边界（`specs/active/<slug>/brief.md`）
+1. 取简短英文小写连字符 `<slug>`；只读相关 `specs/current/`、`specs/glossary.md` 与 `specs/adr.md`（沿用既定术语与已采纳架构决策，禁止无故漂移命名），**严禁因整仓是 `ui` 就盲目给纯数据库/脚本改动出网页原型**——原型需求必须按“本次具体改什么”单独判定。
+2. **排查多提案冲突**：扫描其他 `specs/active/*/plan.md` 与 `milestone.md`（并运行 `node .dev-coach/scripts/progress.mjs list-milestones --json`），有重叠先预警并划清边界。
+3. **支持新会话只写规划与 `worktree.mjs`**：已有 `in_progress` 里程碑时，新会话仍可安全走完四关门禁（**绝不修改任何业务源码**）；确认后提示等原里程碑完成、运行 `node .dev-coach/scripts/worktree.mjs create --slug <新slug>` 隔离开发，或记入 `specs/backlog.md`。
+4. **先改文档再改代码**：扩充范围必须先更新 `specs/active/<slug>/` 并重跑 `spec-check.mjs`，严禁先改业务代码。
 
-1. **按本次变更内容判定原型需求（3 选 1，严禁一律画网页原型）**：
-   | 原型需求 | 适用场景（看**本次改什么**，不看整个项目是不是网页） | 门禁 2 产出行动作 |
-   | :--- | :--- | :--- |
-   | `界面原型` | 本次明确**新增或修改前端页面、弹窗、表单、按钮布局或可视交互流程** | 生成 `prototype.md` + 独立零 CDN `prototype.html` |
-   | `文字原型` | 本次**不改前端页面**，但会新增/调整命令行交互、对外 API 契约、用户可见报告格式或跨步骤业务流程，需要提前对齐输入输出 | 仅生成文字版 `prototype.md`，**严禁生成 `prototype.html`** |
-   | `免原型` | 本次属于**数据库建表/加字段/改造表结构、批量导入/清洗/迁移数据入库、纯后端内部逻辑/定时任务/算法、代码重构、性能优化、配置或脚本维护** | 在 `brief.md` 标明 `- 原型需求: 免原型` 与 `- 免原型原因: ...`，**直接跳过门禁 2（不建 `prototype.md` 也不建 `prototype.html`），确认 `brief.md` 后直通门禁 3 `architecture.md`** |
+## 3. 四道顺序门禁（模板详阅 `references/gate-templates.md`）
 
-2. 生成 `specs/active/<slug>/brief.md`：
-   ```markdown
-   # <功能中文名称>
-
-   - 状态: 待确认
-   - 创建日期: YYYY-MM-DD
-   - 原型需求: <界面原型|文字原型|免原型>
-   - 免原型原因: <仅选“免原型”时填写，如：仅向数据库写入/迁移商品数据与调整表结构，不涉及前端页面或新交互流程>
-
-   ## 为什么要做 / 核心目标
-   （1~2 句大白话）
-
-   ## 这一版明确做什么
-   - ...
-
-   ## 这一版明确不做什么（边界防失控）
-   - ...
-
-   ## 白话验收标准（3~5 条）
-   1. ...
-   2. ...
-   ```
-3. 向用户展示精简的 3 句话边界确认卡（做什么 / 这次不做 / 怎么算做好），**并明确写明本次的原型策略**（例如：“本次仅涉及数据库数据入库/改造，设为**免原型**，确认边界后直接进入架构与数据方案讨论”或“确认边界后为你生成网页/文字原型”），等待用户确认（若用户刚在 `01-grill-beginner` 已当场核对过且无新增分歧，可一并确认后立即推进，**但必须先落盘 `brief.md` 并更新为 `状态: 已确认`**）。
-4. 用户确认后，将 `brief.md` 改为 `状态: 已确认`，并运行：
-   ```bash
-   node .dev-coach/scripts/spec-check.mjs <slug> --stage brief --json
-   ```
-   - 若 `brief.md` 声明了 `原型需求: 免原型`，此时运行 `--stage prototype --json` 也会自动放行；直接进入门禁 3（`architecture.md`）。
-
----
-
-### 门禁 2：按需原型与反复修改（`specs/active/<slug>/prototype.md` + 仅界面变更附 `prototype.html`）
-
-> **硬阻断**：`brief.md` 未通过门禁 1 前，不进入原型或架构；**非 `免原型` 变更在原型未确认前，严禁开始讨论或编写 `architecture.md`！**
-
-1. **按本次变更的原型需求分别处理**：
-   - **情况 A — 界面变更（`原型需求: 界面原型`）**：
-     - 生成 `specs/active/<slug>/prototype.md`（必须标明 `- 变更类型: 界面类` 和 `- 状态: 待确认`，列出页面清单、核心交互步骤、布局重点及本地预览路径；兼容旧字段 `项目类型: 界面类`）。
-     - **同时必须生成独立可打开预览的 `specs/active/<slug>/prototype.html`**：零外部 CDN 依赖（纯原生 HTML + CSS + JS 内联在一个文件中），用真实可点按的按钮、切换视图、模拟表单反馈把关键页面与流转做活，让用户双击或在浏览器打开就能亲自点一点体验效果。
-   - **情况 B — 非界面交互变更（`原型需求: 文字原型`）**：
-     - 生成 `specs/active/<slug>/prototype.md`（必须标明 `- 变更类型: 非界面类` 和 `- 状态: 待确认`，用直观的文字流程图 / ASCII 线框、核心命令或接口的输入输出示例、状态流转表展示最终用起来的样子；兼容旧字段 `项目类型: 非界面类`）。
-     - **严禁生成 `prototype.html`**（`spec-check.mjs` 会直接报错拦截）。
-   - **情况 C — 免原型变更（`原型需求: 免原型`）**：
-     - **直接跳过本门禁**：不生成 `prototype.md`，**严禁生成 `prototype.html`**；确认 `brief.md` 后直接推进到门禁 3（`architecture.md`）。
-2. **输出原型导览并开启无限次白话修改循环（仅情况 A / B）**：
-   - 界面变更告诉用户怎么直接打开 `specs/active/<slug>/prototype.html` 点一点；文字原型直接用通俗大白话展示流程与示例结果。
-   - 附带明确提示：
-     > 📍 **当前阶段**：2/6 原型设计与确认  
-     > 👉 **下一步**：你可以先看看这个原型顺不顺手！想把哪个按钮挪位置、加减字段或改流程都可以直接跟我说，我们改到你满意为止；如果觉得没问题，回复**“确认原型”**我们就进入下一步架构讨论。
-   - **多轮迭代**：只要用户提出调整意见，保持 `prototype.md` 为 `状态: 待确认`，同步修改 `prototype.md`（及界面变更的 `prototype.html`）并再次请用户看效果，直到用户明确满意。
-3. **确认落盘与门禁校验（仅情况 A / B）**：
-   - 用户明确说“原型确认 / 没问题了”后，将 `prototype.md` 更新为 `状态: 已确认`，并运行：
-     ```bash
-     node .dev-coach/scripts/spec-check.mjs <slug> --stage prototype --json
-     ```
-
----
-
-### 门禁 3：白话架构讨论与确认（`specs/active/<slug>/architecture.md`）
-
-> **硬阻断**：若本次非 `免原型`，`prototype` 门禁未通过（`prototype.md` 非 `已确认`）前，**严禁进入架构讨论或写入 `architecture.md`**；若 `brief.md` 已标 `原型需求: 免原型` 且 `brief.md` 为 `已确认`，可直接进入本门禁；架构未确认前，**严禁生成最终里程碑方案！**
-
-*(注：若本次为数据库改造或数据入库等 `免原型` 变更，请在本阶段重点用人话讲清表结构变化、数据校验规则、兼容性及失败回滚保护。)*
-
-1. **确认技术栈策略（已有项目直接沿用，仅全新项目自动锁定）**：
-   - **已有项目直接沿用现有技术栈（严禁重新锁定）**：只要仓库内已存在业务源码/依赖清单，或 `.dev-coach/config.json` / `.dev-coach/state.json` 标记为 `existing`，**必须直接沿用项目当前真实技术栈**（从实际代码、依赖清单、`specs/current/` 或 `specs/project.md` 读取并如实回填到 `specs/project.md`），**严禁套用全新项目黄金技术栈、严禁引导用户再次“锁定技术栈”或擅自引入新框架**；只有用户主动要求重写/迁移技术栈时才可讨论变更。
-   - **仅限全新空白项目自动锁定黄金技术栈（不考新手）**：仅当 `projectType === "new"` 且仓库无既有业务源码/依赖清单、`specs/project.md` 尚未确定技术栈时，才按黄金栈自动锁定并写入 `specs/project.md`：
-     - 纯网页 / 互动工具 / 展示页 → `Vite + React + Tailwind CSS`
-     - 需要保存用户数据/后台的全栈 Web 应用 → `Next.js + SQLite`
-     - 数据处理 / 批处理 / 自动化脚本 → `Python`
-2. **用大白话整理架构方案并落盘 `specs/active/<slug>/architecture.md`**：
-   - 严禁堆砌术语黑话，用生活化语言讲清 4 件事：**系统拆成哪几块、数据放哪里怎么流转、为什么这样选（给出新手友好默认推荐）、有哪些关键边界/风险防线**。
-   - 文件模板：
-     ```markdown
-     # 架构方案：<功能中文名称>
-
-     - 状态: 待确认
-     - 技术栈: <已有项目写“沿用现有技术栈：<实际技术栈>”；全新空白项目写“锁定技术栈：<黄金技术栈>”>
-
-     ## 系统模块分工（用人话解释每一块干嘛）
-     - ...
-
-     ## 数据存哪里、怎么流动
-     - ...
-
-     ## 关键架构决策与默认推荐理由
-     - ...
-
-     ## 边界保护与依赖约定
-     - ...
-     ```
-3. **白话讨论与确认卡（如有分叉最多提 2 个 `(推荐)` 选择题）**：
-   - 输出简洁一屏摘要，明确给出：
-     > 📍 **当前阶段**：3/6 架构讨论与确认  
-     > 👉 **下一步**：我按最稳妥的新手方案帮你搭好了架构草图（见上方摘要）。如果有想调整的地方直接告诉我；如果没问题，回复**“确认架构”**，我立刻为你拆解本次里程碑任务清单！
-4. **确认落盘与门禁校验**：
-   - 用户明确确认后，将 `architecture.md` 更新为 `状态: 已确认`，若属于全新项目并在 `AGENTS.md` 存在 `<!-- project-rules:start -->` 区块，顺手把已确定的技术栈、启动/测试命令与核心目录回填进项目自身规则（已有项目保持沿用现有技术栈不重锁），并运行：
-     ```bash
-     node .dev-coach/scripts/spec-check.mjs <slug> --stage architecture --json
-     ```
-
----
-
-### 门禁 4：结构化里程碑方案与任务清单（`milestone.md` + `plan.md` + `changes.md`）
-
-> **硬阻断**：`architecture` 门禁未通过前，严禁生成最终里程碑；`milestone.md` 未确认且 `spec-check.mjs <slug> --stage apply --require-approved` 未通过前，**严禁派发开发任务或修改业务代码！**
-
-1. **生成 `specs/active/<slug>/milestone.md`**（必须同时包含两大核心章节，严格对齐自动化校验）：
-   ```markdown
-   # 里程碑方案 M1：<里程碑中文名称>
-
-   - 状态: 待确认
-   - 里程碑编号: M1
-   - 所属功能: <slug>
-
-   ## 本里程碑解决的需求
-   - 覆盖需求范围：
-     - ...
-   - 里程碑级验收标准：
-     1. ...
-     2. ...
-
-   ## 本里程碑开启的开发任务
-   | 任务ID | 任务内容 | 涉及文件（爆炸半径） | 依赖前置 | 并行波次 | 验证方式 |
-   | :--- | :--- | :--- | :--- | :--- | :--- |
-   | T1 | ... | `...` | 无 | Wave 1 | ... |
-   | T2 | ... | `...` | T1 | Wave 2 | ... |
-   ```
-2. **同步生成 `specs/active/<slug>/plan.md` 与 `changes.md`**：
-   - `plan.md`：包含 `## 技术栈（已有项目沿用现有技术栈 / 新项目锁定技术栈）`、`## 影响范围（爆炸半径控制）`（`预计新增/修改的文件` + `明确不触碰的既有文件/模块`）、`## 反垃圾代码提醒`，以及与 `milestone.md` 任务一一对应的 `- [ ]` 垂直切片清单。
-   - `changes.md`：包含 `- 目标模块文档：specs/current/<module>.md` 以及 `## 新增` / `## 修改` / `## 移除`。
-3. **运行结构检查并输出里程碑确认卡【强制停止】**：
-   - 先运行结构校验（验证文件结构完备性；`--stage milestone` 确认待审批前可先检查各文档存在且格式无误）：
-     ```bash
-     node .dev-coach/scripts/spec-check.mjs <slug> --json
-     ```
-   - 向用户输出**一页看懂的里程碑确认卡**（严禁刷屏底层细节）：
-     - **本里程碑解决哪些需求**（目标 + 验收标准）
-     - **本里程碑会开启哪些开发任务**（按波次列出白话任务与预期可见效果）
-     - **安全边界**：明确不会动哪些已有文件
-     - > 📍 **当前阶段**：4/6 里程碑方案确认  
-       > 👉 **下一步**：回复**“确认里程碑”**或**“开始开发”**，我就会把这套方案交给里程碑管家推进实现；想增减任务或调整范围现在随时说！
-4. **用户确认并放行开发**：
-   - 当用户明确确认后，将 `specs/active/<slug>/milestone.md` 更新为 `状态: 已确认`，并运行最终开门校验：
+1. **门禁 1：`brief.md`（需求边界 + 原型需求 3 选 1）**
+   - `界面原型`（改前端页面/布局/交互 → `prototype.md` + 零 CDN `prototype.html`）；`文字原型`（命令行/API/报告流程 → 仅文字 `prototype.md`，严禁 `prototype.html`）；`免原型`（建表/数据入库/内部算法/重构/配置脚本 → 填 `免原型原因` 并直接跳过门禁 2）。
+   - 确认后标 `状态: 已确认` 并运行 `node .dev-coach/scripts/spec-check.mjs <slug> --stage brief --json`。
+2. **门禁 2：`prototype.md`（仅 `界面原型` 附 `prototype.html`，`免原型` 跳过）**
+   - `brief.md` 未确认前不进入原型；非 `免原型` 未确认前严禁编写 `architecture.md`。支持反复修改直到确认，确认后运行 `node .dev-coach/scripts/spec-check.mjs <slug> --stage prototype --json`。
+3. **门禁 3：`architecture.md`（白话架构 + 技术栈策略）**
+   - **已有项目直接沿用项目当前真实技术栈，严禁套用全新项目黄金技术栈或重锁**；仅全新空白项目按 `references/gate-templates.md` §4 自动锁定黄金栈。
+   - 确认后若涉及新领域术语或跨里程碑架构取舍，同步记录到 `specs/glossary.md` / `specs/adr.md`（更新全新项目规则）并运行 `node .dev-coach/scripts/spec-check.mjs <slug> --stage architecture --json`。
+4. **门禁 4：`milestone.md` + `plan.md` + `changes.md`**
+   - `milestone.md` 必须含 `## 本里程碑解决的需求` 与 `## 本里程碑开启的开发任务`；`plan.md` 必须含 `## 影响范围（爆炸半径控制）`（`预计新增/修改的文件` + `明确不触碰的既有文件/模块`）与 `- [ ]` 切片清单；`changes.md` 记录增量。
+   - 先运行 `node .dev-coach/scripts/spec-check.mjs <slug> --json` 核验结构，向用户输出一页确认卡；用户确认 `milestone.md` 为 `状态: 已确认` 后运行：
      ```bash
      node .dev-coach/scripts/spec-check.mjs <slug> --stage apply --require-approved --json
      ```
-   - 只有退出码为 `0` 时，才可正式转入 `03-spec-apply` 开始推进开发。
+     退出码 `0` 才可转入 `03-spec-apply`（开发阶段由 `spec-check.mjs <slug> --check-scope --json` 强制拦截越界改动）。
+
+## 按需参考资料（`references/`）
+- M/L 级 `brief.md`、`prototype.md`、`architecture.md`、`milestone.md`、`plan.md`、`changes.md` 完整模板、黄金栈对照表与爆炸半径路径语法：见 `references/gate-templates.md`。

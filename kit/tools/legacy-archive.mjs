@@ -1,59 +1,38 @@
 #!/usr/bin/env node
 import fs from 'node:fs';
 import path from 'node:path';
-import crypto from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import {
+  KIT_INFRA_DIRS,
+  RUNTIME_ARTIFACT_DIRS,
+  DOC_SUBDIR_RE,
+  CODE_FILE_EXT_RE,
+  CODE_MANIFEST_NAME_RE,
+  TRUTH_REQUIREMENTS_RE,
+  TRUTH_API_RE,
+  SAFE_ENV_TEMPLATE_RE,
+  COPILOT_WORD,
+  ROOT_CONFLICT_RULE_MAP,
+  SUBDIR_CONFLICT_RULE_MAP,
+} from './lib/constants.mjs';
+import {
+  normalizeRel as normalizeRelBase,
+  escapeRegExp,
+  readJsonSafe as readJsonSafeBase,
+  realDirKey,
+  sha256File,
+  isTextBuffer,
+  tryGit,
+  expandEqualsArgs,
+  isReadonlyGitError,
+} from './lib/fs-git.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-const KIT_INFRA_DIRS = new Set([
-  '.git',
-  '.dev-coach',
-  '.dev-coach-tmp',
-  'specs',
-  'qa',
-  '.cursor',
-  '.codex',
-]);
-
-const RUNTIME_ARTIFACT_DIRS = new Set([
-  'outputs',
-  'output',
-  '.runtime',
-  'dist',
-  'build',
-  'target',
-  '.next',
-  '.nuxt',
-  'out',
-  '.venv',
-  'venv',
-  'env',
-  'node_modules',
-  'logs',
-  'log',
-  'tmp',
-  'temp',
-  'coverage',
-  '__pycache__',
-  '.pytest_cache',
-  '.mypy_cache',
-  '.ruff_cache',
-  '.tox',
-  '.cache',
-  'site-packages',
-  '__pypackages__',
-  '.turbo',
-  '.parcel-cache',
-]);
-
 const SKIP_ROOT_META_RE =
   /^(?:agents|license|licence|changelog|code_of_conduct|security|pull_request_template|issue_template|funding)(?:[._-].+)?\.mdx?$/i;
-
-const DOC_SUBDIR_RE =
-  /^(?:docs?|wiki|guides?|manuals?|adrs?|rfcs?|notes?|documentation)$/i;
 
 const DOC_CN_SUFFIX_RE =
   /(?:文档|说明|手册|指南|规范|笔记|资料|教程|参考|概述|总览|汇总|表结构|架构|规划|设计)/;
@@ -61,17 +40,9 @@ const DOC_CN_SUFFIX_RE =
 const RETIRED_HINT_RE =
   /(?:调整|临时任务|废弃|历史|归档|旧版?|deprecated|retired|legacy|archive|old|backup|bak)/i;
 
-const CODE_FILE_EXT_RE =
-  /\.(?:py|[cm]?[jt]sx?|go|rs|java|kt|rb|php|cs|c|cpp|h|hpp|vue|svelte|sh|bash|zsh|ps1|bat|cmd)$/i;
-
-const CODE_MANIFEST_NAME_RE =
-  /^(?:package\.json|pyproject\.toml|go\.mod|cargo\.toml|makefile|dockerfile|docker-compose\.ya?ml|compose\.ya?ml)$/i;
-
 const TRUTH_EXT_RE = /\.sql$/i;
-const TRUTH_REQUIREMENTS_RE = /^requirements(?:[._-][A-Za-z0-9._-]+)?\.(?:txt|in|lock)$/i;
-const TRUTH_API_RE = /^(?:openapi|swagger)\.(?:ya?ml|json)$/i;
 const TRUTH_SCHEMA_CFG_RE = /^(?:schema\.prisma|drizzle\.config\.(?:ts|js|mjs))$/i;
-const TRUTH_ENV_RE = /^\.env\.(?:example|sample|template)$/i;
+const TRUTH_ENV_RE = SAFE_ENV_TEMPLATE_RE;
 
 const CODE_SCAN_EXT_RE =
   /\.(?:py|[cm]?[jt]sx?|ps1|sh|bash|zsh|bat|cmd|json|ya?ml|toml|ini|cfg|conf|service|sql|go|rs|java|rb|php|cs)$/i;
@@ -98,70 +69,17 @@ const GENERIC_DOC_BASENAMES = new Set([
   'licence.md',
 ]);
 
-const CLAU_WORD = ['clau', 'de'].join('');
-const WIND_WORD = ['wind', 'surf'].join('');
-const CLINE_WORD = ['cl', 'ine'].join('');
-const COPILOT_WORD = ['co', 'pilot'].join('');
-
-const ROOT_CONFLICT_RULE_MAP = new Map([
-  ['.cursorrules', { kind: 'cursorrules', reason: '旧版 Cursor 单文件规则' }],
-  ['.cursorrules.md', { kind: 'cursorrules', reason: '旧版 Cursor 单文件规则' }],
-  ['gemini.md', { kind: 'legacy-rule', reason: '非 Dev Coach 遗留 AI 规则文件' }],
-  [`${CLAU_WORD}.md`, { kind: 'legacy-rule', reason: '非 Dev Coach 遗留 AI 规则文件' }],
-  [`${CLAU_WORD}.local.md`, { kind: 'legacy-rule', reason: '非 Dev Coach 遗留 AI 规则文件' }],
-  [`.${WIND_WORD}rules`, { kind: 'legacy-rule', reason: '非 Dev Coach 遗留 AI 规则文件' }],
-  [`.${CLINE_WORD}rules`, { kind: 'legacy-rule', reason: '非 Dev Coach 遗留 AI 规则文件' }],
-]);
-
-const SUBDIR_CONFLICT_RULE_MAP = new Map([
-  ['agents.md', { kind: 'subdir-agents', reason: '子目录 AGENTS.md 与根规范冲突' }],
-  ['agents.override.md', { kind: 'subdir-agents', reason: '子目录 AGENTS.override.md 与根规范冲突' }],
-  ['.cursorrules', { kind: 'cursorrules', reason: '子目录旧版 Cursor 规则' }],
-  ['.cursorrules.md', { kind: 'cursorrules', reason: '子目录旧版 Cursor 规则' }],
-  ['gemini.md', { kind: 'legacy-rule', reason: '子目录遗留 AI 规则文件' }],
-  [`${CLAU_WORD}.md`, { kind: 'legacy-rule', reason: '子目录遗留 AI 规则文件' }],
-  [`${CLAU_WORD}.local.md`, { kind: 'legacy-rule', reason: '子目录遗留 AI 规则文件' }],
-  [`.${WIND_WORD}rules`, { kind: 'legacy-rule', reason: '子目录遗留 AI 规则文件' }],
-  [`.${CLINE_WORD}rules`, { kind: 'legacy-rule', reason: '子目录遗留 AI 规则文件' }],
-]);
-
 const MAX_CODE_SCAN_BYTES = 2 * 1024 * 1024;
 const MAX_ROOT_LAUNCHER_BYTES = 512 * 1024;
 const MAX_SUBDIR_DEPTH = 6;
 const MAX_WALK_DIRS = 3000;
 
 function normalizeRel(relPath) {
-  return String(relPath || '').replace(/\\/g, '/').replace(/^\.\//, '').replace(/\/+$/, '');
-}
-
-function escapeRegExp(str) {
-  return String(str).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return normalizeRelBase(relPath, { stripTrailingSlash: true });
 }
 
 function readJsonSafe(filePath) {
-  try {
-    const st = fs.lstatSync(filePath);
-    if (st.isSymbolicLink() || !st.isFile()) return null;
-    const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
-    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null;
-  } catch {
-    return null;
-  }
-}
-
-function realDirKey(dirAbs) {
-  try {
-    const rp = fs.realpathSync(dirAbs);
-    return process.platform === 'win32' ? rp.toLowerCase() : rp;
-  } catch {
-    return null;
-  }
-}
-
-function sha256File(filePath) {
-  const hash = crypto.createHash('sha256');
-  hash.update(fs.readFileSync(filePath));
-  return hash.digest('hex');
+  return readJsonSafeBase(filePath, { rejectSymlink: true });
 }
 
 function inspectSymlink(fullPath, relPath) {
@@ -208,14 +126,6 @@ function isDocDirName(name) {
   return DOC_SUBDIR_RE.test(name) || DOC_CN_SUFFIX_RE.test(name);
 }
 
-function isTextBuffer(buf) {
-  const limit = Math.min(buf.length, 4096);
-  for (let i = 0; i < limit; i += 1) {
-    if (buf[i] === 0) return false;
-  }
-  return true;
-}
-
 export function detectArchiveMode(targetDir) {
   const resolvedRoot = path.resolve(targetDir || process.cwd());
   const continueState = readJsonSafe(path.join(resolvedRoot, '.dev-coach', 'continue-state.json'));
@@ -238,6 +148,222 @@ export function detectArchiveMode(targetDir) {
     if (state.mode === 'managed' || state.hostingMode === 'managed') return 'move';
   }
   return 'move';
+}
+
+const SLASH_COMMENT_EXT_RE =
+  /\.(?:[cm]?[jt]sx?|go|rs|java|kt|cs|c|cpp|h|hpp|php|vue|svelte)$/i;
+const JS_TS_EXT_RE = /\.(?:[cm]?[jt]sx?|vue|svelte)$/i;
+const HASH_COMMENT_EXT_RE = /\.(?:py|sh|bash|zsh|ps1|rb|ya?ml|toml|ini|cfg|conf)$/i;
+const HASH_COMMENT_BASENAMES = new Set([
+  'dockerfile',
+  'makefile',
+  'docker-compose.yml',
+  'docker-compose.yaml',
+  'compose.yml',
+  'compose.yaml',
+]);
+const REGEX_PRECEDING_KW_RE =
+  /^(?:return|case|throw|typeof|void|delete|await|yield|in|of|else)$/;
+
+function stripCodeComments(text, fileName) {
+  const lower = String(fileName || '').toLowerCase();
+  const isSlashLang = SLASH_COMMENT_EXT_RE.test(lower);
+  const isHashLang =
+    HASH_COMMENT_EXT_RE.test(lower) ||
+    HASH_COMMENT_BASENAMES.has(lower) ||
+    /^\.env(?:\..+)?$/i.test(lower) ||
+    lower.endsWith('.php');
+  if (!isSlashLang && !isHashLang) {
+    return text;
+  }
+
+  const isJsTs = JS_TS_EXT_RE.test(lower);
+  const isPy = lower.endsWith('.py');
+  const out = [];
+  const len = text.length;
+  let state = 'code'; // 'code' | 'sq' | 'dq' | 'bt' | 'tsq' | 'tdq' | 'regex'
+  let inRegexClass = false;
+  let lastTokenChar = '';
+  let wordBuf = '';
+  let lastIdent = '';
+
+  const flushWord = () => {
+    if (wordBuf) {
+      lastIdent = wordBuf;
+      lastTokenChar = 'W';
+      wordBuf = '';
+    }
+  };
+
+  for (let i = 0; i < len; i += 1) {
+    const ch = text[i];
+    const next = i + 1 < len ? text[i + 1] : '';
+
+    if (state === 'sq' || state === 'dq') {
+      out.push(ch);
+      if (ch === '\\' && i + 1 < len) {
+        out.push(next);
+        i += 1;
+        continue;
+      }
+      const q = state === 'sq' ? "'" : '"';
+      if (ch === q || ch === '\n') {
+        state = 'code';
+        lastTokenChar = ch === '\n' ? '\n' : q;
+      }
+      continue;
+    }
+
+    if (state === 'bt') {
+      out.push(ch);
+      if (ch === '\\' && i + 1 < len) {
+        out.push(next);
+        i += 1;
+        continue;
+      }
+      if (ch === '`') {
+        state = 'code';
+        lastTokenChar = '`';
+      }
+      continue;
+    }
+
+    if (state === 'tsq' || state === 'tdq') {
+      out.push(ch);
+      if (ch === '\\' && i + 1 < len) {
+        out.push(next);
+        i += 1;
+        continue;
+      }
+      const q = state === 'tsq' ? "'" : '"';
+      if (ch === q && text[i + 1] === q && text[i + 2] === q) {
+        out.push(q, q);
+        i += 2;
+        state = 'code';
+        lastTokenChar = q;
+      }
+      continue;
+    }
+
+    if (state === 'regex') {
+      out.push(ch);
+      if (ch === '\\' && i + 1 < len) {
+        out.push(next);
+        i += 1;
+        continue;
+      }
+      if (ch === '[') {
+        inRegexClass = true;
+      } else if (ch === ']' && inRegexClass) {
+        inRegexClass = false;
+      } else if ((ch === '/' && !inRegexClass) || ch === '\n') {
+        state = 'code';
+        inRegexClass = false;
+        lastTokenChar = ch === '\n' ? '\n' : '/';
+      }
+      continue;
+    }
+
+    // state === 'code'
+    if (isSlashLang && ch === '/' && next === '/' && (i === 0 || text[i - 1] !== ':')) {
+      flushWord();
+      out.push(' ');
+      i += 1;
+      while (i + 1 < len && text[i + 1] !== '\n') {
+        i += 1;
+      }
+      continue;
+    }
+
+    if (isSlashLang && ch === '/' && next === '*') {
+      flushWord();
+      out.push(' ');
+      i += 2;
+      while (i < len) {
+        if (text[i] === '*' && text[i + 1] === '/') {
+          i += 1;
+          break;
+        }
+        if (text[i] === '\n') {
+          out.push('\n');
+        }
+        i += 1;
+      }
+      continue;
+    }
+
+    if (
+      isHashLang &&
+      ch === '#' &&
+      (isPy || i === 0 || /[\s;(]/.test(text[i - 1]))
+    ) {
+      flushWord();
+      out.push(' ');
+      while (i + 1 < len && text[i + 1] !== '\n') {
+        i += 1;
+      }
+      continue;
+    }
+
+    if (isJsTs && ch === '/') {
+      flushWord();
+      const canStartRegex =
+        lastTokenChar === '' ||
+        '=(,[!:;&|?{}~^+-*%<>\n'.includes(lastTokenChar) ||
+        REGEX_PRECEDING_KW_RE.test(lastIdent);
+      if (canStartRegex) {
+        state = 'regex';
+        inRegexClass = false;
+        out.push(ch);
+        lastIdent = '';
+        continue;
+      }
+      out.push(ch);
+      lastTokenChar = ch;
+      lastIdent = '';
+      continue;
+    }
+
+    if (isPy && (ch === "'" || ch === '"') && next === ch && text[i + 2] === ch) {
+      flushWord();
+      state = ch === "'" ? 'tsq' : 'tdq';
+      out.push(ch, ch, ch);
+      i += 2;
+      lastIdent = '';
+      continue;
+    }
+
+    if (ch === "'" || ch === '"') {
+      flushWord();
+      state = ch === "'" ? 'sq' : 'dq';
+      out.push(ch);
+      lastIdent = '';
+      continue;
+    }
+
+    if (isJsTs && ch === '`') {
+      flushWord();
+      state = 'bt';
+      out.push(ch);
+      lastIdent = '';
+      continue;
+    }
+
+    out.push(ch);
+    if (/[A-Za-z0-9_$]/.test(ch)) {
+      wordBuf += ch;
+    } else {
+      flushWord();
+      if (ch === '\n' || !/\s/.test(ch)) {
+        lastTokenChar = ch;
+        if (ch !== '\n' && !/\s/.test(ch)) {
+          lastIdent = '';
+        }
+      }
+    }
+  }
+
+  return out.join('');
 }
 
 function collectCodeCorpus(resolvedRoot, excludePaths = []) {
@@ -315,10 +441,11 @@ function collectCodeCorpus(resolvedRoot, excludePaths = []) {
       if (!isTextBuffer(buf)) continue;
 
       const isExec = EXEC_CODE_EXT_RE.test(entry.name) || isRootLauncher;
+      const rawText = buf.toString('utf8');
       corpus.push({
         rel,
         isExec,
-        text: buf.toString('utf8'),
+        text: stripCodeComments(rawText, entry.name),
       });
     }
   }
@@ -402,13 +529,30 @@ function buildDirRefRegexes(dirRel) {
       norm.replace(/\//g, '\\'),
       norm.replace(/\//g, '\\\\'),
     ];
-    return variants.map((v) => ({
+    const list = variants.map((v) => ({
       regex: new RegExp(
         `${preDelim}(?:\\.\\/|\\.\\\\\\\\|\\.\\\\)?${escapeRegExp(v)}(?:\\/|\\\\\\\\|\\\\)?${post}`,
         'u'
       ),
       execOnly: false,
     }));
+    for (const v of variants) {
+      list.push({
+        regex: new RegExp(
+          `(?<![:A-Za-z0-9_/-])(?:\\.\\/|\\.\\\\\\\\|\\.\\\\|\\.\\.\\/|\\.\\.\\\\\\\\|\\.\\.\\\\)?${escapeRegExp(v)}(?:\\/|\\\\\\\\|\\\\)(?:[^\\r\\n'"\`]*?(?:\\$\\{|\\{|\\*)|[^\\r\\n'"\`]*['"\`]\\s*\\+)`,
+          'u'
+        ),
+        execOnly: true,
+      });
+      list.push({
+        regex: new RegExp(
+          `['"\`](?:\\.\\/|\\.\\\\\\\\|\\.\\\\)?${escapeRegExp(v)}(?:\\/|\\\\\\\\|\\\\)[^\\r\\n'"\`]*\\*[^\\r\\n'"\`]*['"\`]`,
+          'u'
+        ),
+        execOnly: false,
+      });
+    }
+    return list;
   }
   const esc = escapeRegExp(norm);
   return [
@@ -420,8 +564,60 @@ function buildDirRefRegexes(dirRel) {
       execOnly: false,
     },
     {
-      regex: new RegExp(`['"\`]${esc}['"\`]`, 'u'),
+      regex: new RegExp(
+        `(?:path(?:\\.(?:posix|win32))?\\.(?:join|resolve|relative)|os\\.path\\.join|filepath\\.Join|File\\.join|(?:pathlib\\.)?(?:Pure)?Path|os\\.(?:listdir|scandir|walk|stat|ReadDir|Stat)|fs(?:\\.promises)?\\.(?:readFile(?:Sync)?|readdir(?:Sync)?|existsSync|stat(?:Sync)?|lstat(?:Sync)?|access(?:Sync)?|open(?:Sync)?)|glob(?:Sync)?|iglob|scandir|listdir|readdir|open|serveStatic|express\\.static|StaticFiles|send_from_directory)\\s*\\((?:[^()\\r\\n]|\\([^()\\r\\n]*\\)){0,200}['"\`]${esc}['"\`]`,
+        'u'
+      ),
       execOnly: true,
+    },
+    {
+      regex: new RegExp(
+        `(?:^|[\\s,{;])(?:(?:const|let|var|export)\\s+)?(?:[A-Za-z0-9_]{0,48}(?:_dir|_DIR|_path|_PATH|_root|_ROOT|_folder|_FOLDER)|[a-z][A-Za-z0-9]{0,48}(?:Dir|Path|Root|Folder)|dir|DIR)\\s*[:=]\\s*['"\`]${esc}['"\`]`,
+        'u'
+      ),
+      execOnly: true,
+    },
+    {
+      regex: new RegExp(
+        `(?<![:A-Za-z0-9_/-])(?:\\.\\/|\\.\\\\\\\\|\\.\\\\|\\.\\.\\/|\\.\\.\\\\\\\\|\\.\\.\\\\)?${esc}(?:\\/|\\\\\\\\|\\\\)(?:[^\\r\\n'"\`]*?(?:\\$\\{|\\{|\\*)|[^\\r\\n'"\`]*['"\`]\\s*\\+)`,
+        'u'
+      ),
+      execOnly: true,
+    },
+    {
+      regex: new RegExp(
+        `(?:\\$\\{[^}\\r\\n]+\\}|\\{[^}\\r\\n]+\\})(?:\\/|\\\\\\\\|\\\\)${esc}(?:\\/|\\\\\\\\|\\\\|$|['"\`\\s])`,
+        'u'
+      ),
+      execOnly: true,
+    },
+    {
+      regex: new RegExp(
+        `['"\`](?:\\.\\.\\/|\\.\\.\\\\\\\\|\\.\\.\\\\)+${esc}(?:\\/|\\\\\\\\|\\\\)?['"\`]`,
+        'u'
+      ),
+      execOnly: true,
+    },
+    {
+      regex: new RegExp(
+        `(?:^|[\\r\\n])\\s*(?:COPY|ADD)\\s+(?:--[^\\s]+\\s+)*${esc}(?:[\\s/\\\\]|$)`,
+        'u'
+      ),
+      execOnly: false,
+    },
+    {
+      regex: new RegExp(
+        `(?:docs_dir|doc_dir|docsDir|docDir|documentation_dir)\\s*[:=]\\s*['"]?${esc}['"]?`,
+        'u'
+      ),
+      execOnly: false,
+    },
+    {
+      regex: new RegExp(
+        `['"\`](?:\\.\\/|\\.\\\\\\\\|\\.\\\\)?${esc}(?:\\/|\\\\\\\\|\\\\)[^\\r\\n'"\`]*\\*[^\\r\\n'"\`]*['"\`]`,
+        'u'
+      ),
+      execOnly: false,
     },
   ];
 }
@@ -1011,18 +1207,8 @@ function stripInternalScanFields(scan) {
 }
 
 function tryGitCmd(cwd, args) {
-  try {
-    const out = execFileSync('git', ['-c', 'core.quotepath=false', ...args], {
-      cwd,
-      encoding: 'utf8',
-      stdio: ['ignore', 'pipe', 'pipe'],
-    }).trimEnd();
-    return { ok: true, out, stderr: '' };
-  } catch (err) {
-    const stderr = err.stderr ? String(err.stderr).trim() : '';
-    const stdout = err.stdout ? String(err.stdout).trim() : '';
-    return { ok: false, out: stdout, stderr: stderr || err.message };
-  }
+  const res = tryGit(cwd, args);
+  return res.ok ? res : { ok: false, out: res.stdout || '', stderr: res.stderr };
 }
 
 function ensureArchiveGitExcluded(resolvedRoot) {
@@ -1037,16 +1223,23 @@ function ensureArchiveGitExcluded(resolvedRoot) {
   }
   if (!excludePath) return false;
 
-  fs.mkdirSync(path.dirname(excludePath), { recursive: true });
-  let existing = fs.existsSync(excludePath) ? fs.readFileSync(excludePath, 'utf8') : '';
-  const lines = existing.split(/\r?\n/).map((line) => line.trim());
-  const rule = '.dev-coach/legacy-archive/';
-  if (!lines.includes('.dev-coach/') && !lines.includes(rule)) {
-    const prefix = existing && !existing.endsWith('\n') ? '\n' : '';
-    existing = `${existing}${prefix}${rule}\n`;
-    fs.writeFileSync(excludePath, existing, 'utf8');
+  try {
+    fs.mkdirSync(path.dirname(excludePath), { recursive: true });
+    let existing = fs.existsSync(excludePath) ? fs.readFileSync(excludePath, 'utf8') : '';
+    const lines = existing.split(/\r?\n/).map((line) => line.trim());
+    const rule = '.dev-coach/legacy-archive/';
+    if (!lines.includes('.dev-coach/') && !lines.includes(rule)) {
+      const prefix = existing && !existing.endsWith('\n') ? '\n' : '';
+      existing = `${existing}${prefix}${rule}\n`;
+      fs.writeFileSync(excludePath, existing, 'utf8');
+    }
+    return true;
+  } catch (err) {
+    if (isReadonlyGitError(err)) {
+      return false;
+    }
+    throw err;
   }
-  return true;
 }
 
 function createPreArchiveCheckpoint(resolvedRoot) {
@@ -1090,7 +1283,17 @@ function createPreArchiveCheckpoint(resolvedRoot) {
       checkpointError: null,
     };
   } catch (err) {
-    const detail = err.stderr ? String(err.stderr).trim() : err.message;
+    let detail = err.stderr ? String(err.stderr).trim() : '';
+    if (!detail && err.stdout) {
+      const stdoutText = String(err.stdout).trim();
+      try {
+        const parsedErr = JSON.parse(stdoutText);
+        detail = (parsedErr && parsedErr.error) ? parsedErr.error : stdoutText;
+      } catch {
+        detail = stdoutText;
+      }
+    }
+    if (!detail) detail = err.message;
     return {
       checkpointStatus: 'failed',
       checkpointTag: null,
@@ -1233,21 +1436,96 @@ function assertSafeArchiveRoot(resolvedRoot) {
   }
 }
 
-function computeRemainingDocDirs(resolvedRoot, pureDocDirs) {
+function collectRemainingRegularFiles(dirAbs, resolvedRoot) {
+  const files = [];
+  function walk(curAbs) {
+    let entries;
+    try {
+      entries = fs.readdirSync(curAbs, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const ent of entries) {
+      const full = path.join(curAbs, ent.name);
+      let lst;
+      try {
+        lst = fs.lstatSync(full);
+      } catch {
+        continue;
+      }
+      if (lst.isSymbolicLink()) continue;
+      if (lst.isDirectory()) {
+        walk(full);
+      } else if (lst.isFile()) {
+        files.push(normalizeRel(path.relative(resolvedRoot, full)));
+      }
+    }
+  }
+  walk(dirAbs);
+  return files;
+}
+
+function computeRemainingDocDirs(resolvedRoot, pureDocDirs, scan = null) {
   const remainingDocDirs = [];
+  const preservedDocDirs = [];
+
+  const protectedFileSet = new Set();
+  const protectedDirSet = new Set();
+  if (scan) {
+    for (const item of [
+      ...(scan.legacyDocs || []),
+      ...(scan._extraPureDocFiles || []),
+      ...(scan.conflictRules || []),
+    ]) {
+      if (item && item.referencedByCode && item.path) {
+        protectedFileSet.add(normalizeRel(item.path));
+      }
+    }
+    for (const d of scan.pureDocDirs || []) {
+      if (d && d.referencedByCode && d.path) {
+        protectedDirSet.add(normalizeRel(d.path));
+      }
+    }
+  }
+
+  const isProtectedRel = (rel) => {
+    const norm = normalizeRel(rel);
+    if (protectedFileSet.has(norm)) return true;
+    for (const pDir of protectedDirSet) {
+      if (norm === pDir || norm.startsWith(`${pDir}/`)) return true;
+    }
+    return false;
+  };
+
   for (const d of pureDocDirs || []) {
     const dirAbs = path.join(resolvedRoot, d.path);
     try {
       const lst = fs.lstatSync(dirAbs);
       if (!lst.isSymbolicLink() && lst.isDirectory()) {
-        const entries = fs.readdirSync(dirAbs);
-        remainingDocDirs.push({ path: d.path, remainingCount: entries.length });
+        const remainingFiles = collectRemainingRegularFiles(dirAbs, resolvedRoot);
+        const totalRemaining = remainingFiles.length;
+        const unreferencedRemaining = remainingFiles.filter((rel) => !isProtectedRel(rel)).length;
+
+        if (d.referencedByCode || (totalRemaining > 0 && unreferencedRemaining === 0)) {
+          preservedDocDirs.push({
+            path: d.path,
+            remainingCount: totalRemaining,
+            reason: d.referencedByCode ? 'dir-referenced' : 'files-referenced',
+          });
+        } else {
+          const entries = fs.readdirSync(dirAbs);
+          remainingDocDirs.push({
+            path: d.path,
+            remainingCount: totalRemaining > 0 ? totalRemaining : entries.length,
+            unreferencedCount: unreferencedRemaining,
+          });
+        }
       }
     } catch {
       // already removed
     }
   }
-  return remainingDocDirs;
+  return { remainingDocDirs, preservedDocDirs };
 }
 
 export function archiveLegacy(targetDir, options = {}) {
@@ -1377,7 +1655,11 @@ export function archiveLegacy(targetDir, options = {}) {
   selected.sort((a, b) => a.originalPath.localeCompare(b.originalPath));
 
   if (selected.length === 0) {
-    const remainingDocDirs = computeRemainingDocDirs(resolvedRoot, scan.pureDocDirs);
+    const { remainingDocDirs, preservedDocDirs } = computeRemainingDocDirs(
+      resolvedRoot,
+      scan.pureDocDirs,
+      scan
+    );
     const zeroLeftoverDocDirs = remainingDocDirs.length === 0;
     return {
       ok: true,
@@ -1398,6 +1680,7 @@ export function archiveLegacy(targetDir, options = {}) {
       protectedCount: scan.protectedByReference.length,
       removedEmptyDirs: [],
       remainingDocDirs,
+      preservedDocDirs,
       zeroLeftoverDocDirs,
       manifestPath: null,
     };
@@ -1516,7 +1799,11 @@ export function archiveLegacy(targetDir, options = {}) {
   const manifestAbs = path.join(batchDir, 'manifest.json');
   fs.writeFileSync(manifestAbs, `${JSON.stringify(manifest, null, 2)}\n`, 'utf8');
 
-  const remainingDocDirs = computeRemainingDocDirs(resolvedRoot, scan.pureDocDirs);
+  const { remainingDocDirs, preservedDocDirs } = computeRemainingDocDirs(
+    resolvedRoot,
+    scan.pureDocDirs,
+    scan
+  );
   const zeroLeftoverDocDirs = remainingDocDirs.length === 0;
 
   return {
@@ -1539,6 +1826,7 @@ export function archiveLegacy(targetDir, options = {}) {
     protectedCount: scan.protectedByReference.length,
     removedEmptyDirs,
     remainingDocDirs,
+    preservedDocDirs,
     zeroLeftoverDocDirs,
     manifestPath: normalizeRel(path.relative(resolvedRoot, manifestAbs)),
   };
@@ -1916,19 +2204,6 @@ function printHelp() {
   console.log('  --help, -h               显示帮助并退出');
 }
 
-function expandEqualsArgs(argv) {
-  const out = [];
-  for (const arg of argv) {
-    if (arg.startsWith('--') && arg.includes('=')) {
-      const idx = arg.indexOf('=');
-      out.push(arg.slice(0, idx), arg.slice(idx + 1));
-    } else {
-      out.push(arg);
-    }
-  }
-  return out;
-}
-
 function parseListFlagValue(raw) {
   return String(raw || '')
     .split(',')
@@ -2044,6 +2319,11 @@ function formatHumanArchive(res) {
     console.log(`- 已清理空目录：${res.removedEmptyDirs.join(', ')}`);
   }
   console.log(`- 旧说明目录状态：${leftoverText}`);
+  if (Array.isArray(res.preservedDocDirs) && res.preservedDocDirs.length > 0) {
+    console.log(
+      `- 受代码引用原位保留的说明目录：${res.preservedDocDirs.map((d) => `${d.path}(${d.remainingCount})`).join(', ')}`
+    );
+  }
 }
 
 function formatHumanList(res) {

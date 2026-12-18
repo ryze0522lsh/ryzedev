@@ -1,0 +1,7 @@
+interface:
+  display_name: "dc-init 一键体检初始化"
+  short_description: "全自动探测项目与宿主环境，输出单张默认方案预览卡并按需安全整理重塑"
+  default_prompt: "请运行 $dc-init 完成环境体检、默认方案预览确认与规范初始化"
+
+policy:
+  allow_implicit_invocation: false

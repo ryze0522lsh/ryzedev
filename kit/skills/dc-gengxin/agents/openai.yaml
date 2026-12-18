@@ -1,0 +1,7 @@
+interface:
+  display_name: "dc-gengxin 助手套件更新"
+  short_description: "从源仓库检查并安全同步最新 Dev/QA Coach 规则、技能与零依赖工具脚本"
+  default_prompt: "请运行 $dc-gengxin 检查并安全更新当前项目的 Dev/QA Coach 套件"
+
+policy:
+  allow_implicit_invocation: false

@@ -1,8 +1,23 @@
 #!/usr/bin/env node
 import fs from 'node:fs';
 import path from 'node:path';
-import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import {
+  RUNTIME_ARTIFACT_DIRS as RUNTIME_ARTIFACT_DIR_NAMES,
+  CODE_FILE_EXT_RE,
+  CODE_MANIFEST_NAME_RE,
+  CLAU_WORD,
+  COPILOT_WORD,
+  COPILOT_RULE_NAME,
+  ROOT_CONFLICT_RULE_MAP,
+  SUBDIR_CONFLICT_RULE_MAP,
+  DOC_SUBDIR_RE,
+  TRUTH_REQUIREMENTS_RE as REQUIREMENTS_MANIFEST_RE,
+  TRUTH_API_RE,
+  KIT_META_PREFIXES,
+} from './lib/constants.mjs';
+import { normalizeRel, tryGit, readJsonSafe, realDirKey } from './lib/fs-git.mjs';
+import { stripMarkdownFences } from './lib/spec.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 
@@ -36,91 +51,20 @@ const TRUTH_SKIP_DIRS = new Set([
   '__pypackages__',
 ]);
 
-const RUNTIME_ARTIFACT_DIR_NAMES = new Set([
-  'outputs',
-  'output',
-  '.runtime',
-  'dist',
-  'build',
-  'target',
-  '.next',
-  '.nuxt',
-  'out',
-  '.venv',
-  'venv',
-  'env',
-  'node_modules',
-  'logs',
-  'log',
-  'tmp',
-  'temp',
-  'coverage',
-  '__pycache__',
-  '.pytest_cache',
-  '.mypy_cache',
-  '.ruff_cache',
-  '.tox',
-  '.cache',
-  'site-packages',
-  '__pypackages__',
-  '.turbo',
-  '.parcel-cache',
-]);
-
-const CODE_FILE_EXT_RE =
-  /\.(?:py|[cm]?[jt]sx?|go|rs|java|kt|rb|php|cs|c|cpp|h|hpp|vue|svelte|sh|bash|zsh|ps1|bat|cmd)$/i;
-
-const CODE_MANIFEST_NAME_RE =
-  /^(?:package\.json|pyproject\.toml|go\.mod|cargo\.toml|makefile|dockerfile|docker-compose\.ya?ml|compose\.ya?ml)$/i;
-
-const CLAU_RULE_BASE = `${['clau', 'de'].join('')}.md`;
-const CLAU_LOCAL_RULE_BASE = `${['clau', 'de'].join('')}.local.md`;
-const WIND_RULE_BASE = `.${['wind', 'surf'].join('')}rules`;
-const CLINE_RULE_BASE = `.${['cl', 'ine'].join('')}rules`;
-const COPILOT_RULE_NAME = `${['co', 'pilot'].join('')}-instructions.md`;
-
-const ROOT_CONFLICT_RULE_MAP = new Map([
-  ['.cursorrules', 'cursorrules'],
-  ['.cursorrules.md', 'cursorrules'],
-  ['gemini.md', 'legacy-rule'],
-  [CLAU_RULE_BASE, 'legacy-rule'],
-  [CLAU_LOCAL_RULE_BASE, 'legacy-rule'],
-  [WIND_RULE_BASE, 'legacy-rule'],
-  [CLINE_RULE_BASE, 'legacy-rule'],
-]);
-
-const SUBDIR_CONFLICT_RULE_MAP = new Map([
-  ['agents.md', 'subdir-agents'],
-  ['agents.override.md', 'subdir-agents'],
-  ['.cursorrules', 'cursorrules'],
-  ['.cursorrules.md', 'cursorrules'],
-  ['gemini.md', 'legacy-rule'],
-  [CLAU_RULE_BASE, 'legacy-rule'],
-  [CLAU_LOCAL_RULE_BASE, 'legacy-rule'],
-  [WIND_RULE_BASE, 'legacy-rule'],
-  [CLINE_RULE_BASE, 'legacy-rule'],
-]);
-
 const LEGACY_DOC_MAX_SCAN = 500;
 const LEGACY_DOC_DISCOVERY_CAP = 5000;
 const LEGACY_DOC_MAX_DIRS = 2000;
 
 const SKIP_ROOT_DOC_RE = new RegExp(
-  `^(?:agents|${['clau', 'de'].join('')}|gemini|license|licence|changelog|code_of_conduct|security|pull_request_template|issue_template|funding|${['co', 'pilot'].join('')}-instructions)(?:[._-].+)?\\.mdx?$`,
+  `^(?:agents|${CLAU_WORD}|gemini|license|licence|changelog|code_of_conduct|security|pull_request_template|issue_template|funding|${COPILOT_WORD}-instructions)(?:[._-].+)?\\.mdx?$`,
   'i'
 );
-
-const DOC_SUBDIR_RE =
-  /^(?:docs?|wiki|guides?|manuals?|adrs?|rfcs?|notes?|documentation)$/i;
 
 const NON_ASCII_DOC_SUBDIR_RE =
   /(?:文档|说明|架构|规划|设计|指南|规范|手册|规则|运维|数据库|接口|资料|方案|笔记|参考|表结构|教程|概述|总览|汇总)/;
 
 const CHINESE_DIR_HINT_RE =
   /(?:目录|文件夹|路径|源码|代码|脚本|文档|说明|模块|配置|测试|数据|服务|接口|工具|仓库|报告|工作区|归档)/;
-
-const REQUIREMENTS_MANIFEST_RE =
-  /^requirements(?:[._-][A-Za-z0-9._-]+)?\.(?:txt|in|lock)$/i;
 
 const SQL_SUBDIR_RE = /^(?:db|sql|schema|migrations|database)$/i;
 
@@ -171,8 +115,6 @@ const PATH_EXT_RE =
 
 const MIME_PREFIX_RE = /^(?:application|text|image|audio|video|multipart|font)\//i;
 
-const KIT_META_PREFIXES = ['.dev-coach/', '.cursor/', '.codex/', 'specs/', 'qa/', '.git/', '.dev-coach-tmp/'];
-
 const NON_CODE_FILES = new Set([
   'AGENTS.md',
   '.gitignore',
@@ -184,63 +126,6 @@ const NON_CODE_FILES = new Set([
   '.DS_Store',
   'Thumbs.db',
 ]);
-
-function normalizeRel(relPath) {
-  return String(relPath || '').replace(/\\/g, '/').replace(/^\.\//, '');
-}
-
-function tryGit(projectRoot, args) {
-  try {
-    return {
-      ok: true,
-      out: execFileSync('git', ['-c', 'core.quotepath=false', ...args], {
-        cwd: projectRoot,
-        encoding: 'utf8',
-        stdio: ['ignore', 'pipe', 'pipe'],
-      }).trimEnd(),
-    };
-  } catch {
-    return { ok: false, out: '' };
-  }
-}
-
-function readJsonSafe(filePath) {
-  if (!fs.existsSync(filePath)) return null;
-  try {
-    const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
-    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null;
-  } catch {
-    return null;
-  }
-}
-
-function stripMarkdownFences(content) {
-  const lines = String(content || '').split(/\r?\n/);
-  const out = [];
-  let activeFence = null;
-  for (const line of lines) {
-    if (!activeFence) {
-      const openMatch = /^\s{0,3}(`{3,}|~{3,})(.*)$/.exec(line);
-      if (openMatch) {
-        const marker = openMatch[1];
-        const info = openMatch[2] || '';
-        if (!(marker[0] === '`' && info.includes('`'))) {
-          activeFence = { char: marker[0], len: marker.length };
-          out.push('');
-          continue;
-        }
-      }
-      out.push(line);
-    } else {
-      const closeMatch = /^\s{0,3}(`{3,}|~{3,})\s*$/.exec(line);
-      if (closeMatch && closeMatch[1][0] === activeFence.char && closeMatch[1].length >= activeFence.len) {
-        activeFence = null;
-      }
-      out.push('');
-    }
-  }
-  return out.join('\n');
-}
 
 function isPlausibleProjectPath(rawToken) {
   let tok = String(rawToken || '').trim();
@@ -350,15 +235,6 @@ function resolveEntryKind(fullPath, dirent) {
   return 'other';
 }
 
-function realDirKey(dirAbs) {
-  try {
-    const rp = fs.realpathSync(dirAbs);
-    return process.platform === 'win32' ? rp.toLowerCase() : rp;
-  } catch {
-    return null;
-  }
-}
-
 function isDocSubdirName(name) {
   return DOC_SUBDIR_RE.test(name) || NON_ASCII_DOC_SUBDIR_RE.test(name);
 }
@@ -427,7 +303,8 @@ function inspectDirClassification(dirAbs, projectRoot) {
       if (!lst.isFile()) continue;
       fileCount += 1;
       const lower = entry.name.toLowerCase();
-      const ruleKind = SUBDIR_CONFLICT_RULE_MAP.get(lower);
+      const ruleMeta = SUBDIR_CONFLICT_RULE_MAP.get(lower);
+      const ruleKind = ruleMeta ? ruleMeta.kind : null;
       if (ruleKind) {
         subdirRules.push({
           path: normalizeRel(path.relative(projectRoot, full)),
@@ -665,7 +542,7 @@ function collectTruthSources(projectRoot) {
         continue;
       }
 
-      if (/^(?:openapi|swagger)\.(?:ya?ml|json)$/i.test(entry.name)) {
+      if (TRUTH_API_RE.test(entry.name)) {
         if (apiCount < apiMax && addSource(rel, 'api', 'OpenAPI/Swagger 接口契约')) {
           apiCount += 1;
         }
@@ -725,6 +602,131 @@ function evaluateCommands(cmdRefs, pkgScripts, projectRoot) {
     }
   }
   return { validCommands, staleCommands };
+}
+
+const HOTSPOT_MAX_FILE_BYTES = 1024 * 1024;
+const HOTSPOT_BRANCH_RE = /\b(?:if|else\s+if|for|while|switch|case|catch|elif|except)\b|&&|\|\||(?<!\?)\?(?![.?:])/g;
+
+export function collectGitHistoryMotives(projectRoot, options = {}) {
+  const resolvedRoot = path.resolve(projectRoot || process.cwd());
+  const maxCommits = Number.isInteger(options?.maxCommits) && options.maxCommits > 0 ? options.maxCommits : 15;
+  const scanCommits = Number.isInteger(options?.scanCommits) && options.scanCommits > 0 ? options.scanCommits : 30;
+  const maxHotspots = Number.isInteger(options?.maxHotspots) && options.maxHotspots > 0 ? options.maxHotspots : 8;
+  const maxModuleMotives =
+    Number.isInteger(options?.maxModuleMotives) && options.maxModuleMotives > 0 ? options.maxModuleMotives : 5;
+
+  const inside = tryGit(resolvedRoot, ['rev-parse', '--is-inside-work-tree']);
+  const head = inside.ok && inside.out === 'true' ? tryGit(resolvedRoot, ['rev-parse', '--verify', 'HEAD']) : { ok: false, out: '' };
+  if (!head.ok || !head.out) {
+    return {
+      available: false,
+      isShallow: false,
+      commitCount: 0,
+      recentCommits: [],
+      hotspotFiles: [],
+      moduleMotives: [],
+      designMotiveHints: [],
+    };
+  }
+
+  const shallowRes = tryGit(resolvedRoot, ['rev-parse', '--is-shallow-repository']);
+  const isShallow = shallowRes.ok && shallowRes.out.trim() === 'true';
+  const countRes = tryGit(resolvedRoot, ['rev-list', '--count', 'HEAD']);
+  const parsedCount = countRes.ok ? Number.parseInt(countRes.out.trim(), 10) : 0;
+  const commitCount = Number.isFinite(parsedCount) && parsedCount >= 0 ? parsedCount : 0;
+
+  let logRes = tryGit(resolvedRoot, ['log', '-n', String(maxCommits), '--no-merges', '--date=short', '--format=%h%x09%ad%x09%an%x09%s']);
+  if (!logRes.ok || !logRes.out.trim()) {
+    logRes = tryGit(resolvedRoot, ['log', '-n', String(maxCommits), '--date=short', '--format=%h%x09%ad%x09%an%x09%s']);
+  }
+
+  const recentCommits = [];
+  if (logRes.ok && logRes.out) {
+    for (const line of logRes.out.split(/\r?\n/)) {
+      if (!line.trim()) continue;
+      const parts = line.split('\t');
+      if (parts.length < 4) continue;
+      recentCommits.push({
+        hash: parts[0].trim(),
+        date: parts[1].trim(),
+        author: parts[2].trim(),
+        subject: parts.slice(3).join('\t').trim(),
+      });
+    }
+  }
+
+  const churnCounts = new Map();
+  const filesLog = tryGit(resolvedRoot, ['log', '-n', String(scanCommits), '--name-only', '--format=']);
+  if (filesLog.ok && filesLog.out) {
+    for (const rawLine of filesLog.out.split(/\r?\n/)) {
+      const rel = normalizeRel(rawLine.trim());
+      if (!rel || !isBusinessCodeChange(rel)) continue;
+      const firstSeg = rel.split('/')[0];
+      if (RUNTIME_ARTIFACT_DIR_NAMES.has(firstSeg) || /\.min\.[^.]+$/i.test(rel)) continue;
+      churnCounts.set(rel, (churnCounts.get(rel) || 0) + 1);
+    }
+  }
+
+  const hotspotFiles = [...churnCounts.entries()]
+    .map(([filePath, commits]) => ({ path: filePath, commits }))
+    .sort((a, b) => {
+      const aCode = CODE_FILE_EXT_RE.test(a.path) ? 1 : 0;
+      const bCode = CODE_FILE_EXT_RE.test(b.path) ? 1 : 0;
+      if (b.commits !== a.commits) return b.commits - a.commits;
+      if (bCode !== aCode) return bCode - aCode;
+      return a.path.localeCompare(b.path);
+    })
+    .slice(0, maxHotspots);
+
+  const moduleMotives = [];
+  for (const item of hotspotFiles.slice(0, maxModuleMotives)) {
+    const modLog = tryGit(resolvedRoot, ['log', '-n', '5', '--date=short', '--format=%h%x09%ad%x09%s', '--', item.path]);
+    const reasons = [];
+    if (modLog.ok && modLog.out) {
+      for (const line of modLog.out.split(/\r?\n/)) {
+        if (!line.trim()) continue;
+        const parts = line.split('\t');
+        if (parts.length < 3) continue;
+        reasons.push({
+          hash: parts[0].trim(),
+          date: parts[1].trim(),
+          subject: parts.slice(2).join('\t').trim(),
+        });
+      }
+    }
+    const nonKitReasons = reasons.filter((r) => !/^dev-coach:/i.test(r.subject));
+    const selectedReasons = (nonKitReasons.length > 0 ? nonKitReasons : reasons).slice(0, 3);
+    if (selectedReasons.length > 0) {
+      moduleMotives.push({
+        path: item.path,
+        commits: item.commits,
+        recentReasons: selectedReasons,
+      });
+    }
+  }
+
+  const designMotiveHints = [];
+  for (const mod of moduleMotives) {
+    const first = mod.recentReasons[0];
+    if (first) {
+      designMotiveHints.push(`${mod.path}（近 ${mod.commits} 次变更）: [${first.hash}] ${first.subject}`);
+    }
+  }
+  if (designMotiveHints.length === 0) {
+    for (const c of recentCommits.filter((x) => !/^dev-coach:/i.test(x.subject)).slice(0, 5)) {
+      designMotiveHints.push(`[${c.hash}] ${c.date} ${c.subject}`);
+    }
+  }
+
+  return {
+    available: true,
+    isShallow,
+    commitCount,
+    recentCommits,
+    hotspotFiles,
+    moduleMotives,
+    designMotiveHints,
+  };
 }
 
 export function scanLegacyDocs(projectRoot, options = {}) {
@@ -806,7 +808,8 @@ export function scanLegacyDocs(projectRoot, options = {}) {
         continue;
       }
       if (kind === 'file') {
-        const rootRuleKind = ROOT_CONFLICT_RULE_MAP.get(entry.name.toLowerCase());
+        const rootRuleMeta = ROOT_CONFLICT_RULE_MAP.get(entry.name.toLowerCase());
+        const rootRuleKind = rootRuleMeta ? rootRuleMeta.kind : null;
         if (rootRuleKind) {
           conflictRules.push({ path: entry.name, kind: rootRuleKind });
           continue;
@@ -928,6 +931,7 @@ export function scanLegacyDocs(projectRoot, options = {}) {
   }
 
   const truthSources = collectTruthSources(resolvedRoot);
+  const gitHistory = collectGitHistoryMotives(resolvedRoot);
   const omittedCount = Math.max(0, scanState.totalDiscovered - docs.length);
   const truncated = scanState.discoveryCapHit || scanState.totalDiscovered > scanState.docEntries.length;
 
@@ -951,6 +955,7 @@ export function scanLegacyDocs(projectRoot, options = {}) {
     totalStaleCommands,
     docs,
     truthSources,
+    gitHistory,
     conflictRules: dedupConflictRules,
     docDirs: sortedDocDirs,
     runtimeArtifactDirs: sortedRuntimeArtifactDirs,
@@ -1170,22 +1175,163 @@ export function checkDocSync(projectRoot) {
   };
 }
 
+function walkSourceFilesForHotspots(dirAbs, projectRoot, out, visitedDirs = new Set(), depth = 0) {
+  if (depth > 10 || out.length >= 2000 || visitedDirs.size >= 2000) return;
+  let dirLst;
+  try {
+    dirLst = fs.lstatSync(dirAbs);
+  } catch {
+    return;
+  }
+  if (dirLst.isSymbolicLink() || !dirLst.isDirectory()) return;
+  const key = realDirKey(dirAbs);
+  if (!key || visitedDirs.has(key)) return;
+  visitedDirs.add(key);
+
+  let entries = [];
+  try {
+    entries = fs.readdirSync(dirAbs, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
+  } catch {
+    return;
+  }
+  for (const entry of entries) {
+    if (out.length >= 2000) break;
+    if (entry.isSymbolicLink()) continue;
+    if (entry.name.startsWith('.') || SKIP_DIRS.has(entry.name) || RUNTIME_ARTIFACT_DIR_NAMES.has(entry.name)) continue;
+    const full = path.join(dirAbs, entry.name);
+    let lst;
+    try {
+      lst = fs.lstatSync(full);
+    } catch {
+      continue;
+    }
+    if (lst.isSymbolicLink()) continue;
+    if (lst.isDirectory()) {
+      walkSourceFilesForHotspots(full, projectRoot, out, visitedDirs, depth + 1);
+    } else if (lst.isFile()) {
+      if (!CODE_FILE_EXT_RE.test(entry.name) || /\.min\.[^.]+$/i.test(entry.name)) continue;
+      if (lst.size > HOTSPOT_MAX_FILE_BYTES) continue;
+      const rel = normalizeRel(path.relative(projectRoot, full));
+      if (!isBusinessCodeChange(rel)) continue;
+      out.push({ rel, full, bytes: lst.size });
+    }
+  }
+}
+
+export function inspectHotspots(projectRoot, options = {}) {
+  const resolvedRoot = path.resolve(projectRoot || process.cwd());
+  const maxCommits = Number.isInteger(options?.maxCommits) && options.maxCommits > 0 ? options.maxCommits : 100;
+  const limit = Number.isInteger(options?.limit) && options.limit > 0 ? options.limit : 10;
+  const thresholds = { minLines: 450, churnLines: 250, minChurn: 3, minBranches: 40 };
+
+  const sourceFiles = [];
+  walkSourceFilesForHotspots(resolvedRoot, resolvedRoot, sourceFiles);
+
+  const inside = tryGit(resolvedRoot, ['rev-parse', '--is-inside-work-tree']);
+  const head = inside.ok && inside.out === 'true' ? tryGit(resolvedRoot, ['rev-parse', '--verify', 'HEAD']) : { ok: false, out: '' };
+  const gitAvailable = Boolean(head.ok && head.out);
+  const churnMap = new Map();
+  if (gitAvailable) {
+    const logRes = tryGit(resolvedRoot, ['log', '-n', String(maxCommits), '--name-only', '--format=']);
+    if (logRes.ok && logRes.out) {
+      for (const rawLine of logRes.out.split(/\r?\n/)) {
+        const rel = normalizeRel(rawLine.trim());
+        if (!rel || !isBusinessCodeChange(rel)) continue;
+        churnMap.set(rel, (churnMap.get(rel) || 0) + 1);
+      }
+    }
+  }
+
+  const hotspots = [];
+  for (const item of sourceFiles) {
+    let raw = '';
+    try {
+      raw = fs.readFileSync(item.full, 'utf8');
+    } catch {
+      continue;
+    }
+    const lines = raw ? raw.replace(/\r?\n$/, '').split(/\r?\n/).length : 0;
+    const bytes = Buffer.byteLength(raw, 'utf8');
+    const branchMatches = raw.match(HOTSPOT_BRANCH_RE);
+    const branchCount = branchMatches ? branchMatches.length : 0;
+    const churn = churnMap.get(item.rel) || 0;
+    const hotspotScore = churn * 10 + Math.floor(lines / 20) + branchCount;
+
+    const reasons = [];
+    if (churn >= thresholds.minChurn && lines >= thresholds.churnLines) {
+      reasons.push(`高频修改 (${churn} 次) 且体积较大 (${lines} 行)`);
+    }
+    if (lines >= thresholds.minLines) {
+      reasons.push(`单文件偏大 (${lines} 行)`);
+    }
+    if (branchCount >= thresholds.minBranches) {
+      reasons.push(`条件分支密集 (${branchCount} 处)`);
+    }
+
+    if (reasons.length > 0) {
+      hotspots.push({
+        path: item.rel,
+        churn,
+        lines,
+        bytes,
+        branchCount,
+        hotspotScore,
+        reasons,
+        advice: '建议评估按职责拆分为内聚深模块或下沉纯函数以缩小改动爆炸半径（可先记入 specs/backlog.md）',
+      });
+    }
+  }
+
+  hotspots.sort((a, b) => {
+    if (b.hotspotScore !== a.hotspotScore) return b.hotspotScore - a.hotspotScore;
+    if (b.lines !== a.lines) return b.lines - a.lines;
+    return a.path.localeCompare(b.path);
+  });
+
+  return {
+    ok: true,
+    targetDir: resolvedRoot,
+    gitAvailable,
+    sampledCommits: gitAvailable ? maxCommits : 0,
+    totalSourceFilesScanned: sourceFiles.length,
+    thresholds,
+    hotspots: hotspots.slice(0, limit),
+  };
+}
+
 function printHelp() {
-  console.log('用法: node .dev-coach/scripts/doc-sync.mjs [check|scan-legacy] [--strict] [--target <目录>] [--json] [--help]');
+  console.log('用法: node .dev-coach/scripts/doc-sync.mjs [check|scan-legacy|hotspots] [--strict] [--commits <N>] [--limit <N>] [--target <目录>] [--json] [--help]');
   console.log('');
   console.log('检查业务项目规格文档与真实代码/配置的同步状态，并只读盘点已有项目的原始文档与真相源：');
   console.log('  check          检查 specs/project.md 与 specs/current/ 的死路径、命令漂移及 Git 源码漂移（默认）');
   console.log('  scan-legacy    只读扫描项目原有 Markdown 文档及 OpenAPI/Schema/环境等准文档真相源并核真评级');
+  console.log('  hotspots       只读巡检高频修改且体积偏大/分支密集的热点深模块重构候选');
   console.log('  --strict       仅用于 check：若检测到硬漂移（死路径/命令漂移/Git源码漂移）则以退出码 1 返回');
+  console.log('  --commits <N>  仅用于 hotspots：采样最近 N 次 Git 提交（默认 100）');
+  console.log('  --limit <N>    仅用于 hotspots：最多返回 N 条热点候选（默认 10）');
   console.log('  --target <dir> 指定待检查的项目根目录（默认当前工作目录）');
   console.log('  --json         输出机器可读 JSON 结果');
   console.log('  --help, -h     显示帮助并退出');
+}
+
+function parsePositiveIntFlag(raw, flagName) {
+  const trimmed = typeof raw === 'string' ? raw.trim() : '';
+  if (!/^\d+$/.test(trimmed)) {
+    throw new Error(`${flagName} 需要正整数`);
+  }
+  const num = Number.parseInt(trimmed, 10);
+  if (!Number.isSafeInteger(num) || num <= 0) {
+    throw new Error(`${flagName} 需要正整数`);
+  }
+  return num;
 }
 
 function parseCliArgs(argv) {
   const opts = {
     subcommand: 'check',
     strict: false,
+    commits: 100,
+    limit: 10,
     target: process.cwd(),
     json: false,
     help: false,
@@ -1199,6 +1345,16 @@ function parseCliArgs(argv) {
       opts.json = true;
     } else if (arg === '--strict') {
       opts.strict = true;
+    } else if (arg === '--commits') {
+      opts.commits = parsePositiveIntFlag(argv[i + 1], '--commits');
+      i += 1;
+    } else if (arg.startsWith('--commits=')) {
+      opts.commits = parsePositiveIntFlag(arg.slice('--commits='.length), '--commits');
+    } else if (arg === '--limit') {
+      opts.limit = parsePositiveIntFlag(argv[i + 1], '--limit');
+      i += 1;
+    } else if (arg.startsWith('--limit=')) {
+      opts.limit = parsePositiveIntFlag(arg.slice('--limit='.length), '--limit');
     } else if (arg === '--target') {
       const next = argv[i + 1];
       if (!next || next.startsWith('-')) {
@@ -1212,7 +1368,7 @@ function parseCliArgs(argv) {
       opts.target = path.resolve(val);
     } else if (arg.startsWith('-')) {
       throw new Error(`未知参数: ${arg}（使用 --help 查看用法）`);
-    } else if (!subSet && (arg === 'check' || arg === 'scan-legacy')) {
+    } else if (!subSet && (arg === 'check' || arg === 'scan-legacy' || arg === 'hotspots')) {
       opts.subcommand = arg;
       subSet = true;
     } else {
@@ -1264,6 +1420,28 @@ function formatHumanScanLegacy(res) {
   if (Array.isArray(res.runtimeArtifactDirs) && res.runtimeArtifactDirs.length > 0) {
     console.log(`- 运行产物/跳过目录：${res.runtimeArtifactDirs.join(', ')}`);
   }
+  if (res.gitHistory && res.gitHistory.available) {
+    const topMods = res.gitHistory.hotspotFiles.slice(0, 3).map((h) => `${h.path}(${h.commits})`).join(', ') || '无';
+    console.log(
+      `- Git 历史脉络：累计 ${res.gitHistory.commitCount} 次提交${res.gitHistory.isShallow ? '（浅克隆）' : ''}，近 ${res.gitHistory.recentCommits.length} 条提交，高频模块 ${topMods}`
+    );
+  }
+}
+
+function formatHumanHotspots(res) {
+  console.log('=== 周期性热点深模块重构巡检 ===');
+  console.log(
+    `- 扫描业务源码：${res.totalSourceFilesScanned} 个文件 | Git 提交采样：${res.gitAvailable ? `最近 ${res.sampledCommits} 次` : '非 Git 仓库（仅静态规模/分支分析）'}`
+  );
+  if (!res.hotspots || res.hotspots.length === 0) {
+    console.log('✅ 暂未发现超过阈值的热点深模块候选');
+    return;
+  }
+  for (const h of res.hotspots) {
+    console.log(`- [score=${h.hotspotScore}] ${h.path}（${h.lines} 行 / ${h.branchCount} 分支 / ${h.churn} 次提交）`);
+    console.log(`  原因：${h.reasons.join('；')}`);
+    console.log(`  建议：${h.advice}`);
+  }
 }
 
 function main() {
@@ -1282,6 +1460,16 @@ function main() {
       console.log(JSON.stringify(res, null, 2));
     } else {
       formatHumanScanLegacy(res);
+    }
+    process.exit(0);
+  }
+
+  if (opts.subcommand === 'hotspots') {
+    const res = inspectHotspots(opts.target, { maxCommits: opts.commits, limit: opts.limit });
+    if (opts.json) {
+      console.log(JSON.stringify(res, null, 2));
+    } else {
+      formatHumanHotspots(res);
     }
     process.exit(0);
   }

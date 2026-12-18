@@ -10,9 +10,28 @@ import {
   resolveProjectCommandStyle,
 } from './command-style.mjs';
 import { checkDocSync } from './doc-sync.mjs';
+import {
+  SUPPORTED_AGENTS as VALID_ADAPTERS,
+  REQUIRED_TOOL_LIB_FILES,
+} from './lib/constants.mjs';
+import {
+  tryGit as tryGitBase,
+  readJsonSafe as readJsonSafeBase,
+} from './lib/fs-git.mjs';
+import {
+  isEscapedAt,
+  scanTomlLine,
+  buildTomlLineRecords,
+  parseTomlKeySegments,
+  parseTomlHeader,
+  findTopLevelEqIndex,
+  splitTomlKeyValue,
+  parseStrictTomlInt,
+  parseTomlInlineTable,
+  collectTomlStatements,
+} from './lib/toml.mjs';
 
 let PROJECT_ROOT = process.cwd();
-const VALID_ADAPTERS = new Set(['cursor', 'codex']);
 const VALID_MODULES = new Set(['dev', 'qa']);
 
 const DEV_REQUIRED_SKILLS = [
@@ -62,392 +81,11 @@ const DEFAULT_CODEX_AGENTS = [
 ];
 
 function tryGit(args) {
-  try {
-    return {
-      ok: true,
-      out: execFileSync('git', ['-c', 'core.quotepath=false', ...args], {
-        cwd: PROJECT_ROOT,
-        encoding: 'utf8',
-        stdio: ['ignore', 'pipe', 'pipe'],
-      }).trimEnd(),
-    };
-  } catch (err) {
-    return {
-      ok: false,
-      out: err.stderr ? String(err.stderr).trim() : '',
-    };
-  }
+  return tryGitBase(PROJECT_ROOT, args);
 }
 
 function readJsonSafe(relPath) {
-  const full = path.join(PROJECT_ROOT, relPath);
-  if (!fs.existsSync(full)) return null;
-  try {
-    const parsed = JSON.parse(fs.readFileSync(full, 'utf8'));
-    return parsed && typeof parsed === 'object' ? parsed : null;
-  } catch {
-    return null;
-  }
-}
-
-function isEscapedAt(str, idx) {
-  let backslashes = 0;
-  for (let j = idx - 1; j >= 0 && str[j] === '\\'; j -= 1) {
-    backslashes += 1;
-  }
-  return backslashes % 2 === 1;
-}
-
-function scanTomlLine(rawLine, state) {
-  const startedInMultiline = state.multilineDelim !== null;
-  let i = 0;
-  let inSingle = false;
-  let inDouble = false;
-  let commentIdx = -1;
-  let braceDelta = 0;
-  let bracketDelta = 0;
-
-  while (i < rawLine.length) {
-    if (state.multilineDelim === '"""') {
-      if (rawLine.startsWith('"""', i) && !isEscapedAt(rawLine, i)) {
-        state.multilineDelim = null;
-        i += 3;
-        continue;
-      }
-      i += 1;
-      continue;
-    }
-    if (state.multilineDelim === "'''") {
-      if (rawLine.startsWith("'''", i)) {
-        state.multilineDelim = null;
-        i += 3;
-        continue;
-      }
-      i += 1;
-      continue;
-    }
-
-    const ch = rawLine[i];
-    if (!inSingle && !inDouble) {
-      if (rawLine.startsWith('"""', i)) {
-        state.multilineDelim = '"""';
-        i += 3;
-        continue;
-      }
-      if (rawLine.startsWith("'''", i)) {
-        state.multilineDelim = "'''";
-        i += 3;
-        continue;
-      }
-      if (ch === '#') {
-        commentIdx = i;
-        break;
-      }
-      if (ch === '"') {
-        inDouble = true;
-        i += 1;
-        continue;
-      }
-      if (ch === "'") {
-        inSingle = true;
-        i += 1;
-        continue;
-      }
-      if (ch === '{') braceDelta += 1;
-      else if (ch === '}') braceDelta -= 1;
-      else if (ch === '[') bracketDelta += 1;
-      else if (ch === ']') bracketDelta -= 1;
-      i += 1;
-    } else if (inDouble) {
-      if (ch === '"' && !isEscapedAt(rawLine, i)) {
-        inDouble = false;
-      }
-      i += 1;
-    } else if (inSingle) {
-      if (ch === "'") {
-        inSingle = false;
-      }
-      i += 1;
-    }
-  }
-
-  return {
-    clean: commentIdx >= 0 ? rawLine.slice(0, commentIdx) : rawLine,
-    commentIdx,
-    startedInMultiline,
-    endedInMultiline: state.multilineDelim !== null,
-    braceDelta,
-    bracketDelta,
-  };
-}
-
-function buildTomlLineRecords(lines) {
-  const state = { multilineDelim: null };
-  return lines.map((raw, index) => {
-    const source = index === 0 ? raw.replace(/^\uFEFF/, '') : raw;
-    const scanned = scanTomlLine(source, state);
-    return {
-      index,
-      raw,
-      clean: scanned.clean,
-      commentIdx: scanned.commentIdx,
-      startedInMultiline: scanned.startedInMultiline,
-      endedInMultiline: scanned.endedInMultiline,
-      braceDelta: scanned.braceDelta,
-      bracketDelta: scanned.bracketDelta,
-    };
-  });
-}
-
-function parseTomlKeySegments(rawKey) {
-  const inner = String(rawKey || '').trim();
-  if (!inner) return null;
-  const parts = [];
-  let i = 0;
-  while (i < inner.length) {
-    while (i < inner.length && /\s/.test(inner[i])) i += 1;
-    if (i >= inner.length) return null;
-    let part = '';
-    if (inner[i] === '"') {
-      i += 1;
-      while (i < inner.length && !(inner[i] === '"' && !isEscapedAt(inner, i))) {
-        part += inner[i];
-        i += 1;
-      }
-      if (i >= inner.length || inner[i] !== '"') return null;
-      i += 1;
-    } else if (inner[i] === "'") {
-      i += 1;
-      while (i < inner.length && inner[i] !== "'") {
-        part += inner[i];
-        i += 1;
-      }
-      if (i >= inner.length || inner[i] !== "'") return null;
-      i += 1;
-    } else {
-      const start = i;
-      while (i < inner.length && /[A-Za-z0-9_-]/.test(inner[i])) i += 1;
-      if (i === start) return null;
-      part = inner.slice(start, i);
-    }
-    parts.push(part);
-    while (i < inner.length && /\s/.test(inner[i])) i += 1;
-    if (i < inner.length) {
-      if (inner[i] !== '.') return null;
-      i += 1;
-    }
-  }
-  return parts;
-}
-
-function parseTomlHeader(cleanTrimmed) {
-  if (cleanTrimmed.startsWith('[[')) {
-    if (!cleanTrimmed.endsWith(']]')) return null;
-    const segments = parseTomlKeySegments(cleanTrimmed.slice(2, -2));
-    return segments ? { kind: 'array-table', name: segments.join('.') } : null;
-  }
-  if (cleanTrimmed.startsWith('[') && cleanTrimmed.endsWith(']')) {
-    const segments = parseTomlKeySegments(cleanTrimmed.slice(1, -1));
-    return segments ? { kind: 'table', name: segments.join('.') } : null;
-  }
-  return null;
-}
-
-function findTopLevelEqIndex(str) {
-  let inSingle = false;
-  let inDouble = false;
-  for (let i = 0; i < str.length; i += 1) {
-    const ch = str[i];
-    if (!inSingle && !inDouble) {
-      if (ch === '"') inDouble = true;
-      else if (ch === "'") inSingle = true;
-      else if (ch === '=') return i;
-    } else if (inDouble && ch === '"' && !isEscapedAt(str, i)) {
-      inDouble = false;
-    } else if (inSingle && ch === "'") {
-      inSingle = false;
-    }
-  }
-  return -1;
-}
-
-function splitTomlKeyValue(cleanTrimmed) {
-  let inSingle = false;
-  let inDouble = false;
-  for (let i = 0; i < cleanTrimmed.length; i += 1) {
-    const ch = cleanTrimmed[i];
-    if (!inSingle && !inDouble) {
-      if (ch === '"') inDouble = true;
-      else if (ch === "'") inSingle = true;
-      else if (ch === '=') {
-        const keyPart = cleanTrimmed.slice(0, i).trim();
-        const valPart = cleanTrimmed.slice(i + 1).trim();
-        const segments = parseTomlKeySegments(keyPart);
-        if (!segments || segments.length === 0 || !valPart) return null;
-        return { key: segments.join('.'), segments, val: valPart };
-      }
-    } else if (inDouble && ch === '"' && !isEscapedAt(cleanTrimmed, i)) {
-      inDouble = false;
-    } else if (inSingle && ch === "'") {
-      inSingle = false;
-    }
-  }
-  return null;
-}
-
-function parseStrictTomlInt(val) {
-  const trimmed = String(val || '').trim();
-  if (!/^\d+$/.test(trimmed)) return null;
-  const n = Number.parseInt(trimmed, 10);
-  return Number.isSafeInteger(n) ? n : null;
-}
-
-function parseTomlInlineTable(text) {
-  const trimmed = String(text || '').trim();
-  if (!trimmed.startsWith('{') || !trimmed.endsWith('}')) return null;
-  const obj = {};
-  let i = 1;
-  const end = trimmed.length - 1;
-
-  const skipWs = () => {
-    while (i < end && /\s/.test(trimmed[i])) i += 1;
-  };
-
-  while (i < end) {
-    skipWs();
-    if (i >= end) break;
-    if (trimmed[i] === ',') {
-      i += 1;
-      continue;
-    }
-    const keyStart = i;
-    let inS = false;
-    let inD = false;
-    while (i < end) {
-      const ch = trimmed[i];
-      if (!inS && !inD) {
-        if (ch === '"') inD = true;
-        else if (ch === "'") inS = true;
-        else if (ch === '=') break;
-      } else if (inD && ch === '"' && !isEscapedAt(trimmed, i)) {
-        inD = false;
-      } else if (inS && ch === "'") {
-        inS = false;
-      }
-      i += 1;
-    }
-    if (i >= end || trimmed[i] !== '=') return null;
-    const keySegs = parseTomlKeySegments(trimmed.slice(keyStart, i));
-    if (!keySegs) return null;
-    i += 1;
-    skipWs();
-    if (i >= end) return null;
-
-    let val;
-    if (trimmed[i] === '{') {
-      const valStart = i;
-      let depth = 0;
-      let vInS = false;
-      let vInD = false;
-      while (i < end) {
-        const ch = trimmed[i];
-        if (!vInS && !vInD) {
-          if (ch === '"') vInD = true;
-          else if (ch === "'") vInS = true;
-          else if (ch === '{') depth += 1;
-          else if (ch === '}') {
-            depth -= 1;
-            if (depth === 0) {
-              i += 1;
-              break;
-            }
-          }
-        } else if (vInD && ch === '"' && !isEscapedAt(trimmed, i)) {
-          vInD = false;
-        } else if (vInS && ch === "'") {
-          vInS = false;
-        }
-        i += 1;
-      }
-      if (depth !== 0) return null;
-      val = parseTomlInlineTable(trimmed.slice(valStart, i));
-      if (!val) return null;
-    } else {
-      const valStart = i;
-      let bDepth = 0;
-      let vInS = false;
-      let vInD = false;
-      while (i < end) {
-        const ch = trimmed[i];
-        if (!vInS && !vInD) {
-          if (ch === '"') vInD = true;
-          else if (ch === "'") vInS = true;
-          else if (ch === '[') bDepth += 1;
-          else if (ch === ']') bDepth = Math.max(0, bDepth - 1);
-          else if (ch === ',' && bDepth === 0) break;
-        } else if (vInD && ch === '"' && !isEscapedAt(trimmed, i)) {
-          vInD = false;
-        } else if (vInS && ch === "'") {
-          vInS = false;
-        }
-        i += 1;
-      }
-      val = trimmed.slice(valStart, i).trim();
-    }
-
-    let cursor = obj;
-    for (let s = 0; s < keySegs.length - 1; s += 1) {
-      if (!cursor[keySegs[s]] || typeof cursor[keySegs[s]] !== 'object') {
-        cursor[keySegs[s]] = {};
-      }
-      cursor = cursor[keySegs[s]];
-    }
-    cursor[keySegs[keySegs.length - 1]] = val;
-    skipWs();
-    if (i < end && trimmed[i] === ',') i += 1;
-  }
-  return obj;
-}
-
-function collectTomlStatements(lines, prebuiltRecords = null) {
-  const records = prebuiltRecords || buildTomlLineRecords(lines);
-  const statements = [];
-  for (let i = 0; i < records.length; i += 1) {
-    const rec = records[i];
-    if (rec.startedInMultiline) continue;
-    const trimmed = rec.clean.trim();
-    if (!trimmed) continue;
-
-    const eqIdx = findTopLevelEqIndex(trimmed);
-    const rhsTrimmed = eqIdx > 0 ? trimmed.slice(eqIdx + 1).trim() : '';
-    const isContainerRhs = eqIdx > 0 && (rhsTrimmed.startsWith('{') || rhsTrimmed.startsWith('['));
-
-    let endIndex = rec.index;
-    let combined = trimmed;
-    let braceDepth = isContainerRhs ? Math.max(0, rec.braceDelta) : 0;
-    let bracketDepth = isContainerRhs ? Math.max(0, rec.bracketDelta) : 0;
-    let inMultilineStr = rec.endedInMultiline;
-
-    while ((braceDepth > 0 || bracketDepth > 0 || inMultilineStr) && i + 1 < records.length) {
-      i += 1;
-      const nextRec = records[i];
-      endIndex = nextRec.index;
-      if (isContainerRhs) {
-        braceDepth += nextRec.braceDelta;
-        bracketDepth += nextRec.bracketDelta;
-      }
-      inMultilineStr = nextRec.endedInMultiline;
-      if (!nextRec.startedInMultiline) {
-        const nextPart = nextRec.clean.trim();
-        if (nextPart) {
-          combined += ` ${nextPart}`;
-        }
-      }
-    }
-
-    statements.push({ text: combined, startIndex: rec.index, endIndex });
-  }
-  return statements;
+  return readJsonSafeBase(path.join(PROJECT_ROOT, relPath), { allowArray: true });
 }
 
 function unquoteTomlString(val) {
@@ -1117,6 +755,42 @@ function assertValidSkill(relPath, expectedName) {
   if (!body.trim()) {
     throw new Error(`${relPath} 正文内容为空`);
   }
+
+  const skillDirRel = path.dirname(relPath);
+  const refsDirFull = path.join(PROJECT_ROOT, skillDirRel, 'references');
+  if (fs.existsSync(refsDirFull)) {
+    const refEntries = fs.readdirSync(refsDirFull, { withFileTypes: true });
+    for (const entry of refEntries) {
+      if (entry.isFile() && entry.name.toLowerCase().endsWith('.md')) {
+        assertNonEmptyFile(path.join(skillDirRel, 'references', entry.name));
+      }
+    }
+  }
+  const refLinkRe = /\breferences\/([A-Za-z0-9._-]+\.md)\b/g;
+  let refMatch;
+  while ((refMatch = refLinkRe.exec(body)) !== null) {
+    assertNonEmptyFile(path.join(skillDirRel, 'references', refMatch[1]));
+  }
+}
+
+function assertValidCodexOpenAiYaml(relPath, expectedSkillName) {
+  const content = assertNonEmptyFile(relPath);
+  if (!/^interface:\s*$/m.test(content)) {
+    throw new Error(`${relPath} 缺少 interface: 区块`);
+  }
+  if (!/^\s+display_name:\s*\S+/m.test(content)) {
+    throw new Error(`${relPath} 缺少 interface.display_name`);
+  }
+  if (!/^\s+short_description:\s*\S+/m.test(content)) {
+    throw new Error(`${relPath} 缺少 interface.short_description`);
+  }
+  const promptMatch = /^\s+default_prompt:\s*(.+)$/m.exec(content);
+  if (!promptMatch || !promptMatch[1].includes(`$${expectedSkillName}`)) {
+    throw new Error(`${relPath} 的 interface.default_prompt 必须包含 $${expectedSkillName}`);
+  }
+  if (!/^policy:\s*$/m.test(content) || !/^\s+allow_implicit_invocation:\s*false\s*$/m.test(content)) {
+    throw new Error(`${relPath} 必须设置 policy.allow_implicit_invocation: false`);
+  }
 }
 
 function assertValidCursorSubagent(relPath, role) {
@@ -1337,7 +1011,7 @@ function main() {
 
   const isStealth = detectStealthMode(stateObj);
   const rulesTargetRel = isStealth ? path.join('.dev-coach', 'AGENTS.dev-coach.md') : 'AGENTS.md';
-  const manifestObj = readJsonSafe(path.join('.dev-coach', 'manifest.json'));
+  const manifestObj = readJsonSafe(path.join(PROJECT_ROOT, '.dev-coach', 'manifest.json'));
   const manifestFiles =
     manifestObj && manifestObj.files && typeof manifestObj.files === 'object' ? manifestObj.files : {};
 
@@ -1481,6 +1155,7 @@ function main() {
       if (configuredAdapters.includes('codex')) {
         for (const skill of FIRST_REQUIRED_SKILLS) {
           assertValidSkill(path.join('.codex', 'skills', skill, 'SKILL.md'), skill);
+          assertValidCodexOpenAiYaml(path.join('.codex', 'skills', skill, 'agents', 'openai.yaml'), skill);
         }
       }
       return '首次初始化命令与技能 (/dc-init / $dc-init) 完整就绪';
@@ -1508,6 +1183,7 @@ function main() {
       if (configuredAdapters.includes('codex')) {
         for (const skill of CONT_REQUIRED_SKILLS) {
           assertValidSkill(path.join('.codex', 'skills', skill, 'SKILL.md'), skill);
+          assertValidCodexOpenAiYaml(path.join('.codex', 'skills', skill, 'agents', 'openai.yaml'), skill);
         }
       }
       return `两阶段接续命令与技能 (${CONT_REQUIRED_SKILLS.map((s) => `/${s}`).join(' / ')}) 完整就绪`;
@@ -1535,6 +1211,7 @@ function main() {
       if (configuredAdapters.includes('codex')) {
         for (const skill of UPDATE_REQUIRED_SKILLS) {
           assertValidSkill(path.join('.codex', 'skills', skill, 'SKILL.md'), skill);
+          assertValidCodexOpenAiYaml(path.join('.codex', 'skills', skill, 'agents', 'openai.yaml'), skill);
         }
       }
       return `更新命令与技能 (${UPDATE_REQUIRED_SKILLS.map((s) => `/${s}`).join(' / ')}) 完整就绪`;
@@ -1562,6 +1239,7 @@ function main() {
       if (configuredAdapters.includes('codex')) {
         for (const skill of SYNC_REQUIRED_SKILLS) {
           assertValidSkill(path.join('.codex', 'skills', skill, 'SKILL.md'), skill);
+          assertValidCodexOpenAiYaml(path.join('.codex', 'skills', skill, 'agents', 'openai.yaml'), skill);
         }
       }
       return `文档同步命令与技能 (${SYNC_REQUIRED_SKILLS.map((s) => `/${s}`).join(' / ')}) 完整就绪`;
@@ -1592,7 +1270,10 @@ function main() {
       for (const name of devTools) {
         assertExists(path.join('.dev-coach', 'scripts', name));
       }
-      return `${devTools.length} 个零依赖开发工具全部就绪`;
+      for (const libFile of REQUIRED_TOOL_LIB_FILES) {
+        assertNonEmptyFile(path.join('.dev-coach', 'scripts', 'lib', libFile));
+      }
+      return `${devTools.length} 个零依赖开发工具 + ${REQUIRED_TOOL_LIB_FILES.length} 个共享库模块全部就绪`;
     });
   }
 
@@ -1628,6 +1309,7 @@ function main() {
         assertNonEmptyFile(path.join('.codex', 'config.toml'));
         for (const skill of QA_REQUIRED_SKILLS) {
           assertValidSkill(path.join('.codex', 'skills', skill, 'SKILL.md'), skill);
+          assertValidCodexOpenAiYaml(path.join('.codex', 'skills', skill, 'agents', 'openai.yaml'), skill);
         }
         return `config.toml + ${QA_REQUIRED_SKILLS.length} 个交付测试技能 (${QA_REQUIRED_SKILLS.map((s) => `$${s}`).join(' / ')}) 就绪`;
       });
@@ -1737,6 +1419,11 @@ function main() {
     console.log(`${icon} ${item.label}：${item.detail}`);
   }
   console.log(`\n🧭 多 Agent 嵌套能力摘要：${nestingSummary}`);
+  if (configuredAdapters.includes('codex')) {
+    console.log(
+      'ℹ️ Codex 沙箱提示：默认 -s workspace-write 会将 .git/ 挂载为只读；执行 checkpoint.mjs save / git commit / worktree 请使用 -s danger-full-access（或宿主终端），应急仅文件备份可加 --fallback-backup。'
+    );
+  }
 
   if (failed > 0) {
     console.log(`\n体检未通过（共 ${failed} 项异常），请重新运行 bootstrap.mjs 修复。`);
