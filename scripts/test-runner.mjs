@@ -34,6 +34,13 @@ export const DOMAIN_TEST_FILES = [
   'scripts/tests/continue-stealth-shelloff.test.mjs',
   'scripts/tests/continue-scenarios-adversarial.test.mjs',
   'scripts/tests/install-and-agents-adapter.test.mjs',
+  'scripts/tests/hub-and-pet.test.mjs',
+  'scripts/tests/adapters-and-steward.test.mjs',
+  'scripts/tests/pain-points-mvp.test.mjs',
+  'scripts/tests/pain-points-p1-p2.test.mjs',
+  'scripts/tests/multi-host-export-and-skills.test.mjs',
+  'scripts/tests/mcp-server-and-gates.test.mjs',
+  'scripts/tests/focus-guard.test.mjs',
 ];
 
 export const SUITE_FILES = {
@@ -229,7 +236,7 @@ function parseTapSummary(tapText, exitCode) {
   };
 }
 
-function runNodeTestProcess(absFiles, concurrency, cloneSource, captureTap) {
+function runNodeTestProcess(absFiles, concurrency, cloneSource, captureTap, hubDir, engineDir) {
   return new Promise((resolve, reject) => {
     const reporter = captureTap ? 'tap' : 'spec';
     const args = [
@@ -242,6 +249,8 @@ function runNodeTestProcess(absFiles, concurrency, cloneSource, captureTap) {
       cwd: REPO_ROOT,
       env: baseProcessEnv({
         DEV_COACH_E2E_CLONE_SOURCE: cloneSource,
+        ...(hubDir ? { DEV_COACH_HUB_DIR: hubDir } : {}),
+        ...(engineDir ? { DEV_COACH_ENGINE_DIR: engineDir } : {}),
       }),
       stdio: captureTap ? ['ignore', 'pipe', 'pipe'] : 'inherit',
       windowsHide: true,
@@ -282,13 +291,31 @@ export async function runTestRunner(rawArgv = process.argv.slice(2)) {
   const testConcurrency = opts.concurrency;
   const startedAt = Date.now();
   let snapshotScratch = null;
+  let hubScratch = null;
+  let engineScratch = null;
   let cloneSource = process.env.DEV_COACH_E2E_CLONE_SOURCE;
+  let hubDir = process.env.DEV_COACH_HUB_DIR && process.env.DEV_COACH_HUB_DIR.trim()
+    ? process.env.DEV_COACH_HUB_DIR
+    : null;
+  let engineDir = process.env.DEV_COACH_ENGINE_DIR && process.env.DEV_COACH_ENGINE_DIR.trim()
+    ? process.env.DEV_COACH_ENGINE_DIR
+    : null;
 
   try {
     if (!cloneSource || !fs.existsSync(cloneSource)) {
       snapshotScratch = makeTempDir('dck-kit-snapshot-');
       cloneSource = prepareCloneSource(snapshotScratch);
       process.env.DEV_COACH_E2E_CLONE_SOURCE = cloneSource;
+    }
+    if (!hubDir) {
+      hubScratch = makeTempDir('dck-hub-runner-');
+      hubDir = hubScratch;
+      process.env.DEV_COACH_HUB_DIR = hubDir;
+    }
+    if (!engineDir) {
+      engineScratch = makeTempDir('dck-engine-runner-');
+      engineDir = engineScratch;
+      process.env.DEV_COACH_ENGINE_DIR = engineDir;
     }
 
     if (!opts.json) {
@@ -302,7 +329,7 @@ export async function runTestRunner(rawArgv = process.argv.slice(2)) {
     }
 
     const absFiles = files.map((rel) => path.join(REPO_ROOT, rel));
-    const runRes = await runNodeTestProcess(absFiles, testConcurrency, cloneSource, opts.json);
+    const runRes = await runNodeTestProcess(absFiles, testConcurrency, cloneSource, opts.json, hubDir, engineDir);
     const durationMs = Date.now() - startedAt;
 
     let passed = 0;
@@ -338,6 +365,14 @@ export async function runTestRunner(rawArgv = process.argv.slice(2)) {
     if (snapshotScratch) {
       delete process.env.DEV_COACH_E2E_CLONE_SOURCE;
       rmDirRobust(snapshotScratch);
+    }
+    if (hubScratch) {
+      delete process.env.DEV_COACH_HUB_DIR;
+      rmDirRobust(hubScratch);
+    }
+    if (engineScratch) {
+      delete process.env.DEV_COACH_ENGINE_DIR;
+      rmDirRobust(engineScratch);
     }
   }
 }

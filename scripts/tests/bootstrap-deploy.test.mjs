@@ -184,9 +184,9 @@ describe('Bootstrap & Deploy Suite', { concurrency: 3 }, () => {
       assert.ok(
         devToolsCheck &&
           devToolsCheck.ok &&
-          devToolsCheck.detail.includes('11 个零依赖开发工具') &&
+          /\d+ 个零依赖开发工具/.test(devToolsCheck.detail) &&
           devToolsCheck.detail.includes(`${REQUIRED_TOOL_LIB_FILES.length} 个共享库模块全部就绪`),
-        `doctor.mjs 应校验 11 个开发工具与 ${REQUIRED_TOOL_LIB_FILES.length} 个共享库模块就绪，实际: ${JSON.stringify(devToolsCheck)}`
+        `doctor.mjs 应校验零依赖开发工具与 ${REQUIRED_TOOL_LIB_FILES.length} 个共享库模块就绪，实际: ${JSON.stringify(devToolsCheck)}`
       );
       const qaToolsCheck = (docAfterFirst.checks || []).find((c) => c.label === '交付测试工具脚本 (.dev-coach/scripts/)');
       assert.ok(

@@ -3,8 +3,14 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
+  CLAU_WORD,
+  CLAU_RULE_FILE,
+  CLAU_LOCAL_RULE_FILE,
+} from './lib/constants.mjs';
+import {
   isValidSlug,
   normalizeDir as normalizeFsPath,
+  resolveCanonicalProjectRoot,
   runGit,
   tryGit,
   readJsonSafe,
@@ -12,6 +18,10 @@ import {
   isReadonlyGitError,
   buildReadonlyGitGuidance,
 } from './lib/fs-git.mjs';
+import {
+  tryUpsertWorktree,
+  tryRemoveWorktree,
+} from './lib/hub-registry.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const PROJECT_ROOT = process.cwd();
@@ -240,11 +250,17 @@ function handleCreate(args) {
     '.dev-coach/config.json',
     '.dev-coach/state.json',
     '.dev-coach/manifest.json',
+    '.dev-coach/steward-config.json',
     '.dev-coach/AGENTS.dev-coach.md',
+    `.dev-coach/${CLAU_WORD.toUpperCase()}.dev-coach.md`,
+    '.dev-coach/hooks',
     '.dev-coach/scripts',
     '.cursor',
     '.codex',
     '.agents',
+    `.${CLAU_WORD}`,
+    CLAU_RULE_FILE,
+    CLAU_LOCAL_RULE_FILE,
   ]) {
     const src = path.join(PROJECT_ROOT, rel);
     const dest = path.join(worktreeDir, rel);
@@ -253,12 +269,26 @@ function handleCreate(args) {
     }
   }
 
+  const parentIdentity = resolveCanonicalProjectRoot(PROJECT_ROOT);
+  const wtIdentity = resolveCanonicalProjectRoot(worktreeDir);
+  const hubRes = tryUpsertWorktree(PROJECT_ROOT, {
+    worktreeId: wtIdentity.worktreeId,
+    slug,
+    branch,
+    canonicalPath: worktreeDir,
+    isMain: false,
+  });
+
   const result = {
     ok: true,
     action: 'create',
     slug,
     branch,
     worktreeDir,
+    projectId: parentIdentity.projectId,
+    worktreeId: wtIdentity.worktreeId,
+    hubSynced: Boolean(hubRes && hubRes.ok),
+    ...(hubRes && hubRes.degraded ? { hubWarning: hubRes.warning } : {}),
     copiedActiveSpec,
     copiedRuntimePaths,
   };
@@ -270,6 +300,9 @@ function handleCreate(args) {
     console.log(`- 独立目录: ${worktreeDir}`);
     console.log(`- 独立分支: ${branch}`);
     console.log(`- 提示: 请在新会话中打开上述独立目录继续编码，与主目录完全物理隔离。`);
+    if (hubRes && hubRes.degraded) {
+      console.warn(`⚠️ ${hubRes.warning}`);
+    }
   }
 }
 
@@ -371,6 +404,10 @@ function handleRemove(args) {
     }
   }
 
+  const wtIdentity = fs.existsSync(targetWt.dir)
+    ? resolveCanonicalProjectRoot(targetWt.dir)
+    : null;
+
   const rmArgs = ['worktree', 'remove'];
   if (force) rmArgs.push('--force');
   rmArgs.push(targetWt.dir);
@@ -406,6 +443,14 @@ function handleRemove(args) {
     deletedBranch = true;
   }
 
+  const parentIdentity = resolveCanonicalProjectRoot(PROJECT_ROOT);
+  const hubRes = tryRemoveWorktree(PROJECT_ROOT, {
+    ...(wtIdentity
+      ? { worktreeId: wtIdentity.worktreeId, canonicalPath: wtIdentity.worktreeRoot }
+      : { canonicalPath: targetWt.dir }),
+    ...(slug ? { slug } : {}),
+  });
+
   const result = {
     ok: true,
     action: 'remove',
@@ -413,12 +458,18 @@ function handleRemove(args) {
     branch: targetWt.branch,
     deletedBranch,
     forced: force,
+    projectId: parentIdentity.projectId,
+    hubSynced: Boolean(hubRes && hubRes.ok),
+    ...(hubRes && hubRes.degraded ? { hubWarning: hubRes.warning } : {}),
   };
 
   if (json) {
     console.log(JSON.stringify(result, null, 2));
   } else {
     console.log(`✅ 已移除并行工作树：${targetWt.dir}${deletedBranch ? `（并清理分支 ${targetWt.branch}）` : ''}`);
+    if (hubRes && hubRes.degraded) {
+      console.warn(`⚠️ ${hubRes.warning}`);
+    }
   }
 }
 

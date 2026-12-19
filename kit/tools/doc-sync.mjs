@@ -15,9 +15,13 @@ import {
   TRUTH_REQUIREMENTS_RE as REQUIREMENTS_MANIFEST_RE,
   TRUTH_API_RE,
   KIT_META_PREFIXES,
+  DEV_START_MARKER,
+  QA_START_MARKER,
+  PROJECT_RULES_START_MARKER,
 } from './lib/constants.mjs';
 import { normalizeRel, tryGit, readJsonSafe, realDirKey } from './lib/fs-git.mjs';
 import { stripMarkdownFences } from './lib/spec.mjs';
+import { analyzeArchitectureBudgets } from './perf-and-arch-check.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 
@@ -30,6 +34,13 @@ const SKIP_DIRS = new Set([
   '.dev-coach-tmp',
   '.cursor',
   '.codex',
+  '.agents',
+  '.agent',
+  '.antigravity',
+  '.workbuddy',
+  '.deepseek',
+  '.hermes',
+  `.${CLAU_WORD}`,
   'dist',
   'build',
   'target',
@@ -808,7 +819,22 @@ export function scanLegacyDocs(projectRoot, options = {}) {
         continue;
       }
       if (kind === 'file') {
-        const rootRuleMeta = ROOT_CONFLICT_RULE_MAP.get(entry.name.toLowerCase());
+        const lowerName = entry.name.toLowerCase();
+        if (lowerName === 'gemini.md') {
+          try {
+            const rawGemini = fs.readFileSync(full, 'utf8');
+            if (
+              rawGemini.includes(DEV_START_MARKER) ||
+              rawGemini.includes(QA_START_MARKER) ||
+              rawGemini.includes(PROJECT_RULES_START_MARKER)
+            ) {
+              continue;
+            }
+          } catch {
+            // fall through to conflict rule check if unreadable
+          }
+        }
+        const rootRuleMeta = ROOT_CONFLICT_RULE_MAP.get(lowerName);
         const rootRuleKind = rootRuleMeta ? rootRuleMeta.kind : null;
         if (rootRuleKind) {
           conflictRules.push({ path: entry.name, kind: rootRuleKind });
@@ -1242,6 +1268,23 @@ export function inspectHotspots(projectRoot, options = {}) {
     }
   }
 
+  let archReport = null;
+  const archByPath = new Map();
+  try {
+    archReport = analyzeArchitectureBudgets(resolvedRoot);
+    if (archReport && Array.isArray(archReport.files)) {
+      for (const fm of archReport.files) {
+        archByPath.set(fm.path, fm);
+      }
+    }
+  } catch {
+    archReport = null;
+  }
+
+  const archThresholds = archReport && archReport.thresholds
+    ? archReport.thresholds
+    : { maxComplexity: 15, maxFanOut: 12, maxLoc: 500 };
+
   const hotspots = [];
   for (const item of sourceFiles) {
     let raw = '';
@@ -1255,7 +1298,18 @@ export function inspectHotspots(projectRoot, options = {}) {
     const branchMatches = raw.match(HOTSPOT_BRANCH_RE);
     const branchCount = branchMatches ? branchMatches.length : 0;
     const churn = churnMap.get(item.rel) || 0;
-    const hotspotScore = churn * 10 + Math.floor(lines / 20) + branchCount;
+    const archInfo = archByPath.get(item.rel) || null;
+    const fanOut = archInfo ? archInfo.fanOut : 0;
+    const maxComplexity = archInfo ? archInfo.maxComplexity : 1;
+    const inCycle = Boolean(archInfo && archInfo.inCycle);
+
+    const hotspotScore =
+      churn * 10 +
+      Math.floor(lines / 20) +
+      branchCount +
+      (inCycle ? 25 : 0) +
+      (fanOut > archThresholds.maxFanOut ? (fanOut - archThresholds.maxFanOut) * 3 : 0) +
+      (maxComplexity > archThresholds.maxComplexity ? (maxComplexity - archThresholds.maxComplexity) * 2 : 0);
 
     const reasons = [];
     if (churn >= thresholds.minChurn && lines >= thresholds.churnLines) {
@@ -1267,6 +1321,15 @@ export function inspectHotspots(projectRoot, options = {}) {
     if (branchCount >= thresholds.minBranches) {
       reasons.push(`条件分支密集 (${branchCount} 处)`);
     }
+    if (inCycle) {
+      reasons.push('存在模块循环依赖');
+    }
+    if (fanOut > archThresholds.maxFanOut) {
+      reasons.push(`模块扇出超预算 (${fanOut} > ${archThresholds.maxFanOut})`);
+    }
+    if (maxComplexity > archThresholds.maxComplexity) {
+      reasons.push(`函数圈复杂度超预算 (${maxComplexity} > ${archThresholds.maxComplexity})`);
+    }
 
     if (reasons.length > 0) {
       hotspots.push({
@@ -1275,9 +1338,14 @@ export function inspectHotspots(projectRoot, options = {}) {
         lines,
         bytes,
         branchCount,
+        fanOut,
+        maxComplexity,
+        inCycle,
         hotspotScore,
         reasons,
-        advice: '建议评估按职责拆分为内聚深模块或下沉纯函数以缩小改动爆炸半径（可先记入 specs/backlog.md）',
+        advice: inCycle
+          ? '建议按 Strangler-Fig 车道抽出公共接口打破循环依赖，并下沉纯函数（可先记入 specs/backlog.md）'
+          : '建议评估按职责拆分为内聚深模块或下沉纯函数以缩小改动爆炸半径（可先记入 specs/backlog.md）',
       });
     }
   }
@@ -1288,6 +1356,30 @@ export function inspectHotspots(projectRoot, options = {}) {
     return a.path.localeCompare(b.path);
   });
 
+  const architectureSummary = archReport
+    ? {
+        available: true,
+        thresholds: archReport.thresholds,
+        circularDependencies: archReport.cycles,
+        cycleCount: archReport.summary.cycleCount,
+        fanOutBreaches: archReport.fanOutBreaches,
+        complexityBreaches: archReport.complexityBreaches,
+        locBreaches: archReport.locBreaches,
+        maxFanOutObserved: archReport.summary.maxFanOutObserved,
+        maxComplexityObserved: archReport.summary.maxComplexityObserved,
+      }
+    : {
+        available: false,
+        thresholds: archThresholds,
+        circularDependencies: [],
+        cycleCount: 0,
+        fanOutBreaches: [],
+        complexityBreaches: [],
+        locBreaches: [],
+        maxFanOutObserved: 0,
+        maxComplexityObserved: 0,
+      };
+
   return {
     ok: true,
     targetDir: resolvedRoot,
@@ -1295,6 +1387,7 @@ export function inspectHotspots(projectRoot, options = {}) {
     sampledCommits: gitAvailable ? maxCommits : 0,
     totalSourceFilesScanned: sourceFiles.length,
     thresholds,
+    architectureSummary,
     hotspots: hotspots.slice(0, limit),
   };
 }
@@ -1433,12 +1526,22 @@ function formatHumanHotspots(res) {
   console.log(
     `- 扫描业务源码：${res.totalSourceFilesScanned} 个文件 | Git 提交采样：${res.gitAvailable ? `最近 ${res.sampledCommits} 次` : '非 Git 仓库（仅静态规模/分支分析）'}`
   );
+  if (res.architectureSummary && res.architectureSummary.available) {
+    const s = res.architectureSummary;
+    const t = s.thresholds;
+    console.log(
+      `- 架构耦合与复杂度汇总：循环依赖 ${s.cycleCount} 组 | 扇出超预算 ${s.fanOutBreaches.length} 处（峰值 ${s.maxFanOutObserved}/${t.maxFanOut}）| 圈复杂度超预算 ${s.complexityBreaches.length} 处（峰值 ${s.maxComplexityObserved}/${t.maxComplexity}）`
+    );
+  }
   if (!res.hotspots || res.hotspots.length === 0) {
     console.log('✅ 暂未发现超过阈值的热点深模块候选');
     return;
   }
   for (const h of res.hotspots) {
-    console.log(`- [score=${h.hotspotScore}] ${h.path}（${h.lines} 行 / ${h.branchCount} 分支 / ${h.churn} 次提交）`);
+    const cycleTag = h.inCycle ? ' / 循环依赖' : '';
+    console.log(
+      `- [score=${h.hotspotScore}] ${h.path}（${h.lines} 行 / ${h.branchCount} 分支 / 复杂度 ${h.maxComplexity ?? '-'} / 扇出 ${h.fanOut ?? '-'}${cycleTag} / ${h.churn} 次提交）`
+    );
     console.log(`  原因：${h.reasons.join('；')}`);
     console.log(`  建议：${h.advice}`);
   }

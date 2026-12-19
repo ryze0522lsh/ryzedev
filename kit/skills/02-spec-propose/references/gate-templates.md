@@ -44,11 +44,11 @@
 ## 为什么要做 / 核心目标
 （1~2 句大白话）
 
-## 这一版明确做什么
+## 目标使用场景（只服务这些）
 - ...
 
-## 这一版明确不做什么（边界防失控）
-- ...
+## 明确不管的场景与异常（禁止脑补防御，默认 Fail-Fast）
+- 并发竞争/多实例锁、断网重试/退避、手工改坏本地文件、旧版兼容（按实际删减，未列出异常默认直接抛错）
 
 ## 白话验收标准（3~5 条）
 1. ...
@@ -156,4 +156,59 @@
 
 ## 移除
 - ...
+```
+
+---
+
+## 6. `refactor-strangler`（绞杀者模式 / Strangler-Fig）渐进重构车道模板（`PP-09`）
+
+> **适用条件**：`doc-sync.mjs hotspots --json` 或 `perf-and-arch-check.mjs --check-budgets --json` 检出千行热点文件、高扇出耦合、循环依赖或函数圈复杂度超标，需拆分演进时启用。  
+> **绝对红线**：**严禁“一次性推倒重写”或直接删改正在运行的旧核心实现**；必须通过「基线测试锁定 → 包装层并存按切片替换 → 新旧对等性校验 → 旧路径安全退役」四阶段门禁逐步迁移。
+
+### `refactor-strangler` 四道门禁检查表
+
+| 阶段门禁 | 必须完成的实证产物与命令 | 阻断条件（任一不满足禁止进入下一切片） |
+| :--- | :--- | :--- |
+| **Gate A：特征测试基线（Characterization Test Baseline）** | 1. 先执行 `node .dev-coach/scripts/checkpoint.mjs save "strangler baseline <slug>" --json` 锁定安全回退点。<br>2. 为待重构旧模块补齐 Characterization Tests（锁定现有输入输出、异常边界与副作用）。<br>3. 运行基线测试 + `perf-and-arch-check.mjs --baseline <baseline.json> --json` 留存基线。 | 无回退检查点、Characterization Tests 未全绿、或未记录旧路径关键调用方清单。 |
+| **Gate B：渐进切片迁移边界（Incremental Slice Migration Boundaries）** | 1. 在旧接口外层建立 Facade / Router / Adapter 新旧共存包装层（支持按切片或开关切流）。<br>2. 每次仅迁移 **1 个内聚子职责**，在 `plan.md` 严格声明允许修改文件与禁止触碰的旧核心路径，并运行 `spec-check.mjs <slug> --check-scope --json`。<br>3. 运行 `perf-and-arch-check.mjs --check-budgets --probe-n-plus-one --probe-memory --json`。 | 单切片越界修改未声明文件、出现新增循环依赖 / 复杂度超标 / N+1 查询 / 内存泄漏。 |
+| **Gate C：对等性校验（Parity Verification）** | 1. 新旧路径并行运行同一组 Characterization Tests 与新增单元测试，对比返回结构、错误码与副作用 100% 一致。<br>2. 若有前端/打包产物，执行 `perf-and-arch-check.mjs --check-bundle --baseline <baseline.json> --json`。 | 新旧输出出现未登记差异、回归测试失败、或 Bundle 体积超预算 / 较基线膨胀 `> +15%`。 |
+| **Gate D：旧路径安全退役（Old-Path Decommission Gates）** | 1. 确认所有调用方已 100% 切至新模块，且全局检索旧路径零有效代码引用。<br>2. 运行 `legacy-archive.mjs scan --json` 与 `archive --mode move`（或清理包装层过渡代码）。<br>3. 全量测试 + `doc-sync.mjs check --strict --json` + `perf-and-arch-check.mjs --json` 全部退出 `0`。 | 仍存在隐藏引用未切换、文档存在死路径、或 `perf-and-arch-check.mjs` 仍有告警。 |
+
+### `refactor-strangler` 车道 `brief.md` + `plan.md` 模板
+
+```markdown
+# 渐进重构方案（refactor-strangler）：<热点模块中文名称>
+
+- 状态: 待确认
+- 车道类型: refactor-strangler
+- 风险等级: L
+- 所属功能: <slug>
+- 原型需求: 免原型
+- 免原型原因: 内部架构渐进重构，严格保持对外行为与接口契约不变，不涉及界面或交互流程变更
+- 重构目标热点: `<path/to/god-module>`（触发原因：行数/扇出/复杂度/循环依赖）
+
+## 特征测试基线（Characterization Test Baseline）
+- 检查点基线: `node .dev-coach/scripts/checkpoint.mjs save "strangler baseline <slug>" --json`
+- 基线测试范围与命令: `<tests/characterization/target.test.mjs>`（`node scripts/test-runner.mjs ...`）
+- 性能与体积基线文件: `<.dev-coach/strangler-baseline.json>`（如涉及 Bundle/接口延迟）
+
+## 包装层与切片迁移边界（Incremental Slice Boundaries）
+- **新旧共存包装层（Facade / Adapter）**: `<path/to/facade-entry>`
+- **允许修改的文件范围（爆炸半径）**:
+  - `<path/to/facade-entry>`
+  - `<path/to/new-modules/>`
+  - `<tests/characterization/>`
+- **明确禁止触碰的旧路径/模块（未到 Gate D 前只读）**:
+  - `<path/to/legacy-untouched-part>`
+
+## 切片迁移与对等性校验清单（Parity Verification）
+- [ ] T0（Gate A 基线）：锁定 Git 检查点并补齐 Characterization Tests，基线测试全绿
+- [ ] T1（切片 1）：抽出 `<子职责 1>` 至独立纯函数/深模块，包装层转发并完成新旧对等性校验（Parity Pass）
+- [ ] T2（切片 2）：抽出 `<子职责 2>` 至独立深模块，运行 `perf-and-arch-check.mjs --check-budgets --probe-n-plus-one --probe-memory --json` 退出 `0`
+- [ ] T3（Gate D 退役）：确认旧路径零代码引用后执行 `legacy-archive.mjs` 安全归档并重跑 `doc-sync.mjs check --strict --json`
+
+## 旧路径退役门禁（Old-Path Decommission Checklist）
+- [ ] 所有上游调用方已切至新模块且 Characterization Tests + 单元测试 100% 通过
+- [ ] `legacy-archive.mjs scan --json` 确认旧模块不再被任何业务代码引用
+- [ ] `perf-and-arch-check.mjs --json` 与 `doc-sync.mjs check --strict --json` 全部退出 `0`
 ```

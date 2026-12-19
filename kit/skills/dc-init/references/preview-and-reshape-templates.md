@@ -8,19 +8,19 @@
 
 | 探测项 | 自动识别信号 | 默认兜底策略 |
 | :--- | :--- | :--- |
-| **宿主 / `--agents`** | 读取当前运行宿主上下文、`.cursor/` 与 `.codex/` 是否存在、`.dev-coach/state.json.adapters` | 单一宿主运行默认只保留当前端（`codex` 或 `cursor`）；仅双端均已主动使用或用户主动要求时选 `cursor,codex` |
+| **宿主 / `--agents`** | 读取当前运行宿主上下文、已部署的宿主适配器目录、`.dev-coach/state.json.adapters` | 单一宿主运行默认只保留当前端；仅多端均已主动使用或用户主动要求时保留多端列表 |
 | **项目类型（`new` / `existing`）** | 读取 `.dev-coach/state.json.projectType` 及非套件根目录文件/依赖清单 | 无业务源码与依赖清单 → `new`；存在业务代码或配置 → `existing` |
 | **项目形态（`ui` / `non-ui`）** | 检查 `package.json` / 源码是否含 `react`、`vue`、`next`、`vite`、`svelte`、`electron`、`tauri`、`tailwindcss` 或 `.html`/`.tsx`/`.jsx` | 有明显前端界面特征 → `ui`；纯后端/CLI/脚本/库 → `non-ui`（不确定时标记为待确认项） |
 | **托管模式（`managed` / `stealth`）** | 检查 `.dev-coach/continue-state.json`、`config.json.mode`、`git remote`、Git 已跟踪且无 `dev-coach` 标记的 `AGENTS.md` | 已有 `continue-state.json` 或原 `mode: stealth` → 默认 `stealth`；团队远程仓库提示可按需选 `stealth`；个人新建/自维护仓库默认 `managed` |
 | **技术栈与启动/测试命令** | 只读读取 `package.json`、`pyproject.toml`、`requirements*`、`go.mod`、`Cargo.toml`、`Makefile` 等 | **已有项目严格沿用现有真实技术栈**，绝不套用新项目黄金栈 |
 | **代码目录与指令风格** | 默认 `--layout-style en`（代码目录保持英文标准名，`README.md`/`specs/` 用大白话标注中文含义；保留 `--layout-style zh` CLI 兼容） | 读取既有 `config.json.commandStyle` 或 `state.json.commandStyle`（`bootstrap.mjs` 部署默认为 `both` 中英双套共 11 个）；可在预览卡顺带切换为 `pinyin`（推荐，共 6 个）或 `en`（共 6 个） |
 | **分身管家与进度同步** | 读取既有 `config.json.managerEnabled` / `progressSync` | 默认 `managerEnabled: true`、`progressSync: "wave"` |
-| **Codex 嵌套就绪度** | 读取 `doctor.mjs --json` 输出的 `codexNesting.nestingReady` | 若选端含 `codex` 且 `!nestingReady`，将 `--fix-codex` 写入预览确认卡征求同意 |
+| **宿主嵌套就绪度** | 读取 `doctor.mjs --json` 输出的宿主嵌套就绪度状态（如适用） | 若当前宿主适配器需要额外嵌套配置修复，将对应确认项写入预览确认卡征求同意 |
 
 ### 指令风格参考（可随时通过 `command-style.mjs --set` 无损互切）
 
-- **`pinyin`（推荐，共 6 个）**：`/dc-init`、`/dc-jiexufenxi`、`/dc-jiexukaifa`、`/dc-tongbu`、`/dc-ceshijiaofu`、`/dc-gengxin`
-- **`en`（英文短词，共 6 个）**：`/dc-init`、`/dc-analyze`、`/dc-takeover`、`/dc-sync`、`/dc-qa`、`/dc-update`
+- **`pinyin`（推荐，共 6 个）**：`dc-init`、`dc-jiexufenxi`、`dc-jiexukaifa`、`dc-tongbu`、`dc-ceshijiaofu`、`dc-gengxin`
+- **`en`（英文短词，共 6 个）**：`dc-init`、`dc-analyze`、`dc-takeover`、`dc-sync`、`dc-qa`、`dc-update`
 - **`both`（中英双套并行，共 11 个）**：同时保留上述拼音与英文指令
 
 ---
@@ -34,7 +34,7 @@
 
 我已自动完成环境与项目检查，默认按以下方案为你配置：
 - **项目概览**：`<项目名称>`（全新项目）｜技术栈：<待首轮需求自动锁定>
-- **AI 工具端**：`<codex | cursor>`（自动清理未用端配置）
+- **AI 工具端**：`<当前已启用宿主>`（自动清理未用端配置）
 - **托管与目录**：`managed`（规范写入项目）｜代码目录保持英文标准名（`src/` + `scripts/`）并在文档标注中文含义
 - **快捷指令与管家**：`<both（中英双套共 11 个，部署默认）| pinyin（共 6 个）| en（共 6 个）>`｜开启 `coach-manager` 按波次汇报
 
@@ -44,9 +44,9 @@
    - B. `<另一选项>`
 2. **仅当满足以下情况时展示（最多 1 项）**：
    - [若检测到团队 Git remote] 托管模式保留 `managed`（写入团队仓库），还是切为 `stealth`（本机隐身不污染原仓库）？
-   - [若选中 Codex 且需升级配置] 是否同意运行 `doctor.mjs --fix-codex` 无损开启 `.codex/config.toml` 两层分身协作？
+   - [若当前宿主需要嵌套配置修复] 是否同意按宿主能力清单运行 `doctor.mjs` 对应无损修复参数以开启分层分身协作？
 
-其余默认项如需微调，回复时顺带提一句即可（如改双端 `cursor,codex` / 精简为拼音 `pinyin` 或英文指令 `en` / 关管家 / 改名）；否则直接回复“**按默认开始**”或“**确认**”。
+其余默认项如需微调，回复时顺带提一句即可（如增减宿主工具端 / 精简为拼音 `pinyin` 或英文指令 `en` / 关管家 / 改名）；否则直接回复“**按默认开始**”或“**确认**”。
 ```
 
 ### 模板 B：已有项目（`projectType === "existing"`）
@@ -60,7 +60,7 @@
 - **项目概览**：`<项目名称>`（已有项目，形态：`<ui|non-ui>`）｜真实技术栈：`<沿用的实际技术栈>`
 - **启动 / 验证命令**：启动 `<真实命令>` ｜ 测试/冒烟 `<真实命令>`
 - **盘查统计**：发现旧文档 `legacyDocs` `<N>` 份、冲突旧规则 `conflictRules` `<N>` 份、纯文档目录 `pureDocDirs` `<N>` 个；受代码活跃引用保护（`protectedByReference`）与运行产物目录（`runtimeArtifactDirs`：`outputs/`/`.runtime/`/`dist/` 等）将**原位保留不动**
-- **AI 工具端与指令**：`<codex | cursor>` ｜ `<both / pinyin / en>` ｜ `coach-manager: wave` ｜ 托管模式：`<managed | stealth>`
+- **AI 工具端与指令**：`<当前已启用宿主>` ｜ `<both / pinyin / en>` ｜ `coach-manager: wave` ｜ 托管模式：`<managed | stealth>`
 
 只需要你拍板这 **1~2 件事**：
 1. **已有项目整理档位（默认不动业务源码路径）**：
@@ -70,9 +70,9 @@
    *(若 `retiredCandidates` 非空，在此列出具体路径，请用户确认 `--include-retired` 移入归档还是 `--skip` 保留)*
 2. **仅当满足以下情况时展示（最多 1 项）**：
    - [若检测到团队 Git remote 或原为 `stealth`] 确认继续使用 `<managed|stealth>` 托管模式；
-   - [若选中 Codex 且 `!nestingReady`] 是否同意运行 `doctor.mjs --fix-codex` 无损开启两层分身协作？
+   - [若当前宿主需要嵌套配置修复] 是否同意按宿主能力清单运行 `doctor.mjs` 对应无损修复参数以开启分层分身协作？
 
-其余默认项如需微调，回复时顺带提一句即可（如改双端 `cursor,codex` / 精简为拼音 `pinyin` 或英文指令 `en` / 关管家 / 改名）；否则直接回复“**按默认开始**”或“**确认**”。
+其余默认项如需微调，回复时顺带提一句即可（如增减宿主工具端 / 精简为拼音 `pinyin` 或英文指令 `en` / 关管家 / 改名）；否则直接回复“**按默认开始**”或“**确认**”。
 ```
 
 ---
@@ -88,7 +88,7 @@
    ```bash
    node .dev-coach/scripts/checkpoint.mjs save "dc-init: 第1档安全快整理前保护点" --json
    ```
-   *(若在 Codex `-s workspace-write` 沙箱下返回 `sandboxReadonlyGit: true`，说明 `.git/` 被沙箱挂载为只读：请改用 `-s danger-full-access` / 宿主 Git 执行存档，或附加 `--fallback-backup` 仅保留 `.dev-coach/backups/` 文件快照)*
+   *(若当前运行沙箱将 `.git/` 挂载为只读并返回 `sandboxReadonlyGit: true`，说明沙箱限制了 Git 写入：请提示用户在宿主终端或解除只读沙箱后执行存档，或附加 `--fallback-backup` 仅保留 `.dev-coach/backups/` 文件快照)*
 2. **写入核真后的 `specs/` 真相与实操剧本**：更新 `specs/project.md`（真实技术栈、启动/测试命令及现有英文目录中文说明），按实际业务模块拆写 **3~8 份** `specs/current/01-<模块>.md` + `specs/current/legacy-docs-index.md`；结合 `git log` 设计动机与业务术语初始化/补充 `specs/glossary.md` 与 `specs/adr.md`，并按 §5 沉淀可复用的 `qa/verify-<app>.md`。
 3. **安全归档确认无引用的旧文档与冲突规则**（活跃/动态引用目录由 `legacy-archive.mjs` 自动识别原位保留）：
    ```bash
@@ -162,7 +162,7 @@ node .dev-coach/scripts/continue.mjs env-wizard --target . --json
 
 ## 5. 项目级本地实操验证剧本（`qa/verify-<app>.md`）
 
-在 `/dc-init` 完成项目配置与冒烟验证后（或 `/dc-ceshijiaofu` 首次点测后），按如下结构沉淀至 `qa/verify-<app>.md`（切勿放入 `qa/reports/`）：
+在 `dc-init` 完成项目配置与冒烟验证后（或 `dc-ceshijiaofu` 首次点测后），按如下结构沉淀至 `qa/verify-<app>.md`（切勿放入 `qa/reports/`）：
 
 ```markdown
 # 本地实操验证剧本（<应用名称>）

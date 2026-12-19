@@ -104,6 +104,83 @@
 ## 3. 留证与门禁校验命令
 - **离线自检（无需 `.venv`/外部服务即可直接复跑）**：`<如 node --test ... / python -m unittest ...>`
 - **依赖运行环境校验（需本机 `.venv`、数据库或外部服务就绪）**：`<如 ./dev check --plan --full / 集成测试命令>`（若 `.venv` 缺失或外置，先按 `continue.mjs env-wizard` 补齐或注明前置路径）
-- **文档与交付校验**：`node .dev-coach/scripts/doc-sync.mjs check --json` & `node .dev-coach/scripts/qa-check.mjs`
+- **文档与交付校验**：`node .dev-coach/scripts/doc-sync.mjs check --json` & `node .dev-coach/scripts/qa-check.mjs --security --deploy-audit`
 - **截图与日志留证目录**：`qa/reports/artifacts/<报告基名>/`（严禁留存真实密钥，统一 `<REDACTED>`）
+```
+
+---
+
+## 5. 上线前安全与部署专项门禁（`PP-01` / `PP-02` / `PP-03` / `PP-04`）
+
+> 所有探针均遵循「只测不改」，发现问题后按 `- [ ] [P0|P1] SEC-...` 或 `DEF-...` 写入缺陷单与测试报告，等待用户确认后再交由 `06-bug-fix` 修复。
+
+1. **`PP-03` 应用层安全门禁 (`security-gate.mjs`)**：
+   - 执行只读扫描：`node .dev-coach/scripts/security-gate.mjs --json`
+   - 覆盖 5 类高危基线规则：`SEC-AUTH`（写路由/敏感 GET 缺鉴权，支持 `@public-route` 显式白名单）、`SEC-IDOR`（按 ID 查询/修改缺属主校验）、`SEC-RATELIMIT`（AI/短信/邮件/登录/支付接口缺限流）、`SEC-INJECTION`（SQL 拼接注入 / `dangerouslySetInnerHTML` / `innerHTML` / `exec` 命令注入）、`SEC-UPLOAD`（缺大小/MIME 白名单或原始文件名路径穿越）。
+   - 输出 `- [ ] [P0|P1] SEC-001 ...` 缺陷条目；任何 `P0` 项均导致退出码 `1`，交付结论必须为 `暂不建议交付`。
+2. **`PP-01` 上线前部署、TLS/CORS 探针与脱敏日志排障 (`deploy-gate.mjs`)**：
+   - 静态扫描：`node .dev-coach/scripts/deploy-gate.mjs --json`（可指定 `--target-platform vercel|cloudflare|docker|vps`）
+   - 重点拦截：无状态平台（`vercel.json` / `wrangler.toml` / 无持久化卷 `Dockerfile`）误用本地 SQLite（`storageTrap: "ephemeral-sqlite"`，`P0` 阻断）；`Access-Control-Allow-Origin: *` 与 `credentials: true` 冲突（`P0`）；硬编码 `localhost`、反代缺 `X-Forwarded-Proto` / `trust proxy`、`.env` 与 `.env.example` 缺口（密钥统一脱敏为 `<REDACTED>`）。
+   - `P1` 线上/预发探针：`node .dev-coach/scripts/deploy-gate.mjs --probe-url https://<域名> --tls-warn-days 14 --json`（检测 HTTP->HTTPS 重定向、TLS 证书有效期、`OPTIONS` 预检 CORS 凭据冲突与 `Vary: Origin`；自签测试环境可加 `--allow-self-signed`）。
+   - `P1` 容器/部署日志脱敏排障：`node .dev-coach/scripts/deploy-gate.mjs --logs-file <log-path> --logs-scrub --json`（自动识别端口冲突/缺失环境变量/SQLite 只读/崩溃异常，并将全部敏感凭据替换为 `<REDACTED>`）。
+3. **`PP-02` 真实数据、迁移可逆与 Staging 干跑演练 (`db-guard.mjs`)**：
+   - 迁移可逆性只读校验：`node .dev-coach/scripts/db-guard.mjs verify-migration --dir <migrations> --json`（要求包含 `down.sql` / `downgrade()` 或 `-- dev-coach:safe-migration` 过渡标记）；
+   - `P1` Staging 隔离干跑演练：`node .dev-coach/scripts/db-guard.mjs staging-dry-run --db <sqlite-or-dir> --dir <migrations> --json`（自动克隆至临时隔离目录、生成预迁移快照并校验恢复 SHA-256、演练 `up -> down -> up` 可逆链并自动清理临时目录）；
+   - 迁移执行前先引导用户或主流程运行 `db-guard.mjs snapshot --db <sqlite-path>` 生成 `.dev-coach/db-snapshots/` 校验和快照。
+4. **`PP-04` 三方服务集成核对 (`doctor.mjs --check-3p`)**：
+   - 执行只读核对：`node .dev-coach/scripts/doctor.mjs --check-3p --json`
+   - 自动识别 OAuth 回调与 `state`、Stripe/微信/支付宝支付、Webhook 签名头校验（`P0` 阻断缺验签）与幂等去重、OSS/S3 私有 ACL 与预签名直传（严禁 `public-read-write` 或前端永久 AK/SK），生成最小权限 CORS 模板（密钥统一 `<REDACTED>`）。
+5. **一键联合交付门禁 (`qa-check.mjs`)**：
+   - 运行 `node .dev-coach/scripts/qa-check.mjs --require-pass --security --deploy-audit --json`，将 `security-gate.mjs` 与 `deploy-gate.mjs` 的 `P0` 阻断自动并入交付门槛。
+
+---
+
+## 6. 非 Web 多端分发打包门禁（`PP-04`：`packaging-gate.mjs`）
+
+> 当项目包含小程序、桌面客户端（Electron / Tauri）、浏览器扩展（MV3）或移动端 App（Capacitor / React Native / Expo / Flutter / iOS / Android）时，在 `/dc-ceshijiaofu`（`/dc-qa`）交付验收阶段追加执行本门禁；遵循「只测不改」，所有 `P0` 打包阻断写入缺陷单并由用户确认后再交由 `06-bug-fix` 修复。
+
+### 6.1 执行命令
+
+- 自动探测工程形态：`node .dev-coach/scripts/packaging-gate.mjs --json`
+- 显式指定单一或多平台：`node .dev-coach/scripts/packaging-gate.mjs --platform miniprogram|desktop|extension-mv3|mobile --json`
+
+### 6.2 分端核对清单（Checklist）
+
+1. **小程序 (`miniprogram`)**
+   - [ ] `project.config.json` / `app.json` 合法且 `appid` 非测试号（`touristappid`）或占位值，无密钥泄露（`<REDACTED>`）。
+   - [ ] 主包体积严格 `< 2MB`（`2 * 1024 * 1024` bytes），大资源/非首屏页面已拆分 `subPackages`。
+   - [ ] `request` / `uploadFile` / `downloadFile` / `connectSocket` 均使用 `https://` / `wss://` 合法域名（严禁明文 `http://` 与通配符 `*`）。
+   - [ ] 隐私合规标识齐全（`__usePrivacyCheck__: true`、定位接口声明 `requiredPrivateInfos`、`permission.*.desc` 非空）。
+2. **桌面应用 (`desktop`: Electron / Tauri)**
+   - [ ] 用户数据库与配置写入 `app.getPath('userData')`（Electron）或 `app_data_dir()` / `BaseDirectory.AppData`（Tauri），严禁写入只读 `resources` 或程序安装目录。
+   - [ ] Electron 强制开启 `contextIsolation: true` 且禁用 `nodeIntegration: false` / `webSecurity: true`。
+   - [ ] 严格配置 CSP（Electron `<meta>`/`onHeadersReceived` 或 Tauri `security.csp`，严禁 `'unsafe-eval'`）。
+   - [ ] 已核对代码签名与自动更新配置（Electron `publisherName`/`certificateFile`/`publish`，Tauri `updater.pubkey`/`bundle` 签名标识）。
+3. **浏览器扩展 (`extension-mv3`)**
+   - [ ] `manifest.json` 声明 `manifest_version: 3`，无 MV2 遗留字段（`browser_action`/`background.scripts`）。
+   - [ ] `content_security_policy` 为 MV3 对象结构且不含 `'unsafe-eval'` / 远程脚本源，源码无远端 `<script src="http...">` 与 `eval()`。
+   - [ ] 遵循最小权限原则：避免无依据声明 `<all_urls>` / `*://*/*`，无过度权限（`debugger`/`webRequestBlocking`）与未使用的冗余权限。
+4. **移动 App (`mobile`: Capacitor / React Native / Expo / Flutter / iOS / Android)**
+   - [ ] 已配置非占位 `bundleId` / `applicationId` / `package`（非 `com.example.*` / 模板默认包名）。
+   - [ ] 已配置规范语义化 `version` 与正整数递增构建号（`buildNumber` / `versionCode` / `CFBundleVersion`）。
+   - [ ] 已为声明或调用的相机/相册/定位/麦克风/通讯录/生物识别能力补齐 `Info.plist` / `expo.ios.infoPlist` 隐私用途说明（`NSCameraUsageDescription` 等）。
+
+### 6.3 非 Web 打包审计报告模板（嵌入交付报告或专项记录）
+
+```markdown
+## 非 Web 分发打包审计（PP-04）
+
+- 检测命令：`node .dev-coach/scripts/packaging-gate.mjs --platform <平台> --json`
+- 识别平台：<miniprogram | desktop | extension-mv3 | mobile>
+- 审计结论：<通过 (0 P0) | 阻断 (存在 N 个 P0)>
+
+| 平台 | 核心指标摘要 | P0 阻断数 | P1 提醒数 | 状态 |
+| :--- | :--- | :---: | :---: | :---: |
+| `<platform>` | `<如 mainPackage=1.2MB / appid=wx... / MV3 / bundleId=...>` | `0` | `0` | 通过 / 阻断 |
+
+### 打包阻断与整改缺陷（PKG-*）
+- [ ] [P0] PKG-001 <一句话说明打包阻断原因，如“主包超出 2MB”或“缺少 NSCameraUsageDescription”>
+  - **状态**：待用户确认
+  - **证据与位置**：`<相关清单或源码文件路径:行号>`
+  - **整改建议**：`<packaging-gate.mjs 输出的最小可行建议>`
 ```

@@ -1,6 +1,8 @@
 #!/usr/bin/env node
 import fs from 'node:fs';
 import path from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import {
   isValidSlug,
   expandEqualsArgs,
@@ -18,13 +20,26 @@ import {
   parseModeLines as parseModeLinesBase,
   parseSkipReason as parseSkipReasonBase,
   countPlanTasks as countPlanTasksBase,
+  parseBriefScopeContract as parseBriefScopeContractBase,
 } from './lib/spec.mjs';
+import { evaluateFocusGate } from './lib/focus-guard.mjs';
 
 const VALID_STAGES = ['brief', 'prototype', 'architecture', 'milestone', 'apply'];
 const VALID_STAGE_SET = new Set(VALID_STAGES);
 const VALID_LANES = ['auto', 's', 'm', 'l'];
 const VALID_LANE_SET = new Set(VALID_LANES);
-const META_EXCLUDE_PREFIXES = ['.dev-coach/', '.dev-coach-tmp/', 'specs/', 'qa/reports/'];
+const META_EXCLUDE_PREFIXES = [
+  '.dev-coach/',
+  '.dev-coach-tmp/',
+  'specs/',
+  'qa/reports/',
+  '.agent/',
+  '.antigravity/',
+  '.workbuddy/',
+  '.deepseek/',
+  '.hermes/',
+  '.claude/',
+];
 const ALLOW_LABEL_CORE =
   '(?:预计新增\\s*[\\/或]\\s*修改的文件|允许新增\\s*[\\/或]\\s*修改的文件|允许修改的文件|白名单文件|变更白名单|allowed\\s*files?|allowlist)(?:\\s*[（(][^()（）]*[)）])?';
 const FORBID_LABEL_CORE =
@@ -49,10 +64,10 @@ function hasNonEmptyMarkdownSection(content, headingRe) {
 
 function printHelp() {
   console.log(
-    '用法: node .dev-coach/scripts/spec-check.mjs [slug] [--require-approved] [--stage brief|prototype|architecture|milestone|apply] [--lane auto|s|m|l] [--check-scope] [--staged] [--base <ref>] [--target <dir>] [--json] [--help]'
+    '用法: node .dev-coach/scripts/spec-check.mjs [slug] [--require-approved] [--stage brief|prototype|architecture|milestone|apply] [--lane auto|s|m|l] [--check-scope] [--check-focus] [--strict-focus] [--staged] [--base <ref>] [--ui-lint] [--deploy-check] [--db-check] [--target <dir>] [--json] [--help]'
   );
   console.log(
-    '检查 specs/ 目录骨架、S/M/L 风险分级车道、阶段顺序（brief -> prototype[支持免原型跳过] -> architecture -> milestone -> apply）、原型形态、确认门禁，以及基于 git diff --name-only 的 plan.md 爆炸半径硬门禁（--check-scope）。'
+    '检查 specs/ 目录骨架、S/M/L 风险分级车道、阶段顺序（brief -> prototype[支持免原型跳过] -> architecture -> milestone -> apply）、原型形态、确认门禁、基于 git diff --name-only 的 plan.md 爆炸半径硬门禁（--check-scope）、反发散与过度防御静态审计（--check-focus / --strict-focus）及可选 PP-01/PP-02/PP-05 门禁钩子。'
   );
 }
 
@@ -127,6 +142,13 @@ function inspectFeature(slug, effectiveStage, cliLane = 'auto', projectRoot = pr
   const specsDir = path.join(projectRoot, 'specs');
   const dir = path.join(specsDir, 'active', slug);
   const briefFile = readStageFile(dir, 'brief.md', projectRoot);
+  const focusContract = briefFile.nonEmpty
+    ? parseBriefScopeContractBase(briefFile.content, { allowIndented: true })
+    : { targetScenarios: [], excludedScenarios: [], hasExplicitExclusions: false, ignoredCategories: [] };
+  const warnings = [];
+  if (briefFile.nonEmpty && !focusContract.hasExplicitExclusions) {
+    warnings.push('建议在 brief.md 补充「明确不管的场景与异常」，防止编码发散');
+  }
   const protoFile = readStageFile(dir, 'prototype.md', projectRoot);
   const protoHtmlFile = readStageFile(dir, 'prototype.html', projectRoot);
   const archFile = readStageFile(dir, 'architecture.md', projectRoot);
@@ -241,6 +263,8 @@ function inspectFeature(slug, effectiveStage, cliLane = 'auto', projectRoot = pr
       gates: sGates,
       orderViolations,
       tasks: sTasks,
+      focusContract,
+      warnings,
       errors,
     };
   }
@@ -410,6 +434,8 @@ function inspectFeature(slug, effectiveStage, cliLane = 'auto', projectRoot = pr
       gates: mGates,
       orderViolations,
       tasks: planTasks,
+      focusContract,
+      warnings,
       errors,
     };
   }
@@ -640,6 +666,8 @@ function inspectFeature(slug, effectiveStage, cliLane = 'auto', projectRoot = pr
     gates,
     orderViolations,
     tasks,
+    focusContract,
+    warnings,
     errors,
   };
 }
@@ -1317,6 +1345,115 @@ function evaluateScopeGate(targetRoot, explicitSlug, cliLane = 'auto', scopeOpts
   return baseReport;
 }
 
+function invokeSiblingGuardJson(scriptName, cliArgs, cwd) {
+  const __dirname = path.dirname(fileURLToPath(import.meta.url));
+  const scriptPath = path.join(__dirname, scriptName);
+  if (!fs.existsSync(scriptPath)) {
+    return {
+      ok: false,
+      missingScript: true,
+      error: `未找到同级守卫脚本: ${scriptName}`,
+    };
+  }
+  try {
+    const out = execFileSync(process.execPath, [scriptPath, ...cliArgs], {
+      cwd,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    return JSON.parse(out);
+  } catch (err) {
+    const stdout = err && err.stdout ? String(err.stdout).trim() : '';
+    if (stdout) {
+      try {
+        return JSON.parse(stdout);
+      } catch {
+        // fall through
+      }
+    }
+    return {
+      ok: false,
+      error: (err && err.stderr ? String(err.stderr).trim() : '') || (err && err.message) || `${scriptName} 执行失败`,
+    };
+  }
+}
+
+function runOptionalPainPointHooks(targetDir, features, hookOpts) {
+  const results = {};
+  let hooksOk = true;
+  const hookErrors = [];
+
+  if (hookOpts.uiLint) {
+    const uiReports = [];
+    for (const feat of features) {
+      const protoHtmlPath = path.join(targetDir, 'specs', 'active', feat.slug, 'prototype.html');
+      if (fs.existsSync(protoHtmlPath) && fs.statSync(protoHtmlPath).isFile()) {
+        const res = invokeSiblingGuardJson(
+          'ui-lint.mjs',
+          ['--file', protoHtmlPath, '--target', targetDir, '--json'],
+          targetDir
+        );
+        feat.uiLint = res;
+        uiReports.push({ slug: feat.slug, ...res });
+        if (!res.ok) {
+          hooksOk = false;
+          const summary = Array.isArray(res.violations)
+            ? res.violations.map((v) => v.detail || v.rule).join('；')
+            : res.error || 'ui-lint 校验未通过';
+          hookErrors.push(`[${feat.slug}] ui-lint 拦截: ${summary}`);
+        }
+      }
+    }
+    results.uiLint = {
+      ok: uiReports.every((r) => r.ok),
+      checkedCount: uiReports.length,
+      reports: uiReports,
+    };
+  }
+
+  if (hookOpts.deployCheck) {
+    const deployRes = invokeSiblingGuardJson(
+      'deploy-gate.mjs',
+      ['--target', targetDir, '--json'],
+      targetDir
+    );
+    results.deployCheck = deployRes;
+    if (!deployRes.ok) {
+      hooksOk = false;
+      hookErrors.push(
+        `deploy-gate 拦截 (P0=${deployRes.p0Count || 1}): ${deployRes.storageTrap || deployRes.error || '存在上线阻断风险'}`
+      );
+    }
+  }
+
+  if (hookOpts.dbCheck) {
+    const candidateDirs = ['migrations', 'prisma/migrations', 'db/migrations', 'alembic/versions'].filter((rel) => {
+      const full = path.join(targetDir, rel);
+      return fs.existsSync(full) && fs.statSync(full).isDirectory();
+    });
+    const dbReports = [];
+    for (const rel of candidateDirs) {
+      const dbRes = invokeSiblingGuardJson(
+        'db-guard.mjs',
+        ['verify-migration', '--dir', rel, '--target', targetDir, '--json'],
+        targetDir
+      );
+      dbReports.push({ dir: rel, ...dbRes });
+      if (!dbRes.ok) {
+        hooksOk = false;
+        hookErrors.push(`db-guard (${rel}) 迁移可逆性校验未通过`);
+      }
+    }
+    results.dbCheck = {
+      ok: dbReports.every((r) => r.ok),
+      checkedDirs: candidateDirs,
+      reports: dbReports,
+    };
+  }
+
+  return { hooksOk, hookErrors, results };
+}
+
 function main() {
   const args = expandEqualsArgs(process.argv.slice(2));
   if (args.includes('--help') || args.includes('-h')) {
@@ -1329,8 +1466,13 @@ function main() {
   let stageArg = null;
   let laneArg = 'auto';
   let checkScope = false;
+  let checkFocus = false;
+  let strictFocus = false;
   let stagedOnly = false;
   let baseRef = null;
+  let uiLintFlag = false;
+  let deployCheckFlag = false;
+  let dbCheckFlag = false;
   let targetDir = process.cwd();
   const positional = [];
 
@@ -1343,8 +1485,19 @@ function main() {
         requireApproved = true;
       } else if (arg === '--check-scope') {
         checkScope = true;
+      } else if (arg === '--check-focus') {
+        checkFocus = true;
+      } else if (arg === '--strict-focus') {
+        checkFocus = true;
+        strictFocus = true;
       } else if (arg === '--staged') {
         stagedOnly = true;
+      } else if (arg === '--ui-lint') {
+        uiLintFlag = true;
+      } else if (arg === '--deploy-check') {
+        deployCheckFlag = true;
+      } else if (arg === '--db-check') {
+        dbCheckFlag = true;
       } else if (arg === '--base') {
         const nextVal = args[i + 1];
         if (!nextVal || nextVal.startsWith('-')) {
@@ -1387,8 +1540,8 @@ function main() {
       }
     }
 
-    if ((stagedOnly || baseRef) && !checkScope) {
-      throw new Error('--staged 与 --base 仅支持与 --check-scope 配合使用');
+    if ((stagedOnly || baseRef) && !checkScope && !checkFocus) {
+      throw new Error('--staged 与 --base 仅支持与 --check-scope 或 --check-focus 配合使用');
     }
 
     if (!fs.existsSync(targetDir) || !fs.statSync(targetDir).isDirectory()) {
@@ -1405,6 +1558,41 @@ function main() {
     }
 
     const effectiveStage = stageArg || (requireApproved ? 'apply' : null);
+
+    // Standalone --check-focus mode (without --stage, --require-approved, or --check-scope)
+    if (checkFocus && !checkScope && !effectiveStage) {
+      const focusReport = evaluateFocusGate(targetDir, targetSlug, laneArg, {
+        staged: stagedOnly,
+        base: baseRef,
+        strict: strictFocus,
+      });
+      const standaloneFocusRes = {
+        ok: focusReport.ok,
+        mode: 'focus-check',
+        slug: focusReport.slug,
+        lane: focusReport.lane,
+        scopeProfile: focusReport.scopeProfile,
+        focusCheck: focusReport,
+      };
+      if (asJson) {
+        console.log(JSON.stringify(standaloneFocusRes, null, 2));
+        process.exit(focusReport.ok ? 0 : 1);
+      }
+      if (focusReport.ok) {
+        console.log(
+          `✅ [${focusReport.slug || 'focus-check'}] 反发散审计通过（画像: ${focusReport.scopeProfile}，校验文件: ${focusReport.checkedFiles.length}，新增代码行: ${focusReport.addedCodeLines}，告警: ${focusReport.summary.warnings}）`
+        );
+        for (const f of focusReport.findings) {
+          console.log(`  ⚠️ [${f.ruleId}] ${f.file}:${f.line} ${f.message}`);
+        }
+        process.exit(0);
+      }
+      console.log(`❌ [${focusReport.slug || 'focus-check'}] 反发散与过度防御门禁拦截：`);
+      for (const f of focusReport.findings) {
+        console.log(`  - [${f.severity}/${f.ruleId}] ${f.file}:${f.line} ${f.message}`);
+      }
+      process.exit(1);
+    }
 
     // Standalone --check-scope mode (without --stage or --require-approved)
     if (checkScope && !effectiveStage) {
@@ -1490,6 +1678,23 @@ function main() {
         }
       }
     }
+    let focusCheck = null;
+    if (checkFocus) {
+      focusCheck = evaluateFocusGate(targetDir, targetSlug, laneArg, {
+        staged: stagedOnly,
+        base: baseRef,
+        strict: strictFocus,
+      });
+    }
+
+    const hookEvaluation =
+      uiLintFlag || deployCheckFlag || dbCheckFlag
+        ? runOptionalPainPointHooks(targetDir, features, {
+            uiLint: uiLintFlag,
+            deployCheck: deployCheckFlag,
+            dbCheck: dbCheckFlag,
+          })
+        : { hooksOk: true, hookErrors: [], results: {} };
 
     const allStructurallyValid = skeletonErrors.length === 0 && features.every((f) => f.valid);
     const gateSatisfied =
@@ -1497,7 +1702,8 @@ function main() {
       (laneArg === 's' && !targetSlug && features.length === 0) ||
       (features.length > 0 && features.every((f) => f.stageApproved));
     const scopeSatisfied = !checkScope || Boolean(scopeCheck && scopeCheck.ok);
-    const ok = allStructurallyValid && gateSatisfied && scopeSatisfied;
+    const focusSatisfied = !checkFocus || Boolean(focusCheck && focusCheck.ok);
+    const ok = allStructurallyValid && gateSatisfied && scopeSatisfied && focusSatisfied && hookEvaluation.hooksOk;
 
     const result = {
       ok,
@@ -1507,6 +1713,9 @@ function main() {
       skeletonErrors,
       features,
       ...(checkScope ? { scopeCheck } : {}),
+      ...(checkFocus ? { focusCheck } : {}),
+      ...hookEvaluation.results,
+      ...(hookEvaluation.hookErrors.length > 0 ? { hookErrors: hookEvaluation.hookErrors } : {}),
     };
 
     if (asJson) {
@@ -1566,10 +1775,27 @@ function main() {
         for (const v of scopeCheck.forbiddenViolations) {
           console.log(`  - 触碰禁止清单 [${v.matchedRule}]: ${v.file}`);
         }
-        for (const f of scopeCheck.outOfScopeFiles) {
-          console.log(`  - 超出白名单范围: ${f}`);
-        }
+      for (const f of scopeCheck.outOfScopeFiles) {
+        console.log(`  - 超出白名单范围: ${f}`);
       }
+      }
+    }
+
+    if (checkFocus && focusCheck) {
+      if (focusCheck.ok) {
+        console.log(
+          `✅ [${focusCheck.slug || 'focus-check'}] 反发散审计通过（画像: ${focusCheck.scopeProfile}，校验文件: ${focusCheck.checkedFiles.length}，告警: ${focusCheck.summary.warnings}）`
+        );
+      } else {
+        console.log(`❌ [${focusCheck.slug || 'focus-check'}] 反发散与过度防御门禁拦截：`);
+      }
+      for (const f of focusCheck.findings) {
+        console.log(`  - [${f.severity}/${f.ruleId}] ${f.file}:${f.line} ${f.message}`);
+      }
+    }
+
+    for (const hErr of hookEvaluation.hookErrors) {
+      console.log(`❌ ${hErr}`);
     }
 
     process.exit(ok ? 0 : 1);

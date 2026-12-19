@@ -15,7 +15,7 @@ description: 人类可读时光机技能。当用户说“改乱了”“退回�
 node .dev-coach/scripts/checkpoint.mjs save "<用白话总结当前成果>"
 ```
 完成后告知用户已保存的名称与时间。
-> 若在 Codex 默认 `-s workspace-write` 沙箱下遇到 `.git/` 只读（返回 `sandboxReadonlyGit: true`），请提示改用 `-s danger-full-access`（或在宿主终端执行），或先运行 `node .dev-coach/scripts/checkpoint.mjs save "<说明>" --fallback-backup --json` 保存应急文件快照。
+> 若当前运行沙箱将 `.git/` 挂载为只读并返回 `sandboxReadonlyGit: true`，请提示用户在宿主终端或解除只读沙箱后执行，或先运行 `node .dev-coach/scripts/checkpoint.mjs save "<说明>" --fallback-backup --json` 保存应急文件快照。
 
 ### 2. 查看历史存档列表
 运行：

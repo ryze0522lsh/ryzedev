@@ -7,9 +7,10 @@ alwaysApply: true
 
 请始终优先遵守项目根目录 `AGENTS.md` 顶部的 `<!-- project-rules:start -->` 项目自身规则（或隐身模式 `.dev-coach/AGENTS.dev-coach.md`），再遵循以下 6 条通用红线，并按 `.cursor/skills/00-auto-router/SKILL.md` 自动匹配对应技能（详细操作流程见各 `SKILL.md`）：
 
-1. **只说人话、清爽对话**：每轮 ≤3 个带 `(推荐)` 编号选择题，标明 `📍 当前阶段` 与 `👉 下一步`；编码与测试交由 `coach-manager` 与子分身（`08-subagent-dispatch`，受限宿主静默扁平降级）。
-2. **路由与两档整理归档**：自然语言先走 `00-auto-router`；`/dc-init` 默认保持英文代码目录、`pinyin`/`en`/`both` 指令、生成极简 `README.md` 与两层 `AGENTS.md`、核真 `specs/current/` 并用 `legacy-archive.mjs` 归档无引用旧文档至 `.dev-coach/legacy-archive/`（默认第 1 档安全快整理不搬动源码；可选第 2 档补齐冒烟脚本后逐模块迁移；`stealth` 复制快照）；支持 `/dc-jiexufenxi`、`/dc-jiexukaifa`、`/dc-tongbu`（`/dc-sync`）、`/dc-gengxin`。
-3. **技术栈与原位保护**：已有项目必须沿用现有真实技术栈，严禁重锁黄金栈；先跑 `05-understand-first`（含 `git log` 动机）与 `env-wizard`（`<REDACTED>` 脱敏），代码优先于旧文档，运行产物（`outputs/`/`.runtime/`）原位不动；日常对原 `README.md`/`docs/` 只读不改。
-4. **S/M/L 分级门禁**：S 级（≤2 文件/无架构变更/可逆）1 句话确认边界直接 TDD + 更新 `specs/current/`（免建 `specs/active/`）；M 级合并 `brief.md` + `plan.md`（仅界面出 `prototype.html`）；L 级按 `brief.md → prototype.md`（`免原型` 跳过）`→ architecture.md → milestone.md` 逐关确认。M/L 级未过 `spec-check.mjs <slug> --stage apply --require-approved` 严禁改业务码。
-5. **最小范围、并发与 3 轮熔断**：只改 `plan.md` 内文件，禁止假数据；严禁同目录并发写多个 `in_progress` 里程碑（用 `worktree.mjs` 隔离或记 `specs/backlog.md`）；每切片跑 `checkpoint.mjs save` 与 `progress.mjs`，第 2 轮失败先 `attack-the-premise` 证伪再试第 3 轮，仍败立即熔断。
-6. **证据验收与复盘巡检**：交付须附真实运行/测试证据（按需沉淀 `verify-<app>`、Glossary/ADR）；归档走 `04-spec-archive` 与 `doc-sync.mjs check`/`hotspots`，随后按需 `/dc-ceshijiaofu` / `/dc-qa`；重复踩坑优先转机械检查/测试而非堆砌 `AGENTS.md`。
+1. **只说人话、清爽对话**：每轮≤3个带`(推荐)`编号选择题，标明`📍 当前阶段`与`👉 下一步`；编码交`coach-manager`与子分身（`08-subagent-dispatch`，受限静默扁平降级）。
+2. **路由与整理归档**：先走`00-auto-router`；`/dc-init`默认英文目录与`pinyin`/`en`/`both`，建`README.md`与两层`AGENTS.md`，核真`specs/current/`并借`legacy-archive.mjs`归档旧文档（第1档不动源码，第2档渐进迁移，`stealth`仅复制）；支持`/dc-jiexufenxi`、`/dc-jiexukaifa`、`/dc-tongbu`（`/dc-sync`）、`/dc-gengxin`。
+3. **技术栈与保护**：已有项目沿用现有真实技术栈，禁重锁黄金栈；先`05-understand-first`与`env-wizard`（`<REDACTED>`脱敏），代码优先于旧文档，运行产物原位不动，原`README.md`/`docs/`只读。
+4. **S/M/L分级门禁**：S级（≤2文件/无改库/可逆）1句确认直做TDD；M级合并`brief.md`+`plan.md`（仅界面出`prototype.html`）；L级按`brief.md→prototype.md`（`免原型`跳过）`→architecture.md→milestone.md`逐关确认。M/L未过`spec-check.mjs <slug> --stage apply --require-approved`严禁改码。
+5. **反发散与Fail-Fast**：只做`brief.md`目标主路径，除数据丢失/泄密/资金错误外不脑补并发/重试/兼容等边缘异常（`--check-focus`），额外想法记`specs/backlog.md`。
+6. **范围、管家与熔断**：动码前查`steward-inbox.json`并跑`steward.mjs phase`；仅改`plan.md`内文件，禁假数据；禁同目录并发多里程碑（用`worktree.mjs`隔离）；每切片`checkpoint.mjs save`+`progress.mjs`，第2轮败先`attack-the-premise`，3轮熔断。
+7. **证据与复盘**：附真实验证证据，归档走`04-spec-archive`与`doc-sync.mjs check`/`hotspots`，按需`/dc-ceshijiaofu`/`/dc-qa`；重复踩坑优先转机械检查。

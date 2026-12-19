@@ -1,6 +1,6 @@
 ---
 name: 04-spec-archive
-description: 里程碑证据验收与归档技能。当里程碑切片全部完成时触发，展示真实运行证据与白话验收清单；确认通过后合并 specs/current/、归档提案，并自然衔接下一里程碑或 /dc-ceshijiaofu（/dc-qa）交付整体测试。
+description: 里程碑证据验收与归档技能。当里程碑切片全部完成时触发，展示真实运行证据与白话验收清单；确认通过后合并 specs/current/、归档提案，并自然衔接下一里程碑或 dc-ceshijiaofu（dc-qa）交付整体测试。
 ---
 
 # 04-spec-archive：里程碑验收与文档归档
@@ -45,18 +45,19 @@ description: 里程碑证据验收与归档技能。当里程碑切片全部完�
    node .dev-coach/scripts/checkpoint.mjs save "验收归档: <里程碑/功能中文名称>"
    ```
    *(若 `.dev-coach/milestone-progress.json` 或 `.dev-coach/milestones/<slug>.json` 存在活跃任务，确保全部任务已通过 `update-task --slug <slug>` 标为 `done` 且记录归档 `checkpoint --slug <slug>`。)*
-4. **最终结构体检与文档同步校验**：
+4. **最终结构体检、上线预检与文档同步校验**：
    ```bash
    node .dev-coach/scripts/spec-check.mjs
    node .dev-coach/scripts/doc-sync.mjs check --json
+   node .dev-coach/scripts/steward.mjs phase --enter idle --json
    ```
-   - 核对 `deadPaths`、`commandDrift` 与 `gitDrift` 均已同步无漂移；若发现漂移，先补齐 `specs/current/` 与 `specs/project.md` 并保存检查点再结束归档。
-   - **周期性热点深模块重构巡检**：L 级里程碑归档（或每完成约 3 个里程碑）只读运行 `node .dev-coach/scripts/doc-sync.mjs hotspots --json`；若检出高频大文件或分支密集热点，**不在归档期强行重构**，记入 `specs/backlog.md` 作为后续可选重构项并 1 句话提示用户。
+   - 核对 `deadPaths`、`commandDrift` 与 `gitDrift` 均已同步无漂移；若发现漂移，先补齐 `specs/current/` 与 `specs/project.md` 并保存检查点再结束归档。涉及部署或上线交付前顺带运行 `deploy-gate.mjs --target . --json` 检查存储与 CORS/TLS 陷阱。
+   - **周期性热点深模块重构巡检（`PP-09`）**：L 级里程碑归档（或每完成约 3 个里程碑）只读运行 `node .dev-coach/scripts/doc-sync.mjs hotspots --json`；若检出高频大文件或分支密集热点，**不在归档期强行重构**，记入 `specs/backlog.md` 作为后续可选重构项并 1 句话提示用户。
    - **会话复盘（机械检查优先，禁止堆砌 `AGENTS.md`）**：若本轮暴露出可复发坑点，按优先级固化——**① 自动化回归测试** → **② Lint / 类型检查 / 脚本级机械检查** → **③ 仅无法自动化校验的项目硬约束**才用 1 句话征得同意后精炼记入 `AGENTS.md` 顶部 `<!-- project-rules:start -->`（严守 ≤8 条，超限先合并或下沉 `specs/current/`；`stealth` 改记 `.dev-coach/AGENTS.dev-coach.md`）。
 
 ---
 
-## 第三阶段：清晰引导下一步（继续下一里程碑 / 需求池 / 挂起里程碑 或 `/dc-ceshijiaofu` / `/dc-qa`）
+## 第三阶段：清晰引导下一步（继续下一里程碑 / 需求池 / 挂起里程碑 或 `dc-ceshijiaofu` / `dc-qa`）
 
 输出下一步引导前，先只读检查两处待办来源：
 1. 查看 `specs/backlog.md` 中是否有已登记的排队需求；
@@ -68,4 +69,4 @@ description: 里程碑证据验收与归档技能。当里程碑切片全部完�
 > 📍 **当前阶段**：里程碑收口完成  
 > 👉 **下一步你想怎么走？**  
 > 1. **开启下一个里程碑**：直接告诉我下一批想做的新需求或新功能（也可从 `specs/backlog.md` 需求池或挂起/并行规划中的里程碑挑选继续），我们继续按“需求 → 原型 → 架构 → 里程碑”稳步推进；  
-> 2. **全部功能已做完，准备上线交付**：输入 `/dc-ceshijiaofu` 或 `/dc-qa`（Codex 也可用 `$dc-ceshijiaofu` / `$dc-qa`），由独立测试裁判做一次完整“只测不改”的交付整体测试。
+> 2. **全部功能已做完，准备上线交付**：触发 `dc-ceshijiaofu` 或 `dc-qa` 指令，由独立测试裁判做一次完整“只测不改”的交付整体测试。

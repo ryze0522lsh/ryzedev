@@ -1,6 +1,6 @@
-# Dev Coach 自动部署指南（Agent 执行手册）
+# Dev Coach 自动部署指南（Agent 执行手册 · `v2.2.0`）
 
-> 本文件供 **Cursor** 或 **Codex** 在目标项目空间内自动执行部署。请严格按以下步骤顺序执行，不要向用户展示冗余底层细节。
+> 本文件供 **Cursor**、**Codex**、**Antigravity**、**WorkBuddy**、**DeepSeek Harness**、**Hermes**、**Claude Code** 或开放 Agent Skills 宿主在目标项目空间内自动执行部署。请严格按以下步骤顺序执行，不要向用户展示冗余底层细节。
 
 ## 执行条件检查
 
@@ -11,7 +11,7 @@
 
 > **零门槛直装快捷入口**：如果本机或当前会话已可直接执行套件的 `scripts/install.mjs`（或已全局/npx 挂载 `dev-coach`），也可直接运行一行命令完成拉取、部署、隐身排除与体检（系统临时目录自动清理，不在目标目录留 `.dev-coach-tmp`）：
 > ```bash
-> node "<REPO_PATH_OR_CLONE>/scripts/install.mjs" --target . --agents codex   # 可选 cursor | codex | agents 或逗号组合，支持 --mode stealth
+> node "<REPO_PATH_OR_CLONE>/scripts/install.mjs" --target . --agents codex   # 可选 cursor | codex | antigravity | workbuddy | deepseekharness | hermes | claudecode | agents | windsurfide | clineext | copilotcli | opencodecli 或逗号组合，支持 --mode stealth / --engine-mode global|full / --install-git-hook / --export <outDir> / --no-hub
 > ```
 > 若尚未下载本仓库，按下方第 1～3 步手动拉取并执行 `bootstrap.mjs`。
 
@@ -35,11 +35,17 @@ node .dev-coach-tmp/scripts/bootstrap.mjs --target . --agents codex
 # 如果你当前在 Cursor 中运行（推荐，仅部署 .cursor/，不生成 .codex/）：
 node .dev-coach-tmp/scripts/bootstrap.mjs --target . --agents cursor
 
+# 如果你当前在 Claude Code 中运行（推荐，部署 .claude/ 与根目录 CLAUDE.md）：
+node .dev-coach-tmp/scripts/bootstrap.mjs --target . --agents claudecode
+
 # 如果目标环境读取开放 Agent Skills 标准（仅部署 .agents/skills/）：
 node .dev-coach-tmp/scripts/bootstrap.mjs --target . --agents agents
 
 # 仅当你明确多端都要用，或暂不确定时才组合部署（后续也可在 /dc-init 中随时清理或切换）：
-node .dev-coach-tmp/scripts/bootstrap.mjs --target . --agents cursor,codex   # 可按需追加 ,agents
+node .dev-coach-tmp/scripts/bootstrap.mjs --target . --agents cursor,codex   # 可按需追加 ,antigravity,workbuddy,deepseekharness,hermes,claudecode,agents,windsurfide,clineext,copilotcli,opencodecli 或 --engine-mode global --install-git-hook --no-hub
+
+# 如只需导出独立的多宿主插件包而不修改任何业务项目（支持 single 或 all）：
+node .dev-coach-tmp/kit/tools/export-plugin.mjs --host all --out /tmp/dev-coach-plugins --json
 ```
 
 > - 当前阶段交付测试助手仅与开发助手配套部署使用，暂不单独部署到未使用过开发助手的项目。
@@ -48,11 +54,14 @@ node .dev-coach-tmp/scripts/bootstrap.mjs --target . --agents cursor,codex   # �
 该脚本会自动完成以下全部工作（纯文件复制，不修改系统全局环境，不覆盖已有业务代码）：
 - 在项目根目录 `AGENTS.md` 采用**两层结构**幂等部署：全新 `AGENTS.md` 自动按 `kit/rules/project-rules-template.md` 在顶部生成 `<!-- project-rules:start/end -->`（最高优先级的项目自身规则），并在下方增量注入精简版 `dev-coach` 与 `qa-coach` 宪法与路由区块（若项目已有 `AGENTS.md` 则先原样保留，待 `/dc-init` 全盘盘查并经确认后再重塑）。
 - 根目录导航 `README.md`：仅在 `managed` 模式且为全新空项目且根目录无 `README.md`（不区分大小写）时，按 `kit/specs-init/readme-nav.md` 自动生成约 30 行的项目首屏总览骨架（并在 `.dev-coach/state.json` 记录校验指纹以保持幂等）；已有项目或已有 `README.md` 保持原样，交由 `/dc-init` 盘查重塑；`stealth` 模式不生成根目录 `README.md`。
-- 部署 **Cursor** 适配层：`.cursor/rules/`、`.cursor/skills/<skill-name>/SKILL.md`（及超长技能配套按需 `references/*.md`；核心 9 个自动路由技能 + `dc-init` + 5 组按 `--command-style` 渲染的 `dc-` 指令技能，默认 `both` 双套并行为 20 个，选定单套后为 15 个）、`.cursor/agents/*.md`（4 个子分身：`coach-manager`、`coach-explorer`、`coach-worker`、`coach-verifier`）及 `.cursor/commands/dc-*.md`（默认 `both` 含 `/dc-init` 与 5 组拼音/英文双套共 11 个，在 `/dc-init` 选定单套后自动精简为 6 个）。
+- 部署 **Cursor** 适配层：`.cursor/rules/`、`.cursor/skills/<skill-name>/SKILL.md`（及超长技能配套按需 `references/*.md`；核心 9 个自动路由技能 + `dc-init` + 5 组按 `--command-style` 渲染的 `dc-` 指令技能，默认 `both` 双套并行为 20 个，选定单套后为 15 个）、`.cursor/agents/*.md`（4 个子分身：`coach-manager`、`coach-explorer`、`coach-worker`、`coach-verifier`）、`.cursor/commands/dc-*.md`（默认 `both` 含 `/dc-init` 与 5 组拼音/英文双套共 11 个，在 `/dc-init` 选定单套后自动精简为 6 个），以及非破坏性 `.cursor/hooks.json`（注入 `steward.mjs` 会话/门禁钩子并保留用户原有钩子）。
 - 部署 **Codex** 适配层：`.codex/skills/<skill-name>/SKILL.md`（含按需 `references/*.md`，且 `dc-init` 与 5 组手动 `$dc-*` 技能配套 `agents/openai.yaml` 关闭隐式触发；默认 `both` 20 个，选定单套后 15 个）、`.codex/agents/*.toml`（4 个子分身）与默认 `.codex/config.toml`（仅在不存在时创建，内置 `max_depth = 2` 与 `max_concurrent_threads_per_session = 6`）。
-- 部署 **开放 Agent Skills 标准** 适配层（传入 `--agents agents` 时生效）：`.agents/skills/<skill-name>/SKILL.md`（含按需 `references/*.md`；默认 `both` 20 个，单套 15 个；按通用开放规范不生成 `agents/openai.yaml`）。
+- 部署 **Claude Code** 适配层（传入 `--agents claudecode` 时生效）：`.claude/skills/<skill-name>/SKILL.md`、`.claude/settings.local.json` 钩子及根目录 `CLAUDE.md` 标记区块（`managed` 模式备份原有文件后增量注入；`stealth` 模式保留原跟踪文件并将规则隔离至 `.dev-coach/`）。
+- 部署 **Antigravity / WorkBuddy / DeepSeek Harness / Hermes** 适配层（传入 `--agents antigravity|workbuddy|deepseekharness|hermes` 时生效）：核心 `SKILL.md` 保持宿主无关，部署时通过 `host-render.mjs` 与 `lifecycle.mjs` 按各宿主能力渲染速查与规则——分别生成 `.agent/rules/dev-coach.md` + `.agent/workflows/dc-*.md` + `.agent/skills/` + `.antigravity/mcp.json`（Antigravity 默认不写 `GEMINI.md`，需 `--with-gemini-md` 开启）、`.workbuddy/rules/dev-coach.md` + `.workbuddy/skills/` + `.workbuddy/mcp.json`、`.deepseek/rules/dev-coach.md` + `.deepseek/skills/` + `.deepseek/harness.json`、`.hermes/rules/dev-coach.md` + `.hermes/skills/` + `.hermes/hermes.json`，并均接入 `mcp-server.mjs` 与 Git `pre-commit`（`git-hook.mjs` + `--install-git-hook`）硬门禁兜底。
+- 部署 **开放 Agent Skills 标准与可扩展多端适配器** 适配层（传入 `--agents agents` 或 `windsurfide`/`clineext`/`copilotcli`/`opencodecli` 时生效）：`.agents/skills/<skill-name>/SKILL.md`（含按需 `references/*.md`；默认 `both` 20 个，单套 15 个；按通用开放规范不生成 `agents/openai.yaml`），并由 `kit/tools/adapters/registry.mjs` 动态发现 `WindsurfIDE`、`ClineExt`、`CopilotCLI`、`OpenCodeCLI` 适配器。
 - 初始化目录骨架：`specs/`（`project.md`、`glossary.md`、`adr.md`、`backlog.md`、`current/`、`active/`、`archive/`）与 `qa/reports/`（按需沉淀 `qa/verify-<app>.md` 本地验证剧本）。
-- 安装零依赖本地工具脚本到 `.dev-coach/scripts/`（含 `progress.mjs`、`command-style.mjs`、`doctor.mjs`、`spec-check.mjs`、`doc-sync.mjs`、`legacy-archive.mjs`、`worktree.mjs`、`board.mjs`、`checkpoint.mjs`、`continue.mjs`、`update.mjs` 与 `qa-check.mjs`，共 12 个 CLI 工具；并同步打包 `kit/tools/lib/` 下的 7 个纯 ESM 共享库模块 `constants.mjs`、`fs-git.mjs`、`toml.mjs`、`spec.mjs`、`env-wizard.mjs`、`continue-detect.mjs`、`code-refs.mjs` 到 `.dev-coach/scripts/lib/`），并在 `.dev-coach/state.json` 中自动记录更新源元数据（`sourceRepo`、`sourceBranch`、`sourceCommit`）与当前 `commandStyle`。
+- 安装零依赖本地工具脚本（支持 `--engine-mode full` 复制到 `.dev-coach/scripts/`，或 `--engine-mode global` / `--lightweight` 同步至全局引擎 `DEV_COACH_ENGINE_DIR` / `~/.dev-coach-engine/` 并在项目内仅保留轻量状态与 MCP 接线）：共 25 个 CLI 工具（核心流程与接续：`progress.mjs`、`command-style.mjs`、`doctor.mjs`、`spec-check.mjs`、`doc-sync.mjs`、`legacy-archive.mjs`、`worktree.mjs`、`board.mjs`（`127.0.0.1:4173`）、`checkpoint.mjs`、`continue.mjs`、`update.mjs`、`qa-check.mjs`；v2 管家、Hub、`PP-01`–`PP-09`、MCP 与多宿主导出：`hub.mjs`（`127.0.0.1:4174`）、`steward.mjs`（`G1`–`G5`）、`deploy-gate.mjs`、`db-guard.mjs`、`security-gate.mjs`、`visual-audit.mjs`、`ui-lint.mjs`、`version-guard.mjs`、`packaging-gate.mjs`、`perf-and-arch-check.mjs`、`mcp-server.mjs`、`export-plugin.mjs`、`git-hook.mjs`）；同步打包 `kit/tools/lib/` 下的 15 个纯 ESM 共享库模块（`constants.mjs`、`fs-git.mjs`、`toml.mjs`、`spec.mjs`、`env-wizard.mjs`、`continue-detect.mjs`、`code-refs.mjs`、`secret-scrub.mjs`、`hub-registry.mjs`、`board-snapshot.mjs`、`steward-engine.mjs`、`engine-paths.mjs`、`host-render.mjs`、`secret-scan.mjs`、`focus-guard.mjs`）到 `.dev-coach/scripts/lib/`，并同步部署 `kit/tools/adapters/` 下的 15 个适配器模块（`base.mjs`、`lifecycle.mjs`、`cursor.mjs`、`codex.mjs`、`claudecode.mjs`、`generic-fs.mjs`、`antigravity.mjs`、`workbuddy.mjs`、`deepseekharness.mjs`、`hermes.mjs`、`registry.mjs`、`windsurfide.mjs`、`clineext.mjs`、`copilotcli.mjs`、`opencodecli.mjs`）到 `.dev-coach/scripts/adapters/` 与 `kit/tools/pet-widget/widget.mjs` 到 `.dev-coach/scripts/pet-widget/`；同时在 `.dev-coach/state.json` 中记录更新源元数据、`engineMode`/`engineRoot` 与 `commandStyle`，并在未传 `--no-hub` 时完成尽力懒注册到本机 Hub（`hub-registry.mjs`，绝不提前创建 `config.json`）。
+- 可选 `P1` 桌面桌宠客户端（位于套件仓库 `clients/pet-shell/`：`clients/pet-shell/bridge.mjs`、`clients/pet-shell/index.html`、`clients/pet-shell/README.md`、`clients/pet-shell/src-tauri/tauri.conf.json`）：完全隔离于项目本地 `.dev-coach/` 与根 `package.json`，通过 HTTP REST + SSE 消费 `127.0.0.1:4174` Hub，不启动时自动退回浏览器 `pet-widget` 与本地 `steward-inbox.json`。
 - 自动运行 `node .dev-coach/scripts/doctor.mjs` 完成自检。
 
 ### 第 3 步：清理临时目录
@@ -76,7 +85,7 @@ node .dev-coach-tmp/scripts/bootstrap.mjs --target . --agents cursor,codex   # �
    - 如果 `projectType === "new"`（全新项目）：直接按 `01-grill-beginner` 开始第 1 轮需求讨论，后续严格走完“自适应原型 → 白话架构 → 结构化里程碑 → 开发推进 → 验收归档”。
    - 如果 `projectType === "existing"`（已有项目）：`/dc-init` 已一次性完成规范重塑与安全归档的即可直接推进新需求，或衔接 `05-understand-first`（含 `git log` 历史设计动机与 `doc-sync.mjs hotspots` 巡检）补齐模块梳理；日常开发防漂移及存量文档补充转化使用 `/dc-tongbu` 或 `/dc-sync`（Codex 用 `$dc-tongbu` / `$dc-sync`，遵循 1A/2A/3A 原则且日常对原 `README.md`/`docs/` 默认只读不改）。
    - 多会话并行 / 开发中途提出新需求时，按 `00-auto-router` 仅问 1 个 A/B/C/D 选择题分流（A 仅写入 `specs/active/<新slug>/` 规划 / B 用 `worktree.mjs create --slug <新slug>` 物理隔离并行写码 / C 记入 `specs/backlog.md` 排队 / D 扩充当前里程碑前先改文档）；同一目录严禁并发写多个 `in_progress` 里程碑的业务代码。
-   - 存在 `.env`/依赖/运行时缺口时运行 `node .dev-coach/scripts/continue.mjs env-wizard --target . --json`（密钥统一 `<REDACTED>` 脱敏）；开发完成准备整体上线交付时，输入 `/dc-ceshijiaofu` 或 `/dc-qa`（Codex 也可用 `$dc-ceshijiaofu` / `$dc-qa`）即可开启交付整体测试并沉淀 `qa/verify-<app>.md`。
+   - 存在 `.env`/依赖/运行时缺口时运行 `node .dev-coach/scripts/continue.mjs env-wizard --target . --json`（密钥统一 `<REDACTED>` 脱敏）或 `node .dev-coach/scripts/doctor.mjs --day0 --json`（`PP-08` Day-0 环境诊断）与 `--check-3p --json`（`PP-04` 第三方清单）；日常可按需使用 `PP-01`–`PP-09` 工程门禁（`deploy-gate.mjs`、`db-guard.mjs`、`security-gate.mjs`、`packaging-gate.mjs`、`ui-lint.mjs`、`visual-audit.mjs`、`version-guard.mjs`、`perf-and-arch-check.mjs`）；开发完成准备整体上线交付时，输入 `/dc-ceshijiaofu` 或 `/dc-qa`（Codex 也可用 `$dc-ceshijiaofu` / `$dc-qa`）即可开启交付整体测试并沉淀 `qa/verify-<app>.md`。
 
 ---
 

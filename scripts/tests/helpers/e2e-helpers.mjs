@@ -7,6 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { stripAdapterCheatSheet } from '../../../kit/tools/lib/host-render.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -21,6 +22,7 @@ export const KIT_SOURCE_ROOT =
 export const TRACKED_KIT_PATHS = [
   'kit',
   'qa-kit',
+  'clients',
   'scripts',
   'docs',
   'package.json',
@@ -54,9 +56,52 @@ export function parseJsonStrict(text, context = 'JSON output') {
   }
 }
 
+let defaultIsolatedHubDir = null;
+let defaultIsolatedEngineDir = null;
+
+function getIsolatedHubDir() {
+  if (!defaultIsolatedHubDir) {
+    defaultIsolatedHubDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dck-hub-isolated-'));
+    process.once('exit', () => {
+      try {
+        fs.rmSync(defaultIsolatedHubDir, { recursive: true, force: true });
+      } catch {
+        // ignore cleanup failure on exit
+      }
+    });
+  }
+  return defaultIsolatedHubDir;
+}
+
+function getIsolatedEngineDir() {
+  if (!defaultIsolatedEngineDir) {
+    defaultIsolatedEngineDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dck-engine-isolated-'));
+    process.once('exit', () => {
+      try {
+        fs.rmSync(defaultIsolatedEngineDir, { recursive: true, force: true });
+      } catch {
+        // ignore cleanup failure on exit
+      }
+    });
+  }
+  return defaultIsolatedEngineDir;
+}
+
 export function baseProcessEnv(extra = {}) {
+  const hasExtraHub = extra && Object.prototype.hasOwnProperty.call(extra, 'DEV_COACH_HUB_DIR');
+  const hasExtraEngine = extra && Object.prototype.hasOwnProperty.call(extra, 'DEV_COACH_ENGINE_DIR');
+  const envHub =
+    process.env.DEV_COACH_HUB_DIR && process.env.DEV_COACH_HUB_DIR.trim()
+      ? process.env.DEV_COACH_HUB_DIR
+      : null;
+  const envEngine =
+    process.env.DEV_COACH_ENGINE_DIR && process.env.DEV_COACH_ENGINE_DIR.trim()
+      ? process.env.DEV_COACH_ENGINE_DIR
+      : null;
   return {
     ...process.env,
+    ...(hasExtraHub ? {} : { DEV_COACH_HUB_DIR: envHub || getIsolatedHubDir() }),
+    ...(hasExtraEngine ? {} : { DEV_COACH_ENGINE_DIR: envEngine || getIsolatedEngineDir() }),
     GIT_TERMINAL_PROMPT: '0',
     GCM_INTERACTIVE: 'never',
     ...extra,
@@ -875,11 +920,17 @@ export function verifyCommonFiles(projDir, expectedAdapters = ['cursor', 'codex'
 
   if (hasCursor && hasCodex) {
     for (const skillName of ['dc-init', '02-spec-propose', '03-spec-apply', 'dc-analyze', 'dc-qa']) {
+      const cursorRaw = normLf(fs.readFileSync(path.join(projDir, `.cursor/skills/${skillName}/SKILL.md`), 'utf8'));
+      const codexRaw = normLf(fs.readFileSync(path.join(projDir, `.codex/skills/${skillName}/SKILL.md`), 'utf8'));
       assert.equal(
-        fs.readFileSync(path.join(projDir, `.cursor/skills/${skillName}/SKILL.md`), 'utf8'),
-        fs.readFileSync(path.join(projDir, `.codex/skills/${skillName}/SKILL.md`), 'utf8'),
-        `Cursor 与 Codex 的 ${skillName}/SKILL.md 必须完全一致`
+        normLf(stripAdapterCheatSheet(cursorRaw)),
+        normLf(stripAdapterCheatSheet(codexRaw)),
+        `Cursor 与 Codex 的 ${skillName}/SKILL.md 核心正文必须一致`
       );
+      if (skillName !== '02-spec-propose') {
+        assert.ok(cursorRaw.includes('Cursor 速查') && cursorRaw.includes('/dc-init'), `Cursor ${skillName}/SKILL.md 缺少 Cursor 速查`);
+        assert.ok(codexRaw.includes('Codex CLI 速查') && codexRaw.includes('$dc-init'), `Codex ${skillName}/SKILL.md 缺少 Codex 速查`);
+      }
     }
   }
 }

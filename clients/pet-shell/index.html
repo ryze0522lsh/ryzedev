@@ -1,0 +1,638 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Dev Coach Desktop Pet Shell</title>
+  <style>
+    :root {
+      --glass-bg: rgba(15, 23, 42, 0.84);
+      --glass-surface: rgba(30, 41, 59, 0.72);
+      --glass-border: rgba(148, 163, 184, 0.24);
+      --text-main: #f8fafc;
+      --text-muted: #94a3b8;
+      --accent-blue: #38bdf8;
+      --accent-green: #4ade80;
+      --accent-amber: #fbbf24;
+      --accent-red: #f87171;
+      --radius-card: 18px;
+      --radius-pill: 999px;
+      --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    }
+
+    * { box-sizing: border-box; }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      background: transparent;
+      font-family: var(--font-sans);
+      color: var(--text-main);
+      user-select: none;
+    }
+
+    .shell-wrap {
+      padding: 8px;
+      width: 100%;
+      max-width: 360px;
+      margin: 0 auto;
+    }
+
+    .glass-card {
+      background: var(--glass-bg);
+      backdrop-filter: blur(18px);
+      -webkit-backdrop-filter: blur(18px);
+      border: 1px solid var(--glass-border);
+      border-radius: var(--radius-card);
+      box-shadow: 0 18px 40px rgba(2, 6, 23, 0.45);
+      padding: 12px 14px;
+      display: grid;
+      gap: 10px;
+    }
+
+    .drag-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      cursor: grab;
+      padding-bottom: 6px;
+      border-bottom: 1px solid rgba(148, 163, 184, 0.14);
+    }
+
+    .conn-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--text-muted);
+    }
+
+    .conn-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--text-muted);
+      transition: background 0.2s ease, box-shadow 0.2s ease;
+    }
+
+    .conn-dot.online {
+      background: var(--accent-green);
+      box-shadow: 0 0 8px rgba(74, 222, 128, 0.7);
+    }
+
+    .conn-dot.offline {
+      background: var(--text-muted);
+    }
+
+    .bar-actions {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .icon-btn {
+      border: 1px solid var(--glass-border);
+      background: var(--glass-surface);
+      color: var(--text-main);
+      border-radius: 8px;
+      font-size: 11px;
+      padding: 3px 8px;
+      cursor: pointer;
+    }
+
+    .icon-btn:hover {
+      border-color: var(--accent-blue);
+    }
+
+    .pet-row {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+
+    .pet-avatar {
+      width: 62px;
+      height: 62px;
+      border-radius: 16px;
+      flex-shrink: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background: var(--glass-surface);
+      border: 2px solid rgba(148, 163, 184, 0.35);
+      transition: all 0.25s ease;
+    }
+
+    .pet-avatar.state-sleeping { border-color: #64748b; }
+    .pet-avatar.state-guarding { border-color: var(--accent-blue); box-shadow: 0 0 0 4px rgba(56, 189, 248, 0.16); }
+    .pet-avatar.state-warning { border-color: var(--accent-amber); box-shadow: 0 0 0 4px rgba(251, 191, 36, 0.18); }
+    .pet-avatar.state-blocked { border-color: var(--accent-red); box-shadow: 0 0 0 4px rgba(248, 113, 113, 0.22); }
+    .pet-avatar.state-celebrating { border-color: var(--accent-green); box-shadow: 0 0 0 4px rgba(74, 222, 128, 0.2); }
+
+    .pet-meta {
+      flex: 1;
+      min-width: 0;
+    }
+
+    .pet-title-line {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+    }
+
+    .pet-persona {
+      font-size: 13px;
+      font-weight: 700;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .mood-badge {
+      font-size: 10px;
+      font-weight: 700;
+      padding: 2px 8px;
+      border-radius: var(--radius-pill);
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      background: rgba(148, 163, 184, 0.2);
+      color: #cbd5e1;
+    }
+
+    .mood-badge.state-guarding { background: rgba(56, 189, 248, 0.2); color: #7dd3fc; }
+    .mood-badge.state-warning, .mood-badge.badge-SOFT_WARN { background: rgba(251, 191, 36, 0.2); color: #fcd34d; }
+    .mood-badge.state-blocked, .mood-badge.badge-HARD_ROTATE { background: rgba(248, 113, 113, 0.24); color: #fca5a5; }
+    .mood-badge.state-celebrating, .mood-badge.badge-GREEN { background: rgba(74, 222, 128, 0.2); color: #86efac; }
+
+    .pet-sub {
+      margin-top: 4px;
+      font-size: 11px;
+      color: var(--text-muted);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .switcher-row {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .project-select {
+      width: 100%;
+      background: var(--glass-surface);
+      color: var(--text-main);
+      border: 1px solid var(--glass-border);
+      border-radius: 10px;
+      padding: 6px 8px;
+      font-size: 12px;
+      outline: none;
+    }
+
+    .project-select:focus {
+      border-color: var(--accent-blue);
+    }
+
+    .cap-card {
+      background: var(--glass-surface);
+      border: 1px solid rgba(148, 163, 184, 0.16);
+      border-radius: 12px;
+      padding: 8px 10px;
+    }
+
+    .cap-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 11px;
+      gap: 6px;
+    }
+
+    .cap-track {
+      height: 6px;
+      border-radius: var(--radius-pill);
+      background: rgba(148, 163, 184, 0.2);
+      overflow: hidden;
+      margin-top: 6px;
+    }
+
+    .cap-fill {
+      height: 100%;
+      width: 0%;
+      background: var(--accent-green);
+      transition: width 0.25s ease, background 0.25s ease;
+    }
+
+    .cap-fill.badge-SOFT_WARN { background: var(--accent-amber); }
+    .cap-fill.badge-HARD_ROTATE { background: var(--accent-red); }
+
+    .guidance-card {
+      background: rgba(30, 41, 59, 0.85);
+      border: 1px solid var(--glass-border);
+      border-left: 3px solid var(--accent-blue);
+      border-radius: 12px;
+      padding: 10px;
+      display: grid;
+      gap: 6px;
+    }
+
+    .guidance-card.sev-warn { border-left-color: var(--accent-amber); }
+    .guidance-card.sev-block { border-left-color: var(--accent-red); }
+
+    .guidance-title {
+      font-size: 12px;
+      font-weight: 700;
+    }
+
+    .guidance-reason {
+      font-size: 11px;
+      color: #cbd5e1;
+      line-height: 1.45;
+    }
+
+    .action-row {
+      display: grid;
+      gap: 6px;
+      margin-top: 2px;
+    }
+
+    .action-btn {
+      width: 100%;
+      text-align: left;
+      padding: 7px 10px;
+      border-radius: 9px;
+      border: 1px solid var(--glass-border);
+      background: rgba(15, 23, 42, 0.72);
+      color: var(--text-main);
+      font-size: 11px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+
+    .action-btn:first-child {
+      background: rgba(37, 99, 235, 0.85);
+      border-color: rgba(56, 189, 248, 0.5);
+    }
+
+    .action-btn:disabled {
+      opacity: 0.55;
+      cursor: default;
+    }
+
+    .resume-box {
+      display: none;
+      background: rgba(15, 23, 42, 0.85);
+      border: 1px dashed var(--glass-border);
+      border-radius: 10px;
+      padding: 8px;
+      font-size: 11px;
+      user-select: text;
+    }
+
+    .resume-box.visible {
+      display: grid;
+      gap: 4px;
+    }
+
+    .resume-text {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      color: #bae6fd;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+
+    .compact .collapsible {
+      display: none;
+    }
+  </style>
+</head>
+<body>
+  <div class="shell-wrap">
+    <div class="glass-card" id="petShellCard">
+      <div class="drag-bar" data-tauri-drag-region>
+        <div class="conn-pill">
+          <span class="conn-dot offline" id="connDot"></span>
+          <span id="connLabel">Offline · 127.0.0.1:4174</span>
+        </div>
+        <div class="bar-actions">
+          <button type="button" class="icon-btn" id="toggleCompactBtn" title="Toggle compact view">Compact</button>
+          <button type="button" class="icon-btn" id="refreshBtn" title="Refresh state">Sync</button>
+        </div>
+      </div>
+
+      <div class="pet-row">
+        <div class="pet-avatar state-sleeping" id="petAvatar"></div>
+        <div class="pet-meta">
+          <div class="pet-title-line">
+            <span class="pet-persona" id="petPersona">coach-core-spark</span>
+            <span class="mood-badge state-sleeping" id="petMoodBadge">sleeping</span>
+          </div>
+          <div class="pet-sub" id="petProjectSub">Hub offline · waiting for 127.0.0.1:4174</div>
+        </div>
+      </div>
+
+      <div class="switcher-row collapsible">
+        <select class="project-select" id="projectSelect" aria-label="Focused project switcher">
+          <option value="">No project connected</option>
+        </select>
+      </div>
+
+      <div class="cap-card collapsible">
+        <div class="cap-row">
+          <span id="capLabel">Capacity (estimated): 0%</span>
+          <span class="mood-badge badge-GREEN" id="capBadge">GREEN</span>
+        </div>
+        <div class="cap-track">
+          <div class="cap-fill badge-GREEN" id="capFill"></div>
+        </div>
+      </div>
+
+      <div class="collapsible" id="guidanceContainer"></div>
+
+      <div class="resume-box collapsible" id="resumeBox">
+        <strong>Resume Prompt:</strong>
+        <div class="resume-text" id="resumeText"></div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    (function () {
+      var params = new URLSearchParams(window.location.search || '');
+      var defaultHub = params.get('hubUrl') ||
+        ((window.location.protocol === 'http:' || window.location.protocol === 'https:') && window.location.host
+          ? window.location.origin
+          : 'http://127.0.0.1:4174');
+      var HUB_URL = defaultHub.replace(/\/+$/, '');
+
+      var state = {
+        connected: false,
+        projects: [],
+        focusedProjectId: null,
+        focusedWorktreeId: null,
+        pet: { personaId: 'coach-core-spark', state: 'sleeping' },
+        contextCapacity: { mode: 'estimated', ratio: 0, badge: 'GREEN', confidence: 'estimated', proxyDetails: {} },
+        pendingGuidance: []
+      };
+
+      function esc(str) {
+        return String(str || '')
+          .replace(/&/g, '&amp;')
+          .replace(/</g, '&lt;')
+          .replace(/>/g, '&gt;')
+          .replace(/"/g, '&quot;')
+          .replace(/'/g, '&#39;');
+      }
+
+      function buildMascotSvg(mood) {
+        var palettes = {
+          sleeping: { body: '#94a3b8', cheek: '#cbd5e1', halo: 'rgba(148,163,184,0.18)', eye: 'closed' },
+          guarding: { body: '#38bdf8', cheek: '#7dd3fc', halo: 'rgba(56,189,248,0.18)', eye: 'open' },
+          warning: { body: '#fbbf24', cheek: '#fde68a', halo: 'rgba(251,191,36,0.2)', eye: 'alert' },
+          blocked: { body: '#f87171', cheek: '#fecaca', halo: 'rgba(248,113,113,0.22)', eye: 'cross' },
+          celebrating: { body: '#4ade80', cheek: '#bbf7d0', halo: 'rgba(74,222,128,0.22)', eye: 'happy' }
+        };
+        var p = palettes[mood] || palettes.sleeping;
+        var eyes = '';
+        if (p.eye === 'closed') {
+          eyes = "<path d='M19 29 Q23 32 27 29' stroke='#0f172a' stroke-width='2.2' fill='none' stroke-linecap='round'/><path d='M37 29 Q41 32 45 29' stroke='#0f172a' stroke-width='2.2' fill='none' stroke-linecap='round'/>";
+        } else if (p.eye === 'cross') {
+          eyes = "<path d='M20 25 L26 31 M26 25 L20 31' stroke='#0f172a' stroke-width='2.2' stroke-linecap='round'/><path d='M38 25 L44 31 M44 25 L38 31' stroke='#0f172a' stroke-width='2.2' stroke-linecap='round'/>";
+        } else if (p.eye === 'happy') {
+          eyes = "<path d='M19 30 Q23 24 27 30' stroke='#0f172a' stroke-width='2.2' fill='none' stroke-linecap='round'/><path d='M37 30 Q41 24 45 30' stroke='#0f172a' stroke-width='2.2' fill='none' stroke-linecap='round'/>";
+        } else if (p.eye === 'alert') {
+          eyes = "<circle cx='23' cy='28' r='3.1' fill='#0f172a'/><circle cx='41' cy='28' r='3.1' fill='#0f172a'/><path d='M19 22 L27 24 M45 22 L37 24' stroke='#0f172a' stroke-width='2' stroke-linecap='round'/>";
+        } else {
+          eyes = "<circle cx='23' cy='28' r='3' fill='#0f172a'/><circle cx='41' cy='28' r='3' fill='#0f172a'/><circle cx='24' cy='27' r='1' fill='#ffffff'/><circle cx='42' cy='27' r='1' fill='#ffffff'/>";
+        }
+        var mouth = mood === 'celebrating'
+          ? "<path d='M26 37 Q32 43 38 37' stroke='#0f172a' stroke-width='2.2' fill='none' stroke-linecap='round'/>"
+          : mood === 'blocked'
+            ? "<path d='M27 40 Q32 35 37 40' stroke='#0f172a' stroke-width='2.2' fill='none' stroke-linecap='round'/>"
+            : mood === 'warning'
+              ? "<line x1='27' y1='38' x2='37' y2='38' stroke='#0f172a' stroke-width='2.2' stroke-linecap='round'/>"
+              : "<path d='M28 37 Q32 40 36 37' stroke='#0f172a' stroke-width='2' fill='none' stroke-linecap='round'/>";
+        var sparkle = mood === 'celebrating'
+          ? "<circle cx='12' cy='14' r='2.5' fill='#facc15'/><circle cx='52' cy='14' r='2.5' fill='#38bdf8'/>"
+          : '';
+        return "<svg width='50' height='50' viewBox='0 0 64 64' xmlns='http://www.w3.org/2000/svg' role='img' aria-label='Dev Coach Mascot'>" +
+          "<circle cx='32' cy='32' r='28' fill='" + p.halo + "'/>" +
+          "<path d='M16 22 L12 10 L24 17 Z' fill='" + p.body + "'/>" +
+          "<path d='M48 22 L52 10 L40 17 Z' fill='" + p.body + "'/>" +
+          "<rect x='13' y='16' width='38' height='34' rx='16' fill='#ffffff' stroke='" + p.body + "' stroke-width='3'/>" +
+          "<circle cx='19' cy='34' r='3' fill='" + p.cheek + "'/>" +
+          "<circle cx='45' cy='34' r='3' fill='" + p.cheek + "'/>" +
+          eyes + mouth + sparkle +
+          '</svg>';
+      }
+
+      async function hubRequest(method, apiPath, body) {
+        var tauriInvoke = window.__TAURI__ && (
+          (window.__TAURI__.core && typeof window.__TAURI__.core.invoke === 'function' && window.__TAURI__.core.invoke) ||
+          (typeof window.__TAURI__.invoke === 'function' && window.__TAURI__.invoke)
+        );
+        if (tauriInvoke) {
+          try {
+            return await tauriInvoke('pet_shell_request', {
+              hubUrl: HUB_URL,
+              method: method,
+              path: apiPath,
+              body: body || null
+            });
+          } catch (_err) {
+            // Fall through to standard HTTP fetch against 127.0.0.1:4174
+          }
+        }
+        var init = {
+          method: method,
+          headers: { Accept: 'application/json' }
+        };
+        if (body !== undefined && body !== null) {
+          init.headers['Content-Type'] = 'application/json';
+          init.body = JSON.stringify(body);
+        }
+        var res = await fetch(HUB_URL + apiPath, init);
+        var data = await res.json();
+        if (!res.ok) {
+          throw new Error((data && data.error) || ('HTTP ' + res.status));
+        }
+        return data;
+      }
+
+      function render() {
+        var mood = state.connected ? ((state.pet && state.pet.state) || 'sleeping') : 'sleeping';
+        var persona = (state.pet && state.pet.personaId) || 'coach-core-spark';
+
+        var dot = document.getElementById('connDot');
+        var label = document.getElementById('connLabel');
+        dot.className = 'conn-dot ' + (state.connected ? 'online' : 'offline');
+        label.textContent = (state.connected ? 'Live · ' : 'Offline · ') + HUB_URL.replace(/^https?:\/\//, '');
+
+        var avatarEl = document.getElementById('petAvatar');
+        avatarEl.className = 'pet-avatar state-' + esc(mood);
+        avatarEl.innerHTML = buildMascotSvg(mood);
+
+        document.getElementById('petPersona').textContent = persona;
+        var moodBadge = document.getElementById('petMoodBadge');
+        moodBadge.className = 'mood-badge state-' + esc(mood);
+        moodBadge.textContent = mood;
+
+        var focusedProj = state.projects.find(function (p) { return p.projectId === state.focusedProjectId; });
+        var subText = !state.connected
+          ? 'Hub offline · sleeping fallback mode'
+          : focusedProj
+            ? (focusedProj.name + (state.focusedWorktreeId ? ' · wt:' + state.focusedWorktreeId : ''))
+            : 'Connected · no active project';
+        document.getElementById('petProjectSub').textContent = subText;
+
+        var selectEl = document.getElementById('projectSelect');
+        if (!state.projects.length) {
+          selectEl.innerHTML = '<option value="">No registered projects</option>';
+          selectEl.disabled = true;
+        } else {
+          selectEl.disabled = false;
+          selectEl.innerHTML = state.projects.map(function (p) {
+            var selected = p.projectId === state.focusedProjectId ? ' selected' : '';
+            var labelText = p.name + ' (' + ((p.pet && p.pet.state) || 'sleeping') + ')';
+            return '<option value="' + esc(p.projectId) + '"' + selected + '>' + esc(labelText) + '</option>';
+          }).join('');
+        }
+
+        var cc = state.contextCapacity || { mode: 'estimated', ratio: 0, badge: 'GREEN', confidence: 'estimated', proxyDetails: {} };
+        var pct = Math.max(0, Math.min(100, Math.round((cc.ratio || 0) * 100)));
+        var badge = cc.badge || 'GREEN';
+        var conf = cc.confidence || cc.mode || 'estimated';
+        var pd = cc.proxyDetails || {};
+        var detail = conf === 'metered' && cc.tokensUsed !== null
+          ? (cc.tokensUsed + '/' + cc.tokenLimit + ' tok')
+          : ('turns ' + (pd.turns || 0) + '/' + (pd.maxTurns || 24) + ' · files ' + (pd.filesTouched || 0) + '/' + (pd.maxFiles || 12));
+        document.getElementById('capLabel').textContent = 'Capacity (' + conf + '): ' + pct + '% · ' + detail;
+        var capBadge = document.getElementById('capBadge');
+        capBadge.className = 'mood-badge badge-' + esc(badge);
+        capBadge.textContent = badge;
+        var capFill = document.getElementById('capFill');
+        capFill.className = 'cap-fill badge-' + esc(badge);
+        capFill.style.width = pct + '%';
+
+        var guideEl = document.getElementById('guidanceContainer');
+        var cards = Array.isArray(state.pendingGuidance) ? state.pendingGuidance : [];
+        if (!state.connected || cards.length === 0) {
+          guideEl.innerHTML = '<div class="pet-sub">' + (state.connected ? 'No pending steward guidance.' : 'Waiting for Hub connection...') + '</div>';
+        } else {
+          var card = cards[0];
+          var sev = card.severity || 'info';
+          var choices = Array.isArray(card.choices) ? card.choices.slice(0, 3) : [];
+          var buttonsHtml = choices.map(function (ch) {
+            return '<button type="button" class="action-btn" data-pid="' + esc(state.focusedProjectId || '') +
+              '" data-wt="' + esc(state.focusedWorktreeId || '') +
+              '" data-gid="' + esc(card.guidanceId || '') +
+              '" data-guard="' + esc(card.guardId || '') +
+              '" data-choice="' + esc(ch.key || 'A') +
+              '" data-action="' + esc(ch.action || '') + '">' +
+              esc(ch.key) + '. ' + esc(ch.label) + '</button>';
+          }).join('');
+          guideEl.innerHTML = '<div class="guidance-card sev-' + esc(sev) + '">' +
+            '<div class="guidance-title">[' + esc(card.guardId || 'STEWARD') + '] ' + esc(card.title || 'Steward Guidance') + '</div>' +
+            '<div class="guidance-reason">' + esc(card.plainReason || '') + '</div>' +
+            '<div class="action-row">' + buttonsHtml + '</div>' +
+            '</div>';
+        }
+      }
+
+      async function syncAll() {
+        try {
+          var results = await Promise.all([
+            hubRequest('GET', '/api/hub/summary'),
+            hubRequest('GET', '/api/pet/state')
+          ]);
+          var summary = results[0] || {};
+          var petState = results[1] || {};
+          state.connected = true;
+          state.projects = Array.isArray(summary.projects) ? summary.projects : [];
+          state.focusedProjectId = petState.projectId || summary.focusedProjectId || null;
+          state.focusedWorktreeId = petState.worktreeId || summary.focusedWorktreeId || null;
+          state.pet = petState.pet || { personaId: 'coach-core-spark', state: 'sleeping' };
+          state.contextCapacity = petState.contextCapacity || summary.contextCapacity || state.contextCapacity;
+          state.pendingGuidance = Array.isArray(petState.pendingGuidance) ? petState.pendingGuidance : [];
+        } catch (_err) {
+          state.connected = false;
+          state.pet = { personaId: (state.pet && state.pet.personaId) || 'coach-core-spark', state: 'sleeping' };
+          state.pendingGuidance = [];
+        }
+        render();
+      }
+
+      function connectSse() {
+        try {
+          var es = new EventSource(HUB_URL + '/api/hub/events');
+          ['connected', 'coach.event', 'pet.updated', 'guidance.created', 'guidance.resolved', 'focus.changed', 'project.updated'].forEach(function (evName) {
+            es.addEventListener(evName, function () {
+              syncAll().catch(function () {});
+            });
+          });
+          es.onerror = function () {
+            state.connected = false;
+            state.pet.state = 'sleeping';
+            render();
+          };
+        } catch (_err) {
+          // EventSource unavailable fallback: polling handles state
+        }
+      }
+
+      document.getElementById('toggleCompactBtn').addEventListener('click', function () {
+        document.getElementById('petShellCard').classList.toggle('compact');
+      });
+
+      document.getElementById('refreshBtn').addEventListener('click', function () {
+        syncAll().catch(function () {});
+      });
+
+      document.getElementById('projectSelect').addEventListener('change', function (ev) {
+        var pid = ev.target.value;
+        if (!pid) return;
+        hubRequest('POST', '/api/hub/projects/' + encodeURIComponent(pid) + '/focus', { worktreeId: null })
+          .then(function () { return syncAll(); })
+          .catch(function () {});
+      });
+
+      document.getElementById('guidanceContainer').addEventListener('click', function (ev) {
+        var btn = ev.target && typeof ev.target.closest === 'function' ? ev.target.closest('[data-gid]') : null;
+        if (!btn) return;
+        var pid = btn.getAttribute('data-pid');
+        var gid = btn.getAttribute('data-gid');
+        if (!pid || !gid) return;
+        btn.disabled = true;
+        hubRequest('POST', '/api/hub/projects/' + encodeURIComponent(pid) + '/steward/action', {
+          guidanceId: gid,
+          guardId: btn.getAttribute('data-guard') || '',
+          choiceKey: btn.getAttribute('data-choice') || 'DISMISS',
+          actionId: btn.getAttribute('data-action') || '',
+          worktreeId: btn.getAttribute('data-wt') || null
+        }).then(function (out) {
+          if (out && out.resumePrompt) {
+            document.getElementById('resumeText').textContent = out.resumePrompt;
+            document.getElementById('resumeBox').classList.add('visible');
+          }
+          return syncAll();
+        }).catch(function () {
+          btn.disabled = false;
+        });
+      });
+
+      render();
+      syncAll().catch(function () {});
+      connectSse();
+      setInterval(function () {
+        if (!state.connected) {
+          syncAll().catch(function () {});
+        }
+      }, 5000);
+    })();
+  </script>
+</body>
+</html>

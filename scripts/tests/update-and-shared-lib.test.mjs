@@ -234,13 +234,16 @@ describe('Update & Shared Library (kit/tools/lib/)', { concurrency: 3 }, () => {
         assert.ok(!fs.existsSync(path.join(managedProj, '.cursor/skills/99-update-demo/SKILL.md')), '--check 不得修改本地文件');
 
         // Apply in managed project
+        const expectedPrevVersion = JSON.parse(
+          fs.readFileSync(path.join(KIT_SOURCE_ROOT, 'package.json'), 'utf8')
+        ).version;
         const updManagedRes = parseJsonStrict(
           (await runToolAsync(managedProj, 'update.mjs', ['--json'])).stdout,
           'update managed'
         );
         assert.equal(updManagedRes.ok, true);
         assert.equal(updManagedRes.updated, true);
-        assert.equal(updManagedRes.previousVersion, '1.1.0');
+        assert.equal(updManagedRes.previousVersion, expectedPrevVersion);
         assert.equal(updManagedRes.newVersion, '1.2.0');
         assert.equal(updManagedRes.newCommit, commitV2);
         assert.equal(updManagedRes.latestCommitMessage, 'release v1.2.0');

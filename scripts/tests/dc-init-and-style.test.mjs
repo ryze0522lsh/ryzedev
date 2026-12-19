@@ -20,6 +20,7 @@ import {
   withTempDir,
   writeTextFile,
 } from './helpers/e2e-helpers.mjs';
+import { stripAdapterCheatSheet } from '../../kit/tools/lib/host-render.mjs';
 
 describe('dc-init, Command Style & Codex TOML Suite', { concurrency: 3 }, () => {
   it('Step 9 (9a-9d): Default both style, en switch, offline pinyin switch preserving custom commands, and back to both', async () => {
@@ -362,7 +363,13 @@ describe('dc-init, Command Style & Codex TOML Suite', { concurrency: 3 }, () => 
 
       const cursorSkill = normLf(readTextFile(cursorSkillPath));
       const codexSkill = normLf(readTextFile(codexSkillPath));
-      assert.equal(cursorSkill, codexSkill, 'Cursor and Codex dc-init/SKILL.md must match');
+      assert.equal(
+        normLf(stripAdapterCheatSheet(cursorSkill)),
+        normLf(stripAdapterCheatSheet(codexSkill)),
+        'Cursor and Codex dc-init/SKILL.md core body must match'
+      );
+      assert.ok(cursorSkill.includes('Cursor 速查') && cursorSkill.includes('/dc-init'), 'Cursor dc-init/SKILL.md missing Cursor cheat sheet');
+      assert.ok(codexSkill.includes('Codex CLI 速查') && codexSkill.includes('$dc-init'), 'Codex dc-init/SKILL.md missing Codex cheat sheet');
 
       const { fm, body } = parseFrontmatter(cursorSkill);
       assert.match(fm, /^name:\s*dc-init\s*$/m);
@@ -379,12 +386,15 @@ describe('dc-init, Command Style & Codex TOML Suite', { concurrency: 3 }, () => 
       const proj = await createGitRepoAsync(path.join(tmp, 'proj'), { 'README.md': '# app\n' });
       await bootstrapRepoAsync(proj, ['cursor', 'codex']);
 
-      const routerCursor = readTextFile(path.join(proj, '.cursor', 'skills', '00-auto-router', 'SKILL.md'));
-      const routerCodex = readTextFile(path.join(proj, '.codex', 'skills', '00-auto-router', 'SKILL.md'));
-      assert.equal(normLf(routerCursor), normLf(routerCodex), '00-auto-router Cursor/Codex parity');
-      for (const tok of ['/dc-init', '$dc-init']) {
-        assert.ok(routerCursor.includes(tok), `00-auto-router missing ${tok}`);
-      }
+      const routerCursor = normLf(readTextFile(path.join(proj, '.cursor', 'skills', '00-auto-router', 'SKILL.md')));
+      const routerCodex = normLf(readTextFile(path.join(proj, '.codex', 'skills', '00-auto-router', 'SKILL.md')));
+      assert.equal(
+        normLf(stripAdapterCheatSheet(routerCursor)),
+        normLf(stripAdapterCheatSheet(routerCodex)),
+        '00-auto-router Cursor/Codex core body parity'
+      );
+      assert.ok(routerCursor.includes('Cursor 速查') && routerCursor.includes('/dc-init'), 'Cursor 00-auto-router missing /dc-init');
+      assert.ok(routerCodex.includes('Codex CLI 速查') && routerCodex.includes('$dc-init'), 'Codex 00-auto-router missing $dc-init');
 
       const agentsMd = readTextFile(path.join(proj, 'AGENTS.md'));
       assert.ok(agentsMd.includes('/dc-init') && agentsMd.includes('$dc-init'), 'AGENTS.md entry missing /dc-init or $dc-init');

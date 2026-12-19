@@ -1,5 +1,42 @@
-export const SUPPORTED_AGENTS = new Set(['cursor', 'codex', 'agents']);
+export const SUPPORTED_AGENTS = new Set([
+  'cursor',
+  'codex',
+  'agents',
+  'claudecode',
+  'antigravity',
+  'workbuddy',
+  'deepseekharness',
+  'hermes',
+  'windsurfide',
+  'clineext',
+  'copilotcli',
+  'opencodecli',
+]);
+export const EXPORT_TARGET_HOSTS = Object.freeze([
+  'antigravity',
+  'codex',
+  'cursor',
+  'workbuddy',
+  'deepseekharness',
+  'hermes',
+]);
 export const SUPPORTED_MODES = new Set(['managed', 'stealth']);
+
+export const UNIFIED_INIT_COMMAND = 'dc-init';
+export const LEGACY_INIT_COMMAND = 'first';
+export const VALID_COMMAND_STYLES = new Set(['pinyin', 'en', 'both']);
+export const DEFAULT_COMMAND_STYLE = 'both';
+export const COMMAND_PAIRS = [
+  { id: 'analyze', module: 'dev', pinyin: 'dc-jiexufenxi', en: 'dc-analyze', legacy: 'jiexufenxi' },
+  { id: 'takeover', module: 'dev', pinyin: 'dc-jiexukaifa', en: 'dc-takeover', legacy: 'jiexukaifa' },
+  { id: 'sync', module: 'dev', pinyin: 'dc-tongbu', en: 'dc-sync', legacy: null },
+  { id: 'update', module: 'dev', pinyin: 'dc-gengxin', en: 'dc-update', legacy: 'gengxin' },
+  { id: 'qa', module: 'qa', pinyin: 'dc-ceshijiaofu', en: 'dc-qa', legacy: 'ceshijiaofu' },
+];
+
+export const PRE_COMMIT_START_MARKER = '# dev-coach-pre-commit:start';
+export const PRE_COMMIT_END_MARKER = '# dev-coach-pre-commit:end';
+export const DEFAULT_ENGINE_DIR_NAME = '.dev-coach-engine';
 
 export const PROJECT_RULES_START_MARKER = '<!-- project-rules:start -->';
 export const PROJECT_RULES_END_MARKER = '<!-- project-rules:end -->';
@@ -26,6 +63,12 @@ export const KIT_INFRA_DIRS = new Set([
   '.cursor',
   '.codex',
   '.agents',
+  '.agent',
+  '.antigravity',
+  '.workbuddy',
+  '.deepseek',
+  '.hermes',
+  '.claude',
 ]);
 
 export const KIT_META_PREFIXES = [
@@ -33,6 +76,12 @@ export const KIT_META_PREFIXES = [
   '.cursor/',
   '.codex/',
   '.agents/',
+  '.agent/',
+  '.antigravity/',
+  '.workbuddy/',
+  '.deepseek/',
+  '.hermes/',
+  '.claude/',
   'specs/',
   'qa/',
   '.git/',
@@ -44,6 +93,12 @@ export const STEALTH_EXCLUDE_RULES = [
   '.cursor/',
   '.codex/',
   '.agents/',
+  '.agent/',
+  '.antigravity/',
+  '.workbuddy/',
+  '.deepseek/',
+  '.hermes/',
+  '.claude/',
   'specs/',
   'qa/',
   '.dev-coach-tmp/',
@@ -56,6 +111,12 @@ export const RUNTIME_EXCLUDE_FILES = [
   '.dev-coach/milestones/',
   '.dev-coach/.state.lock',
   '.dev-coach/legacy-archive/',
+  '.dev-coach/steward-inbox.json',
+  '.dev-coach/steward-inbox.md',
+  '.dev-coach/steward-state.json',
+  '.dev-coach/handoffs/',
+  '.dev-coach/db-snapshots/',
+  '.dev-coach/version-lock-summary.json',
 ];
 
 export const RUNTIME_ARTIFACT_DIRS = new Set([
@@ -90,6 +151,8 @@ export const RUNTIME_ARTIFACT_DIRS = new Set([
 ]);
 
 export const CLAU_WORD = ['clau', 'de'].join('');
+export const CLAU_RULE_FILE = `${CLAU_WORD.toUpperCase()}.md`;
+export const CLAU_LOCAL_RULE_FILE = `${CLAU_WORD.toUpperCase()}.local.md`;
 export const WIND_WORD = ['wind', 'surf'].join('');
 export const CLINE_WORD = ['cl', 'ine'].join('');
 export const COPILOT_WORD = ['co', 'pilot'].join('');
@@ -99,8 +162,6 @@ export const ROOT_CONFLICT_RULE_MAP = new Map([
   ['.cursorrules', { kind: 'cursorrules', reason: '旧版 Cursor 单文件规则' }],
   ['.cursorrules.md', { kind: 'cursorrules', reason: '旧版 Cursor 单文件规则' }],
   ['gemini.md', { kind: 'legacy-rule', reason: '非 Dev Coach 遗留 AI 规则文件' }],
-  [`${CLAU_WORD}.md`, { kind: 'legacy-rule', reason: '非 Dev Coach 遗留 AI 规则文件' }],
-  [`${CLAU_WORD}.local.md`, { kind: 'legacy-rule', reason: '非 Dev Coach 遗留 AI 规则文件' }],
   [`.${WIND_WORD}rules`, { kind: 'legacy-rule', reason: '非 Dev Coach 遗留 AI 规则文件' }],
   [`.${CLINE_WORD}rules`, { kind: 'legacy-rule', reason: '非 Dev Coach 遗留 AI 规则文件' }],
 ]);
@@ -111,8 +172,6 @@ export const SUBDIR_CONFLICT_RULE_MAP = new Map([
   ['.cursorrules', { kind: 'cursorrules', reason: '子目录旧版 Cursor 规则' }],
   ['.cursorrules.md', { kind: 'cursorrules', reason: '子目录旧版 Cursor 规则' }],
   ['gemini.md', { kind: 'legacy-rule', reason: '子目录遗留 AI 规则文件' }],
-  [`${CLAU_WORD}.md`, { kind: 'legacy-rule', reason: '子目录遗留 AI 规则文件' }],
-  [`${CLAU_WORD}.local.md`, { kind: 'legacy-rule', reason: '子目录遗留 AI 规则文件' }],
   [`.${WIND_WORD}rules`, { kind: 'legacy-rule', reason: '子目录遗留 AI 规则文件' }],
   [`.${CLINE_WORD}rules`, { kind: 'legacy-rule', reason: '子目录遗留 AI 规则文件' }],
 ]);
@@ -168,7 +227,61 @@ export const HIGH_CONFIDENCE_SECRET_RULES = [
   },
 ];
 
+export const DESTRUCTIVE_CMD_RULES = [
+  {
+    id: 'sql-drop',
+    severity: 'critical',
+    label: 'SQL DROP DATABASE/TABLE/SCHEMA',
+    regex: /\bDROP\s+(?:DATABASE|TABLE|SCHEMA)\b/i,
+  },
+  {
+    id: 'sql-truncate',
+    severity: 'critical',
+    label: 'SQL TRUNCATE',
+    regex: /\bTRUNCATE\s+(?:TABLE\s+)?[A-Za-z0-9_."`[\]-]+/i,
+  },
+  {
+    id: 'sql-delete-no-where',
+    severity: 'critical',
+    label: 'SQL DELETE FROM without WHERE',
+    regex: /\bDELETE\s+FROM\s+[A-Za-z0-9_."`[\]-]+(?![^;]*\bWHERE\b)/i,
+  },
+  {
+    id: 'prisma-migrate-reset',
+    severity: 'critical',
+    label: 'Prisma migrate reset',
+    regex: /\bprisma\s+migrate\s+reset\b/i,
+  },
+  {
+    id: 'force-reset-flag',
+    severity: 'critical',
+    label: '--force-reset',
+    regex: /(?:^|\s)--force-reset(?:\s|$|=)/i,
+  },
+  {
+    id: 'accept-data-loss-flag',
+    severity: 'critical',
+    label: '--accept-data-loss',
+    regex: /(?:^|\s)--accept-data-loss(?:\s|$|=)/i,
+  },
+  {
+    id: 'rm-rf',
+    severity: 'critical',
+    label: 'rm -rf',
+    regex: /(?:^|[;&|]\s*|\s)rm\s+(?:-[A-Za-z]*r[A-Za-z]*f|-[A-Za-z]*f[A-Za-z]*r|--recursive\s+--force|--force\s+--recursive)\b/i,
+  },
+  {
+    id: 'git-reset-hard',
+    severity: 'critical',
+    label: 'git reset --hard',
+    regex: /\bgit\s+reset\s+--hard\b/i,
+  },
+];
+
 export const SLUG_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/;
+
+export const VALID_SCOPE_PROFILES = new Set(['personal', 'internal', 'production']);
+export const DEFAULT_SCOPE_PROFILE = 'personal';
 
 export const REQUIRED_TOOL_LIB_FILES = [
   'constants.mjs',
@@ -178,4 +291,12 @@ export const REQUIRED_TOOL_LIB_FILES = [
   'env-wizard.mjs',
   'continue-detect.mjs',
   'code-refs.mjs',
+  'board-snapshot.mjs',
+  'hub-registry.mjs',
+  'secret-scrub.mjs',
+  'steward-engine.mjs',
+  'engine-paths.mjs',
+  'host-render.mjs',
+  'secret-scan.mjs',
+  'focus-guard.mjs',
 ];

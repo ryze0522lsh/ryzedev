@@ -19,10 +19,8 @@ node .dev-coach/scripts/progress.mjs init-milestone \
 ```
 
 ### 宿主嵌套判定细则
-- **`manager-nested`**：
-  - **Codex**：`.codex/config.toml` 已配置 `max_depth >= 2`、`max_concurrent_threads_per_session >= 6` 且注册 `coach-manager`，同时 `managerEnabled !== false`。
-  - **Cursor 桌面端**：原生支持自定义 `coach-manager` 通过 `Task` 派发子分身，且 `managerEnabled !== false`。
-- **`flat-fallback`**：处于 Cursor CLI、Codex `.codex/config.toml` 仍为 `max_depth = 1`、用户关闭 `managerEnabled` 或运行期嵌套创建受限（静默降级，不向用户吐出底层线程报错）。
+- **`manager-nested`**：当前宿主支持子分身嵌套派发（具备多层分身调度能力且已注册 `coach-manager`），同时 `managerEnabled !== false`。
+- **`flat-fallback`**：当前宿主不支持子分身嵌套、嵌套深度或并发配额受限、用户关闭 `managerEnabled`，或运行期嵌套创建受限（静默降级，不向用户吐出底层线程报错）。
 
 ---
 

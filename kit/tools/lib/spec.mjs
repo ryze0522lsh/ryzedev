@@ -216,3 +216,58 @@ export function countPlanTasks(content, options = {}) {
     total: done + pending,
   };
 }
+
+const BRIEF_TARGET_HEADING_RE =
+  /^#{1,6}\s+.*(?:目标使用场景|这一版明确做什么|核心使用场景|target\s*scenarios)/i;
+const BRIEF_EXCLUDED_HEADING_RE =
+  /^#{1,6}\s+.*(?:明确不管的场景|明确不管的异常|这一版明确不做什么|不做什么|non-?goals|ignored\s*(?:edge\s*cases?|errors?|scenarios?))/i;
+const BRIEF_PLACEHOLDER_ITEM_RE =
+  /^(?:\.\.\.|…|待补充|待确认|待定|无|\(无\)|（无）|none|n\/a|暂无|<[^>]+>)[。.]?$/i;
+
+const IGNORED_CATEGORY_RULES = Object.freeze([
+  { id: 'concurrency', re: /并发|竞态|锁|多实例|分布式锁|concurrency|race|lock/i },
+  { id: 'offline_retry', re: /断网|离线|重试|退避|熔断|降级|offline|retry|backoff|circuit.?breaker|fallback/i },
+  { id: 'legacy_compat', re: /兼容|旧版|历史格式|降级兼容|polyfill|legacy|backward.?compat/i },
+  { id: 'multi_tenant', re: /多租户|多用户|权限隔离|rbac|tenant|multi.?user/i },
+  { id: 'i18n', re: /国际化|多语言|i18n|locale/i },
+  { id: 'malformed_manual_edit', re: /手工改坏|非法手动|恶意篡改|corrupted|malformed/i },
+]);
+
+function extractSectionBulletItems(strippedContent, headingRe) {
+  const lines = String(strippedContent || '').split(/\r?\n/);
+  const items = [];
+  for (let i = 0; i < lines.length; i += 1) {
+    const hMatch = /^(#{1,6})\s+/.exec(lines[i]);
+    if (!hMatch || !headingRe.test(lines[i])) continue;
+    const level = hMatch[1].length;
+    for (let j = i + 1; j < lines.length; j += 1) {
+      const sub = /^(#{1,6})\s+/.exec(lines[j]);
+      if (sub && sub[1].length <= level) break;
+      const bMatch = /^\s*(?:[-*+]|\d+[.)、])\s+(.*)$/.exec(lines[j]);
+      if (!bMatch) continue;
+      const cleaned = bMatch[1].trim().replace(/^\*\*|\*\*$/g, '').trim();
+      if (!cleaned || BRIEF_PLACEHOLDER_ITEM_RE.test(cleaned)) continue;
+      items.push(cleaned);
+    }
+  }
+  return items;
+}
+
+export function parseBriefScopeContract(briefContent, options = {}) {
+  const stripped = stripMarkdownFences(briefContent, options);
+  const targetScenarios = extractSectionBulletItems(stripped, BRIEF_TARGET_HEADING_RE);
+  const excludedScenarios = extractSectionBulletItems(stripped, BRIEF_EXCLUDED_HEADING_RE);
+  const ignoredCategories = [];
+  const joinedExcluded = excludedScenarios.join('\n');
+  for (const rule of IGNORED_CATEGORY_RULES) {
+    if (joinedExcluded && rule.re.test(joinedExcluded)) {
+      ignoredCategories.push(rule.id);
+    }
+  }
+  return {
+    targetScenarios,
+    excludedScenarios,
+    hasExplicitExclusions: excludedScenarios.length > 0,
+    ignoredCategories,
+  };
+}

@@ -11,12 +11,17 @@ import {
   syncProjectCommandStyle,
   syncProjectAdapters,
 } from './command-style.mjs';
-import { SUPPORTED_MODES as VALID_MODES } from './lib/constants.mjs';
+import {
+  SUPPORTED_MODES as VALID_MODES,
+  VALID_SCOPE_PROFILES,
+  DEFAULT_SCOPE_PROFILE,
+} from './lib/constants.mjs';
 import {
   isValidSlug,
   expandEqualsArgs,
   readJsonSafe,
   tryGit,
+  resolveCanonicalProjectRoot,
 } from './lib/fs-git.mjs';
 import {
   parseTomlHeader,
@@ -25,17 +30,49 @@ import {
   parseTomlInlineTable,
   collectTomlStatements,
 } from './lib/toml.mjs';
+import {
+  tryRegisterProject,
+  tryUpdatePetState,
+} from './lib/hub-registry.mjs';
+import {
+  STEWARD_SCHEMA_VERSION,
+  normalizeStewardState,
+  evaluateStewardEvent,
+  buildHandoffDocument,
+  derivePetState,
+} from './lib/steward-engine.mjs';
 
-const PROJECT_ROOT = process.cwd();
-const DEV_COACH_DIR = path.join(PROJECT_ROOT, '.dev-coach');
-const CONFIG_PATH = path.join(DEV_COACH_DIR, 'config.json');
-const MILESTONE_PATH = path.join(DEV_COACH_DIR, 'milestone-progress.json');
-const MILESTONES_DIR = path.join(DEV_COACH_DIR, 'milestones');
-const STATE_PATH = path.join(DEV_COACH_DIR, 'state.json');
-const STATE_LOCK_PATH = path.join(DEV_COACH_DIR, '.state.lock');
-const CODEX_CONFIG_PATH = path.join(PROJECT_ROOT, '.codex', 'config.toml');
 const SLEEP_VIEW = new Int32Array(new SharedArrayBuffer(4));
 const TRANSIENT_FS_ERRORS = new Set(['EPERM', 'EBUSY', 'EACCES']);
+
+function resolveProgressPaths(targetRoot = process.cwd()) {
+  const projectRoot = path.resolve(targetRoot || process.cwd());
+  const devCoachDir = path.join(projectRoot, '.dev-coach');
+  return {
+    projectRoot,
+    devCoachDir,
+    configPath: path.join(devCoachDir, 'config.json'),
+    milestonePath: path.join(devCoachDir, 'milestone-progress.json'),
+    milestonesDir: path.join(devCoachDir, 'milestones'),
+    statePath: path.join(devCoachDir, 'state.json'),
+    stateLockPath: path.join(devCoachDir, '.state.lock'),
+    codexConfigPath: path.join(projectRoot, '.codex', 'config.toml'),
+  };
+}
+
+function resolveValidatedTargetRoot(rawTarget, fallbackRoot = process.cwd()) {
+  const candidate = rawTarget !== undefined && rawTarget !== null && String(rawTarget).trim()
+    ? String(rawTarget).trim()
+    : '';
+  if (rawTarget !== undefined && !candidate) {
+    throw new Error('--target 缺少目标项目目录路径');
+  }
+  const resolved = path.resolve(candidate || fallbackRoot || process.cwd());
+  if (!fs.existsSync(resolved) || !fs.statSync(resolved).isDirectory()) {
+    throw new Error(`目标项目目录不存在或不是有效目录: ${resolved}`);
+  }
+  return resolved;
+}
 
 const VALID_CATEGORIES = new Set(['ui', 'non-ui']);
 const VALID_PROJECT_TYPES = new Set(['new', 'existing']);
@@ -64,26 +101,29 @@ const FREE_TEXT_FLAGS = new Set([
 ]);
 
 function printHelp() {
-  console.log('用法: node .dev-coach/scripts/progress.mjs <子命令> [参数] [--json] [--help]');
+  console.log('用法: node .dev-coach/scripts/progress.mjs <子命令> [参数] [--target <dir>] [--json] [--help]');
   console.log('管理 .dev-coach/config.json 初始配置与 .dev-coach/milestone-progress.json 里程碑实时进度。');
   console.log('');
   console.log('子命令:');
   console.log('  init-config      [--mode managed|stealth] [--category ui|non-ui] [--layout-style en|zh]');
+  console.log('                   [--scope-profile personal|internal|production]');
   console.log('                   [--command-style pinyin|en|both] [--agents cursor|codex|agents|组合]');
   console.log('                   [--manager true|false] [--sync wave|manual|off]');
-  console.log('                   [--project-name "..."] [--project-type new|existing] [--poll-ms <N>] [--json]');
-  console.log('  get-config       [--json]');
+  console.log('                   [--project-name "..."] [--project-type new|existing] [--poll-ms <N>] [--target <dir>] [--json]');
+  console.log('  get-config       [--target <dir>] [--json]');
   console.log('  init-milestone   --slug <slug> --id <M1> --title "<标题>" [--mode manager-nested|flat-fallback]');
-  console.log('                   [--fallback-reason "<原因>"] [--waves <N>] [--tasks-json <JSON>] [--json]');
+  console.log('                   [--fallback-reason "<原因>"] [--waves <N>] [--tasks-json <JSON>] [--target <dir>] [--json]');
   console.log('  update-task      --id <T1> --status <pending|in_progress|done|blocked> [--slug <slug>]');
-  console.log('                   [--owner <agent>] [--files <a,b|JSON>] [--notes "<说明>"] [--wave <N>] [--json]');
+  console.log('                   [--owner <agent>] [--files <a,b|JSON>] [--notes "<说明>"] [--wave <N>] [--target <dir>] [--json]');
   console.log('  subagent         --id <agentId> --role <coach-manager|coach-explorer|coach-worker|coach-verifier>');
-  console.log('                   --status <running|completed|failed|idle> [--slug <slug>] [--task-id <T1>] [--json]');
-  console.log('  checkpoint       --label "<说明>" [--slug <slug>] [--task-id <T1>] [--json]');
-  console.log('  alert            --level <info|warn|breaker> --message "<说明>" [--slug <slug>] [--json]');
-  console.log('  list-milestones  [--json]');
-  console.log('  switch-milestone --slug <slug> [--json]  (别名: resume-milestone)');
-  console.log('  status           [--slug <slug>] [--json]');
+  console.log('                   --status <running|completed|failed|idle> [--slug <slug>] [--task-id <T1>] [--target <dir>] [--json]');
+  console.log('  checkpoint       --label "<说明>" [--slug <slug>] [--task-id <T1>] [--target <dir>] [--json]');
+  console.log('  alert            --level <info|warn|breaker> --message "<说明>" [--slug <slug>] [--target <dir>] [--json]');
+  console.log('  record-cost      [--slug <slug>] [--tier S|M|L] [--metered-tokens <N>] [--estimated-turns <N>]');
+  console.log('                   [--rework-count <N>] [--rework-tokens <N>] [--rework-turns <N>] [--mode add|set] [--target <dir>] [--json]');
+  console.log('  list-milestones  [--target <dir>] [--json]');
+  console.log('  switch-milestone --slug <slug> [--target <dir>] [--json]  (别名: resume-milestone)');
+  console.log('  status           [--slug <slug>] [--target <dir>] [--json]');
 }
 
 function parseFlags(argv, allowedFlags) {
@@ -221,18 +261,19 @@ function buildCleanTomlStatements(raw) {
   return collectTomlStatements(lines).map((s) => s.text);
 }
 
-function detectCodexNesting() {
+function detectCodexNesting(targetRoot = process.cwd()) {
+  const { codexConfigPath } = resolveProgressPaths(targetRoot);
   const result = {
     maxDepth: null,
     maxConcurrentThreads: null,
     managerConfigured: false,
   };
-  if (!fs.existsSync(CODEX_CONFIG_PATH)) {
+  if (!fs.existsSync(codexConfigPath)) {
     return result;
   }
   let raw = '';
   try {
-    raw = fs.readFileSync(CODEX_CONFIG_PATH, 'utf8');
+    raw = fs.readFileSync(codexConfigPath, 'utf8');
   } catch {
     return result;
   }
@@ -340,8 +381,95 @@ function parseFilesFlag(raw) {
   return out;
 }
 
-function buildDefaultConfig() {
-  const state = readJsonSafe(STATE_PATH) || {};
+const DEFAULT_STEWARD_PROXY_BUDGET = Object.freeze({
+  maxTurns: 24,
+  maxFiles: 12,
+  maxChurnLines: 900,
+  maxRetries: 4,
+});
+
+function sanitizeRatio(val, fallback) {
+  return typeof val === 'number' && Number.isFinite(val) && val > 0 && val <= 1 ? val : fallback;
+}
+
+function sanitizePositiveIntVal(val, fallback) {
+  return Number.isInteger(val) && val >= 1 ? val : fallback;
+}
+
+function buildDefaultV2ConfigBlocks(targetRoot = process.cwd()) {
+  let projectId = null;
+  try {
+    projectId = resolveCanonicalProjectRoot(targetRoot).projectId;
+  } catch {
+    projectId = null;
+  }
+  return {
+    hub: {
+      enabled: true,
+      projectId,
+    },
+    pet: {
+      enabled: true,
+      persona: 'auto',
+    },
+    steward: {
+      enabled: true,
+      capacityWarnRatio: 0.7,
+      capacityHardRatio: 0.85,
+      maxRetryLoop: 3,
+      maxProxyBudget: { ...DEFAULT_STEWARD_PROXY_BUDGET },
+    },
+  };
+}
+
+function sanitizeV2ConfigBlocks(src, defaults, targetRoot = process.cwd()) {
+  const rawHub = src.hub && typeof src.hub === 'object' && !Array.isArray(src.hub) ? src.hub : {};
+  const rawPet = src.pet && typeof src.pet === 'object' && !Array.isArray(src.pet) ? src.pet : {};
+  const rawSteward =
+    src.steward && typeof src.steward === 'object' && !Array.isArray(src.steward) ? src.steward : {};
+  const rawBudget =
+    rawSteward.maxProxyBudget &&
+    typeof rawSteward.maxProxyBudget === 'object' &&
+    !Array.isArray(rawSteward.maxProxyBudget)
+      ? rawSteward.maxProxyBudget
+      : {};
+  const defBlocks = defaults && defaults.hub ? defaults : buildDefaultV2ConfigBlocks(targetRoot);
+  const defBudget = (defBlocks.steward && defBlocks.steward.maxProxyBudget) || DEFAULT_STEWARD_PROXY_BUDGET;
+
+  return {
+    hub: {
+      enabled: typeof rawHub.enabled === 'boolean' ? rawHub.enabled : defBlocks.hub.enabled,
+      projectId:
+        typeof rawHub.projectId === 'string' && rawHub.projectId.trim()
+          ? rawHub.projectId.trim()
+          : defBlocks.hub.projectId,
+    },
+    pet: {
+      enabled: typeof rawPet.enabled === 'boolean' ? rawPet.enabled : defBlocks.pet.enabled,
+      persona:
+        typeof rawPet.persona === 'string' && rawPet.persona.trim()
+          ? rawPet.persona.trim()
+          : defBlocks.pet.persona,
+    },
+    steward: {
+      enabled: typeof rawSteward.enabled === 'boolean' ? rawSteward.enabled : defBlocks.steward.enabled,
+      capacityWarnRatio: sanitizeRatio(rawSteward.capacityWarnRatio, defBlocks.steward.capacityWarnRatio),
+      capacityHardRatio: sanitizeRatio(rawSteward.capacityHardRatio, defBlocks.steward.capacityHardRatio),
+      maxRetryLoop: sanitizePositiveIntVal(rawSteward.maxRetryLoop, defBlocks.steward.maxRetryLoop),
+      maxProxyBudget: {
+        maxTurns: sanitizePositiveIntVal(rawBudget.maxTurns, defBudget.maxTurns),
+        maxFiles: sanitizePositiveIntVal(rawBudget.maxFiles, defBudget.maxFiles),
+        maxChurnLines: sanitizePositiveIntVal(rawBudget.maxChurnLines, defBudget.maxChurnLines),
+        maxRetries: sanitizePositiveIntVal(rawBudget.maxRetries, defBudget.maxRetries),
+      },
+    },
+  };
+}
+
+function buildDefaultConfig(targetRoot = process.cwd()) {
+  const { projectRoot, statePath } = resolveProgressPaths(targetRoot);
+  const state = readJsonSafe(statePath) || {};
+  const validAdaptersOrder = [...VALID_ADAPTERS];
   const stateMode = VALID_MODES.has(state.mode)
     ? state.mode
     : VALID_MODES.has(state.hostingMode)
@@ -352,63 +480,70 @@ function buildDefaultConfig() {
     typeof state.commandStyle === 'string' && VALID_COMMAND_STYLES.has(state.commandStyle.trim().toLowerCase())
       ? state.commandStyle.trim().toLowerCase()
       : DEFAULT_COMMAND_STYLE;
-  const stateAdapters = Array.isArray(state.adapters)
-    ? ['cursor', 'codex', 'agents'].filter((a) =>
-        state.adapters.map((x) => String(x).trim().toLowerCase()).filter((x) => VALID_ADAPTERS.has(x)).includes(a)
-      )
+  const stateAdaptersList = Array.isArray(state.adapters)
+    ? state.adapters.map((x) => String(x).trim().toLowerCase()).filter((x) => VALID_ADAPTERS.has(x))
     : [];
+  const stateAdapters = validAdaptersOrder.filter((a) => stateAdaptersList.includes(a));
   const defaultAdapters = stateAdapters.length > 0 ? stateAdapters : ['cursor', 'codex'];
+  const v2Blocks = buildDefaultV2ConfigBlocks(projectRoot);
   return {
     version: 1,
     initialized: false,
     mode: stateMode,
     projectName: typeof state.projectName === 'string' && state.projectName.trim()
       ? state.projectName.trim()
-      : path.basename(PROJECT_ROOT),
+      : path.basename(projectRoot),
     projectType: stateType,
     projectCategory: 'non-ui',
+    scopeProfile: DEFAULT_SCOPE_PROFILE,
     layoutStyle: DEFAULT_LAYOUT_STYLE,
     adapters: defaultAdapters,
     commandStyle: stateCommandStyle,
     managerEnabled: true,
     progressSync: 'wave',
     boardAutoPollMs: 2000,
-    codexNesting: detectCodexNesting(),
+    codexNesting: detectCodexNesting(projectRoot),
+    ...v2Blocks,
     updatedAt: null,
   };
 }
 
-function sanitizeConfig(raw, defaults = buildDefaultConfig()) {
+function sanitizeConfig(raw, defaults = null, targetRoot = process.cwd()) {
+  const resolvedDefaults = defaults || buildDefaultConfig(targetRoot);
   const src = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+  const validAdaptersOrder = [...VALID_ADAPTERS];
   const rawStyle = typeof src.commandStyle === 'string' ? src.commandStyle.trim().toLowerCase() : '';
   const rawLayoutStyle = typeof src.layoutStyle === 'string' ? src.layoutStyle.trim().toLowerCase() : '';
-  const rawAdapters = Array.isArray(src.adapters)
-    ? ['cursor', 'codex', 'agents'].filter((a) =>
-        src.adapters.map((x) => String(x).trim().toLowerCase()).filter((x) => VALID_ADAPTERS.has(x)).includes(a)
-      )
+  const rawScopeProfile = typeof src.scopeProfile === 'string' ? src.scopeProfile.trim().toLowerCase() : '';
+  const srcAdaptersList = Array.isArray(src.adapters)
+    ? src.adapters.map((x) => String(x).trim().toLowerCase()).filter((x) => VALID_ADAPTERS.has(x))
     : [];
+  const rawAdapters = validAdaptersOrder.filter((a) => srcAdaptersList.includes(a));
+  const v2Blocks = sanitizeV2ConfigBlocks(src, resolvedDefaults, targetRoot);
   return {
     version: 1,
-    initialized: typeof src.initialized === 'boolean' ? src.initialized : defaults.initialized,
-    mode: VALID_MODES.has(src.mode) ? src.mode : defaults.mode,
+    initialized: typeof src.initialized === 'boolean' ? src.initialized : resolvedDefaults.initialized,
+    mode: VALID_MODES.has(src.mode) ? src.mode : resolvedDefaults.mode,
     projectName:
       typeof src.projectName === 'string' && src.projectName.trim()
         ? src.projectName.trim()
-        : defaults.projectName,
-    projectType: VALID_PROJECT_TYPES.has(src.projectType) ? src.projectType : defaults.projectType,
-    projectCategory: VALID_CATEGORIES.has(src.projectCategory) ? src.projectCategory : defaults.projectCategory,
-    layoutStyle: VALID_LAYOUT_STYLES.has(rawLayoutStyle) ? rawLayoutStyle : defaults.layoutStyle,
-    adapters: rawAdapters.length > 0 ? rawAdapters : defaults.adapters,
-    commandStyle: VALID_COMMAND_STYLES.has(rawStyle) ? rawStyle : defaults.commandStyle,
+        : resolvedDefaults.projectName,
+    projectType: VALID_PROJECT_TYPES.has(src.projectType) ? src.projectType : resolvedDefaults.projectType,
+    projectCategory: VALID_CATEGORIES.has(src.projectCategory) ? src.projectCategory : resolvedDefaults.projectCategory,
+    scopeProfile: VALID_SCOPE_PROFILES.has(rawScopeProfile) ? rawScopeProfile : resolvedDefaults.scopeProfile,
+    layoutStyle: VALID_LAYOUT_STYLES.has(rawLayoutStyle) ? rawLayoutStyle : resolvedDefaults.layoutStyle,
+    adapters: rawAdapters.length > 0 ? rawAdapters : resolvedDefaults.adapters,
+    commandStyle: VALID_COMMAND_STYLES.has(rawStyle) ? rawStyle : resolvedDefaults.commandStyle,
     managerEnabled:
-      typeof src.managerEnabled === 'boolean' ? src.managerEnabled : defaults.managerEnabled,
-    progressSync: VALID_SYNC_MODES.has(src.progressSync) ? src.progressSync : defaults.progressSync,
+      typeof src.managerEnabled === 'boolean' ? src.managerEnabled : resolvedDefaults.managerEnabled,
+    progressSync: VALID_SYNC_MODES.has(src.progressSync) ? src.progressSync : resolvedDefaults.progressSync,
     boardAutoPollMs:
       Number.isInteger(src.boardAutoPollMs) && src.boardAutoPollMs > 0
         ? src.boardAutoPollMs
-        : defaults.boardAutoPollMs,
-    codexNesting: detectCodexNesting(),
-    updatedAt: typeof src.updatedAt === 'string' ? src.updatedAt : defaults.updatedAt,
+        : resolvedDefaults.boardAutoPollMs,
+    codexNesting: detectCodexNesting(targetRoot),
+    ...v2Blocks,
+    updatedAt: typeof src.updatedAt === 'string' ? src.updatedAt : resolvedDefaults.updatedAt,
   };
 }
 
@@ -428,37 +563,66 @@ function computeMilestoneStatus(tasks) {
   return 'planned';
 }
 
+function sanitizeCostMeta(raw) {
+  const src = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+  const tierRaw = typeof src.tier === 'string' ? src.tier.trim().toUpperCase() : '';
+  const tier = tierRaw === 'S' || tierRaw === 'M' || tierRaw === 'L' ? tierRaw : null;
+  const nonNegInt = (v) => (Number.isFinite(v) && v >= 0 ? Math.round(v) : 0);
+  return {
+    tier,
+    meteredTokens: nonNegInt(src.meteredTokens),
+    estimatedTurns: nonNegInt(src.estimatedTurns),
+    reworkCount: nonNegInt(src.reworkCount),
+    reworkTurns: nonNegInt(src.reworkTurns),
+    reworkTokens: nonNegInt(src.reworkTokens),
+    updatedAt: typeof src.updatedAt === 'string' ? src.updatedAt : null,
+  };
+}
+
+function parseNonNegInt(raw, flagName) {
+  const trimmed = String(raw).trim();
+  const parsed = Number.parseInt(trimmed, 10);
+  if (!Number.isInteger(parsed) || parsed < 0 || String(parsed) !== trimmed) {
+    throw new Error(`${flagName} 必须为非负整数`);
+  }
+  return parsed;
+}
+
 function sanitizeMilestoneDoc(parsed) {
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
   if (!Array.isArray(parsed.tasks)) parsed.tasks = [];
   if (!Array.isArray(parsed.subagents)) parsed.subagents = [];
   if (!Array.isArray(parsed.checkpoints)) parsed.checkpoints = [];
   if (!Array.isArray(parsed.alerts)) parsed.alerts = [];
+  parsed.costMeta = sanitizeCostMeta(parsed.costMeta);
   return parsed;
 }
 
-function milestonePathForSlug(slug) {
-  return path.join(MILESTONES_DIR, `${slug}.json`);
+function milestonePathForSlug(targetRoot, slug) {
+  const { milestonesDir } = resolveProgressPaths(targetRoot);
+  return path.join(milestonesDir, `${slug}.json`);
 }
 
-function readMilestoneOrFail() {
-  if (!fs.existsSync(MILESTONE_PATH)) {
+function readMilestoneOrFail(targetRoot) {
+  const { milestonePath } = resolveProgressPaths(targetRoot);
+  if (!fs.existsSync(milestonePath)) {
     throw new Error('尚未初始化里程碑进度（.dev-coach/milestone-progress.json 不存在），请先运行 init-milestone');
   }
-  const parsed = sanitizeMilestoneDoc(readJsonSafe(MILESTONE_PATH));
+  const parsed = sanitizeMilestoneDoc(readJsonSafe(milestonePath));
   if (!parsed) {
     throw new Error('.dev-coach/milestone-progress.json 格式无效，请重新运行 init-milestone');
   }
   return parsed;
 }
 
-function readMilestoneForSlug(explicitSlug) {
+function readMilestoneForSlug(targetRoot, explicitSlug) {
+  const { milestonePath } = resolveProgressPaths(targetRoot);
   if (explicitSlug !== undefined && explicitSlug !== null) {
     const slug = String(explicitSlug).trim();
     if (!isValidSlug(slug)) {
       throw new Error('--slug 不能为空，且必须以字母或数字开头，只能包含字母、数字、点、下划线或连字符（不能包含 ".." 或以 "." 结尾）');
     }
-    const bySlugPath = milestonePathForSlug(slug);
+    const bySlugPath = milestonePathForSlug(targetRoot, slug);
     if (fs.existsSync(bySlugPath)) {
       const parsed = sanitizeMilestoneDoc(readJsonSafe(bySlugPath));
       if (!parsed) {
@@ -466,43 +630,45 @@ function readMilestoneForSlug(explicitSlug) {
       }
       return parsed;
     }
-    if (fs.existsSync(MILESTONE_PATH)) {
-      const primary = sanitizeMilestoneDoc(readJsonSafe(MILESTONE_PATH));
+    if (fs.existsSync(milestonePath)) {
+      const primary = sanitizeMilestoneDoc(readJsonSafe(milestonePath));
       if (primary && primary.slug === slug) {
         return primary;
       }
     }
     throw new Error(`找不到里程碑 ${slug} 的进度文件（.dev-coach/milestones/${slug}.json 不存在）`);
   }
-  return readMilestoneOrFail();
+  return readMilestoneOrFail(targetRoot);
 }
 
-function writeMilestoneState(progressData, options = {}) {
+function writeMilestoneState(targetRoot, progressData, options = {}) {
+  const { milestonePath } = resolveProgressPaths(targetRoot);
   const { syncPrimaryIfMatches = false, forceSetPrimary = false } = options;
   if (progressData && typeof progressData.slug === 'string' && progressData.slug.trim()) {
-    writeJsonAtomic(milestonePathForSlug(progressData.slug.trim()), progressData);
+    writeJsonAtomic(milestonePathForSlug(targetRoot, progressData.slug.trim()), progressData);
   }
   if (forceSetPrimary) {
-    writeJsonAtomic(MILESTONE_PATH, progressData);
+    writeJsonAtomic(milestonePath, progressData);
     return;
   }
   if (syncPrimaryIfMatches) {
-    const currentPrimary = readJsonSafe(MILESTONE_PATH);
+    const currentPrimary = readJsonSafe(milestonePath);
     if (!currentPrimary || currentPrimary.slug === progressData.slug) {
-      writeJsonAtomic(MILESTONE_PATH, progressData);
+      writeJsonAtomic(milestonePath, progressData);
     }
   }
 }
 
-function listStoredMilestones() {
+function listStoredMilestones(targetRoot) {
+  const { milestonePath, milestonesDir } = resolveProgressPaths(targetRoot);
   const map = new Map();
-  const primary = sanitizeMilestoneDoc(readJsonSafe(MILESTONE_PATH));
+  const primary = sanitizeMilestoneDoc(readJsonSafe(milestonePath));
   const primarySlug = primary && typeof primary.slug === 'string' ? primary.slug : '';
 
-  if (fs.existsSync(MILESTONES_DIR)) {
-    for (const entry of fs.readdirSync(MILESTONES_DIR, { withFileTypes: true })) {
+  if (fs.existsSync(milestonesDir)) {
+    for (const entry of fs.readdirSync(milestonesDir, { withFileTypes: true })) {
       if (!entry.isFile() || !entry.name.endsWith('.json')) continue;
-      const parsed = sanitizeMilestoneDoc(readJsonSafe(path.join(MILESTONES_DIR, entry.name)));
+      const parsed = sanitizeMilestoneDoc(readJsonSafe(path.join(milestonesDir, entry.name)));
       if (parsed && parsed.slug) {
         map.set(parsed.slug, parsed);
       }
@@ -525,14 +691,16 @@ function listStoredMilestones() {
       currentWave: Number.isInteger(m.currentWave) ? m.currentWave : 1,
       totalWaves: Number.isInteger(m.totalWaves) ? m.totalWaves : 1,
       isCurrent: Boolean(primarySlug && m.slug === primarySlug),
+      costMeta: sanitizeCostMeta(m.costMeta),
       updatedAt: m.updatedAt || null,
     }));
 }
 
-function handleInitConfig(args) {
+function handleInitConfig(args, defaultTarget = process.cwd()) {
   const allowed = new Set([
     '--mode',
     '--category',
+    '--scope-profile',
     '--layout-style',
     '--agents',
     '--command-style',
@@ -541,6 +709,7 @@ function handleInitConfig(args) {
     '--project-name',
     '--project-type',
     '--poll-ms',
+    '--target',
   ]);
   const { opts, asJson, help, positional } = parseFlags(args, allowed);
   if (help) {
@@ -550,12 +719,22 @@ function handleInitConfig(args) {
   if (positional.length > 0) {
     throw new Error(`init-config 不接受位置参数: ${positional.join(' ')}`);
   }
+  const targetRoot = resolveValidatedTargetRoot(opts['--target'], defaultTarget);
+  const { configPath, stateLockPath } = resolveProgressPaths(targetRoot);
 
   if (opts['--mode'] !== undefined && !VALID_MODES.has(opts['--mode'])) {
     throw new Error('--mode 必须为 managed 或 stealth');
   }
   if (opts['--category'] !== undefined && !VALID_CATEGORIES.has(opts['--category'])) {
     throw new Error('--category 必须为 ui 或 non-ui');
+  }
+  let parsedScopeProfile;
+  if (opts['--scope-profile'] !== undefined) {
+    const normProfile = opts['--scope-profile'].trim().toLowerCase();
+    if (!VALID_SCOPE_PROFILES.has(normProfile)) {
+      throw new Error('--scope-profile 必须为 personal、internal 或 production');
+    }
+    parsedScopeProfile = normProfile;
   }
   let parsedLayoutStyle;
   if (opts['--layout-style'] !== undefined) {
@@ -591,12 +770,14 @@ function handleInitConfig(args) {
   const parsedPollMs =
     opts['--poll-ms'] !== undefined ? parsePositiveInt(opts['--poll-ms'], '--poll-ms') : undefined;
 
-  const config = withStateLock(STATE_LOCK_PATH, () => {
-    const defaults = buildDefaultConfig();
-    const base = sanitizeConfig(readJsonSafe(CONFIG_PATH), defaults);
+  const config = withStateLock(stateLockPath, () => {
+    const defaults = buildDefaultConfig(targetRoot);
+    const existingRaw = readJsonSafe(configPath);
+    const base = sanitizeConfig(existingRaw, defaults, targetRoot);
 
     if (opts['--mode'] !== undefined) base.mode = opts['--mode'];
     if (opts['--category'] !== undefined) base.projectCategory = opts['--category'];
+    if (parsedScopeProfile !== undefined) base.scopeProfile = parsedScopeProfile;
     if (parsedLayoutStyle !== undefined) base.layoutStyle = parsedLayoutStyle;
     if (parsedAdapters !== undefined) base.adapters = parsedAdapters;
     if (parsedCommandStyle !== undefined) base.commandStyle = parsedCommandStyle;
@@ -613,6 +794,7 @@ function handleInitConfig(args) {
       projectName: base.projectName,
       projectType: base.projectType,
       projectCategory: base.projectCategory,
+      scopeProfile: VALID_SCOPE_PROFILES.has(base.scopeProfile) ? base.scopeProfile : DEFAULT_SCOPE_PROFILE,
       layoutStyle: base.layoutStyle,
       adapters: base.adapters,
       commandStyle: base.commandStyle,
@@ -620,17 +802,27 @@ function handleInitConfig(args) {
       progressSync: base.progressSync,
       boardAutoPollMs:
         Number.isInteger(base.boardAutoPollMs) && base.boardAutoPollMs > 0 ? base.boardAutoPollMs : 2000,
-      codexNesting: detectCodexNesting(),
+      codexNesting: detectCodexNesting(targetRoot),
+      hub: base.hub,
+      ...(existingRaw && existingRaw.pet ? { pet: base.pet } : {}),
+      ...(existingRaw && existingRaw.steward ? { steward: base.steward } : {}),
       updatedAt: new Date().toISOString(),
     };
 
-    writeJsonAtomic(CONFIG_PATH, nextConfig);
+    writeJsonAtomic(configPath, nextConfig);
     return nextConfig;
   });
 
+  tryRegisterProject(targetRoot, {
+    name: config.projectName,
+    mode: config.mode,
+    category: config.projectCategory,
+    adapters: config.adapters,
+  });
+
   const adapterSync =
-    parsedAdapters !== undefined ? syncProjectAdapters(PROJECT_ROOT, parsedAdapters) : null;
-  const commandStyleSync = syncProjectCommandStyle(PROJECT_ROOT, config.commandStyle, {
+    parsedAdapters !== undefined ? syncProjectAdapters(targetRoot, parsedAdapters) : null;
+  const commandStyleSync = syncProjectCommandStyle(targetRoot, config.commandStyle, {
     adapters: config.adapters,
   });
   const activeCommands = commandStyleSync.activeCommands || getActiveCommandNames(config.commandStyle);
@@ -652,7 +844,7 @@ function handleInitConfig(args) {
     );
   } else {
     console.log(`✅ 已保存 Dev Coach 配置 (.dev-coach/config.json)`);
-    console.log(`- 项目: ${config.projectName} (${config.projectType}, ${config.projectCategory})`);
+    console.log(`- 项目: ${config.projectName} (${config.projectType}, ${config.projectCategory}, 画像: ${config.scopeProfile})`);
     console.log(`- 模式: ${config.mode} | 适配端: ${config.adapters.join(', ')} | 指令风格: ${config.commandStyle} | 里程碑管理分身: ${config.managerEnabled ? '开启' : '关闭'} | 同步: ${config.progressSync}`);
     if (adapterSync && adapterSync.removed.length > 0) {
       console.log(`- 已清理未使用端文件: ${adapterSync.removed.length} 项`);
@@ -666,8 +858,8 @@ function handleInitConfig(args) {
   }
 }
 
-function handleGetConfig(args) {
-  const { asJson, help, positional } = parseFlags(args, new Set());
+function handleGetConfig(args, defaultTarget = process.cwd()) {
+  const { opts, asJson, help, positional } = parseFlags(args, new Set(['--target']));
   if (help) {
     printHelp();
     return;
@@ -676,20 +868,22 @@ function handleGetConfig(args) {
     throw new Error(`get-config 不接受位置参数: ${positional.join(' ')}`);
   }
 
-  const existing = readJsonSafe(CONFIG_PATH);
+  const targetRoot = resolveValidatedTargetRoot(opts['--target'], defaultTarget);
+  const { configPath } = resolveProgressPaths(targetRoot);
+  const existing = readJsonSafe(configPath);
   const exists = Boolean(existing);
-  const config = exists ? sanitizeConfig(existing) : buildDefaultConfig();
+  const config = exists ? sanitizeConfig(existing, null, targetRoot) : buildDefaultConfig(targetRoot);
 
   if (asJson) {
     console.log(JSON.stringify({ ok: true, exists, ...config }, null, 2));
   } else if (!exists) {
     console.log('ℹ️ 尚未创建 .dev-coach/config.json（将显示默认配置；可运行 /dc-init 或 init-config 初始化）。');
   } else {
-    console.log(`✅ 当前配置 (${config.projectName})：mode=${config.mode}, category=${config.projectCategory}, style=${config.commandStyle}, manager=${config.managerEnabled}, sync=${config.progressSync}`);
+    console.log(`✅ 当前配置 (${config.projectName})：mode=${config.mode}, category=${config.projectCategory}, scopeProfile=${config.scopeProfile}, style=${config.commandStyle}, manager=${config.managerEnabled}, sync=${config.progressSync}`);
   }
 }
 
-function handleInitMilestone(args) {
+function handleInitMilestone(args, defaultTarget = process.cwd()) {
   const allowed = new Set([
     '--slug',
     '--id',
@@ -698,6 +892,8 @@ function handleInitMilestone(args) {
     '--fallback-reason',
     '--waves',
     '--tasks-json',
+    '--tier',
+    '--target',
   ]);
   const { opts, asJson, help, positional } = parseFlags(args, allowed);
   if (help) {
@@ -707,6 +903,8 @@ function handleInitMilestone(args) {
   if (positional.length > 0) {
     throw new Error(`init-milestone 不接受位置参数: ${positional.join(' ')}`);
   }
+  const targetRoot = resolveValidatedTargetRoot(opts['--target'], defaultTarget);
+  const { devCoachDir, milestonePath, stateLockPath } = resolveProgressPaths(targetRoot);
 
   const slug = (opts['--slug'] || '').trim();
   if (!isValidSlug(slug)) {
@@ -726,6 +924,14 @@ function handleInitMilestone(args) {
     throw new Error('--mode 必须为 manager-nested 或 flat-fallback');
   }
   const fallbackReason = (opts['--fallback-reason'] || '').trim();
+  let initialTier = null;
+  if (opts['--tier'] !== undefined) {
+    const t = opts['--tier'].trim().toUpperCase();
+    if (t !== 'S' && t !== 'M' && t !== 'L') {
+      throw new Error('--tier 必须为 S、M 或 L');
+    }
+    initialTier = t;
+  }
 
   let tasks = [];
   if (opts['--tasks-json'] !== undefined) {
@@ -784,18 +990,34 @@ function handleInitMilestone(args) {
   }
 
   let baseCommit = '';
-  const inside = tryGit(PROJECT_ROOT, ['rev-parse', '--is-inside-work-tree']);
+  const inside = tryGit(targetRoot, ['rev-parse', '--is-inside-work-tree']);
   if (inside.ok && inside.out.trim() === 'true') {
-    const headRes = tryGit(PROJECT_ROOT, ['rev-parse', '--verify', 'HEAD']);
+    const headRes = tryGit(targetRoot, ['rev-parse', '--verify', 'HEAD']);
     if (headRes.ok && headRes.out.trim()) {
       baseCommit = headRes.out.trim();
     }
   }
 
-  const progress = withStateLock(STATE_LOCK_PATH, () => {
-    const existingPrimary = sanitizeMilestoneDoc(readJsonSafe(MILESTONE_PATH));
+  const progress = withStateLock(stateLockPath, () => {
+    const existingPrimary = sanitizeMilestoneDoc(readJsonSafe(milestonePath));
     if (existingPrimary && existingPrimary.slug && existingPrimary.slug !== slug) {
-      writeJsonAtomic(milestonePathForSlug(existingPrimary.slug), existingPrimary);
+      const rawStewardState = readJsonSafe(path.join(devCoachDir, 'steward-state.json'));
+      if (rawStewardState && typeof rawStewardState === 'object') {
+        const cm = sanitizeCostMeta(existingPrimary.costMeta);
+        const rw = rawStewardState.reworkAttribution || rawStewardState.reworkStats || {};
+        if (Number.isFinite(rw.reworkCount)) cm.reworkCount = Math.max(cm.reworkCount, Math.round(rw.reworkCount));
+        if (Number.isFinite(rw.reworkTurns)) cm.reworkTurns = Math.max(cm.reworkTurns, Math.round(rw.reworkTurns));
+        if (Number.isFinite(rw.reworkTokens)) cm.reworkTokens = Math.max(cm.reworkTokens, Math.round(rw.reworkTokens));
+        if (rawStewardState.meteredMetrics && Number.isFinite(rawStewardState.meteredMetrics.tokensUsed)) {
+          cm.meteredTokens = Math.max(cm.meteredTokens, Math.round(rawStewardState.meteredMetrics.tokensUsed));
+        }
+        if (rawStewardState.proxyMetrics && Number.isFinite(rawStewardState.proxyMetrics.turns)) {
+          cm.estimatedTurns = Math.max(cm.estimatedTurns, Math.round(rawStewardState.proxyMetrics.turns));
+        }
+        cm.updatedAt = new Date().toISOString();
+        existingPrimary.costMeta = cm;
+      }
+      writeJsonAtomic(milestonePathForSlug(targetRoot, existingPrimary.slug), existingPrimary);
     }
 
     const nextProgress = {
@@ -814,9 +1036,10 @@ function handleInitMilestone(args) {
       subagents: [],
       checkpoints: [],
       alerts: [],
+      costMeta: sanitizeCostMeta({ tier: initialTier, updatedAt: new Date().toISOString() }),
       updatedAt: new Date().toISOString(),
     };
-    writeMilestoneState(nextProgress, { forceSetPrimary: true });
+    writeMilestoneState(targetRoot, nextProgress, { forceSetPrimary: true });
     return nextProgress;
   });
 
@@ -827,8 +1050,8 @@ function handleInitMilestone(args) {
   }
 }
 
-function handleUpdateTask(args) {
-  const allowed = new Set(['--id', '--status', '--owner', '--files', '--notes', '--wave', '--slug']);
+function handleUpdateTask(args, defaultTarget = process.cwd()) {
+  const allowed = new Set(['--id', '--status', '--owner', '--files', '--notes', '--wave', '--slug', '--target']);
   const { opts, asJson, help, positional } = parseFlags(args, allowed);
   if (help) {
     printHelp();
@@ -837,6 +1060,8 @@ function handleUpdateTask(args) {
   if (positional.length > 0) {
     throw new Error(`update-task 不接受位置参数: ${positional.join(' ')}`);
   }
+  const targetRoot = resolveValidatedTargetRoot(opts['--target'], defaultTarget);
+  const { stateLockPath } = resolveProgressPaths(targetRoot);
 
   const id = (opts['--id'] || '').trim();
   if (!id) throw new Error('--id 必填');
@@ -849,8 +1074,8 @@ function handleUpdateTask(args) {
   const parsedFiles = opts['--files'] !== undefined ? parseFilesFlag(opts['--files']) : undefined;
   const targetSlug = opts['--slug'];
 
-  const { progress, task } = withStateLock(STATE_LOCK_PATH, () => {
-    const currentProgress = readMilestoneForSlug(targetSlug);
+  const { progress, task } = withStateLock(stateLockPath, () => {
+    const currentProgress = readMilestoneForSlug(targetRoot, targetSlug);
     const targetTask = currentProgress.tasks.find((t) => t && t.id === id);
     if (!targetTask) {
       throw new Error(`找不到任务 ${id}`);
@@ -896,7 +1121,7 @@ function handleUpdateTask(args) {
     currentProgress.status = computeMilestoneStatus(currentProgress.tasks);
     currentProgress.updatedAt = new Date().toISOString();
 
-    writeMilestoneState(currentProgress, {
+    writeMilestoneState(targetRoot, currentProgress, {
       syncPrimaryIfMatches: true,
       forceSetPrimary: !targetSlug,
     });
@@ -910,8 +1135,8 @@ function handleUpdateTask(args) {
   }
 }
 
-function handleSubagent(args) {
-  const allowed = new Set(['--id', '--role', '--status', '--task-id', '--slug']);
+function handleSubagent(args, defaultTarget = process.cwd()) {
+  const allowed = new Set(['--id', '--role', '--status', '--task-id', '--slug', '--target']);
   const { opts, asJson, help, positional } = parseFlags(args, allowed);
   if (help) {
     printHelp();
@@ -920,6 +1145,8 @@ function handleSubagent(args) {
   if (positional.length > 0) {
     throw new Error(`subagent 不接受位置参数: ${positional.join(' ')}`);
   }
+  const targetRoot = resolveValidatedTargetRoot(opts['--target'], defaultTarget);
+  const { stateLockPath } = resolveProgressPaths(targetRoot);
 
   const id = (opts['--id'] || '').trim();
   if (!id) throw new Error('--id 必填');
@@ -934,8 +1161,8 @@ function handleSubagent(args) {
   const taskId = opts['--task-id'] !== undefined ? opts['--task-id'].trim() : '';
   const targetSlug = opts['--slug'];
 
-  const progress = withStateLock(STATE_LOCK_PATH, () => {
-    const currentProgress = readMilestoneForSlug(targetSlug);
+  const progress = withStateLock(stateLockPath, () => {
+    const currentProgress = readMilestoneForSlug(targetRoot, targetSlug);
     const now = new Date().toISOString();
 
     const existing = currentProgress.subagents.find((a) => a && a.id === id);
@@ -955,7 +1182,7 @@ function handleSubagent(args) {
     }
     currentProgress.updatedAt = now;
 
-    writeMilestoneState(currentProgress, {
+    writeMilestoneState(targetRoot, currentProgress, {
       syncPrimaryIfMatches: true,
       forceSetPrimary: !targetSlug,
     });
@@ -969,8 +1196,8 @@ function handleSubagent(args) {
   }
 }
 
-function handleCheckpoint(args) {
-  const allowed = new Set(['--label', '--task-id', '--slug']);
+function handleCheckpoint(args, defaultTarget = process.cwd()) {
+  const allowed = new Set(['--label', '--task-id', '--slug', '--target']);
   const { opts, asJson, help, positional } = parseFlags(args, allowed);
   if (help) {
     printHelp();
@@ -979,14 +1206,16 @@ function handleCheckpoint(args) {
   if (positional.length > 0) {
     throw new Error(`checkpoint 不接受位置参数: ${positional.join(' ')}`);
   }
+  const targetRoot = resolveValidatedTargetRoot(opts['--target'], defaultTarget);
+  const { stateLockPath } = resolveProgressPaths(targetRoot);
 
   const label = (opts['--label'] || '').trim();
   if (!label) throw new Error('--label 必填');
   const taskId = opts['--task-id'] !== undefined ? opts['--task-id'].trim() : '';
   const targetSlug = opts['--slug'];
 
-  const { progress, entry } = withStateLock(STATE_LOCK_PATH, () => {
-    const currentProgress = readMilestoneForSlug(targetSlug);
+  const { progress, entry } = withStateLock(stateLockPath, () => {
+    const currentProgress = readMilestoneForSlug(targetRoot, targetSlug);
     const now = new Date().toISOString();
     const cpEntry = {
       label,
@@ -996,7 +1225,7 @@ function handleCheckpoint(args) {
     currentProgress.checkpoints.push(cpEntry);
     currentProgress.updatedAt = now;
 
-    writeMilestoneState(currentProgress, {
+    writeMilestoneState(targetRoot, currentProgress, {
       syncPrimaryIfMatches: true,
       forceSetPrimary: !targetSlug,
     });
@@ -1010,8 +1239,8 @@ function handleCheckpoint(args) {
   }
 }
 
-function handleAlert(args) {
-  const allowed = new Set(['--level', '--message', '--slug']);
+function handleAlert(args, defaultTarget = process.cwd()) {
+  const allowed = new Set(['--level', '--message', '--slug', '--target']);
   const { opts, asJson, help, positional } = parseFlags(args, allowed);
   if (help) {
     printHelp();
@@ -1020,6 +1249,8 @@ function handleAlert(args) {
   if (positional.length > 0) {
     throw new Error(`alert 不接受位置参数: ${positional.join(' ')}`);
   }
+  const targetRoot = resolveValidatedTargetRoot(opts['--target'], defaultTarget);
+  const { stateLockPath } = resolveProgressPaths(targetRoot);
 
   const level = (opts['--level'] || '').trim();
   if (!VALID_ALERT_LEVELS.has(level)) {
@@ -1029,8 +1260,8 @@ function handleAlert(args) {
   if (!message) throw new Error('--message 必填');
   const targetSlug = opts['--slug'];
 
-  const { progress, entry } = withStateLock(STATE_LOCK_PATH, () => {
-    const currentProgress = readMilestoneForSlug(targetSlug);
+  const { progress, entry } = withStateLock(stateLockPath, () => {
+    const currentProgress = readMilestoneForSlug(targetRoot, targetSlug);
     const now = new Date().toISOString();
     const alertEntry = {
       level,
@@ -1038,9 +1269,15 @@ function handleAlert(args) {
       createdAt: now,
     };
     currentProgress.alerts.push(alertEntry);
+    if (level === 'breaker') {
+      const cm = sanitizeCostMeta(currentProgress.costMeta);
+      cm.reworkCount += 1;
+      cm.updatedAt = now;
+      currentProgress.costMeta = cm;
+    }
     currentProgress.updatedAt = now;
 
-    writeMilestoneState(currentProgress, {
+    writeMilestoneState(targetRoot, currentProgress, {
       syncPrimaryIfMatches: true,
       forceSetPrimary: !targetSlug,
     });
@@ -1054,8 +1291,94 @@ function handleAlert(args) {
   }
 }
 
-function handleListMilestones(args) {
-  const { asJson, help, positional } = parseFlags(args, new Set());
+function handleRecordCost(args, defaultTarget = process.cwd()) {
+  const allowed = new Set([
+    '--slug',
+    '--tier',
+    '--metered-tokens',
+    '--estimated-turns',
+    '--rework-count',
+    '--rework-tokens',
+    '--rework-turns',
+    '--mode',
+    '--target',
+  ]);
+  const { opts, asJson, help, positional } = parseFlags(args, allowed);
+  if (help) {
+    printHelp();
+    return;
+  }
+  if (positional.length > 0) {
+    throw new Error(`record-cost 不接受位置参数: ${positional.join(' ')}`);
+  }
+  const targetRoot = resolveValidatedTargetRoot(opts['--target'], defaultTarget);
+  const { stateLockPath } = resolveProgressPaths(targetRoot);
+
+  let tierOpt = null;
+  if (opts['--tier'] !== undefined) {
+    const t = opts['--tier'].trim().toUpperCase();
+    if (t !== 'S' && t !== 'M' && t !== 'L') {
+      throw new Error('--tier 必须为 S、M 或 L');
+    }
+    tierOpt = t;
+  }
+  const modeOpt = opts['--mode'] !== undefined ? opts['--mode'].trim().toLowerCase() : 'add';
+  if (modeOpt !== 'add' && modeOpt !== 'set') {
+    throw new Error('--mode 必须为 add 或 set');
+  }
+  const meteredTokensVal =
+    opts['--metered-tokens'] !== undefined ? parseNonNegInt(opts['--metered-tokens'], '--metered-tokens') : undefined;
+  const estimatedTurnsVal =
+    opts['--estimated-turns'] !== undefined ? parseNonNegInt(opts['--estimated-turns'], '--estimated-turns') : undefined;
+  const reworkCountVal =
+    opts['--rework-count'] !== undefined ? parseNonNegInt(opts['--rework-count'], '--rework-count') : undefined;
+  const reworkTokensVal =
+    opts['--rework-tokens'] !== undefined ? parseNonNegInt(opts['--rework-tokens'], '--rework-tokens') : undefined;
+  const reworkTurnsVal =
+    opts['--rework-turns'] !== undefined ? parseNonNegInt(opts['--rework-turns'], '--rework-turns') : undefined;
+
+  const targetSlug = opts['--slug'];
+  const { progress, costMeta } = withStateLock(stateLockPath, () => {
+    const currentProgress = readMilestoneForSlug(targetRoot, targetSlug);
+    const cm = sanitizeCostMeta(currentProgress.costMeta);
+    const now = new Date().toISOString();
+
+    if (tierOpt !== null) cm.tier = tierOpt;
+    if (modeOpt === 'set') {
+      if (meteredTokensVal !== undefined) cm.meteredTokens = meteredTokensVal;
+      if (estimatedTurnsVal !== undefined) cm.estimatedTurns = estimatedTurnsVal;
+      if (reworkCountVal !== undefined) cm.reworkCount = reworkCountVal;
+      if (reworkTokensVal !== undefined) cm.reworkTokens = reworkTokensVal;
+      if (reworkTurnsVal !== undefined) cm.reworkTurns = reworkTurnsVal;
+    } else {
+      if (meteredTokensVal !== undefined) cm.meteredTokens += meteredTokensVal;
+      if (estimatedTurnsVal !== undefined) cm.estimatedTurns += estimatedTurnsVal;
+      if (reworkCountVal !== undefined) cm.reworkCount += reworkCountVal;
+      if (reworkTokensVal !== undefined) cm.reworkTokens += reworkTokensVal;
+      if (reworkTurnsVal !== undefined) cm.reworkTurns += reworkTurnsVal;
+    }
+    cm.updatedAt = now;
+    currentProgress.costMeta = cm;
+    currentProgress.updatedAt = now;
+
+    writeMilestoneState(targetRoot, currentProgress, {
+      syncPrimaryIfMatches: true,
+      forceSetPrimary: !targetSlug,
+    });
+    return { progress: currentProgress, costMeta: cm };
+  });
+
+  if (asJson) {
+    console.log(JSON.stringify({ ok: true, slug: progress.slug, costMeta, ...progress }, null, 2));
+  } else {
+    console.log(
+      `✅ 已记录里程碑 [${progress.slug}] 成本元数据 | 分级: ${costMeta.tier || '-'} | meteredTokens: ${costMeta.meteredTokens} | estimatedTurns: ${costMeta.estimatedTurns} | reworkCount: ${costMeta.reworkCount}`
+    );
+  }
+}
+
+function handleListMilestones(args, defaultTarget = process.cwd()) {
+  const { opts, asJson, help, positional } = parseFlags(args, new Set(['--target']));
   if (help) {
     printHelp();
     return;
@@ -1063,8 +1386,9 @@ function handleListMilestones(args) {
   if (positional.length > 0) {
     throw new Error(`list-milestones 不接受位置参数: ${positional.join(' ')}`);
   }
+  const targetRoot = resolveValidatedTargetRoot(opts['--target'], defaultTarget);
 
-  const milestones = listStoredMilestones();
+  const milestones = listStoredMilestones(targetRoot);
   const current = milestones.find((m) => m.isCurrent) || null;
   const payload = {
     ok: true,
@@ -1085,8 +1409,173 @@ function handleListMilestones(args) {
   }
 }
 
-function handleSwitchMilestone(args) {
-  const allowed = new Set(['--slug']);
+function triggerMilestoneSwitchHandoff(targetRoot, targetSlug, fromSlug, otherInProgressMilestones) {
+  const { projectRoot, devCoachDir, configPath, milestonePath } = resolveProgressPaths(targetRoot);
+  let canon;
+  try {
+    canon = resolveCanonicalProjectRoot(projectRoot);
+  } catch {
+    canon = { projectId: '', worktreeId: null, isMainWorktree: true };
+  }
+  const rawConfig = readJsonSafe(configPath);
+  const stewardStatePath = path.join(devCoachDir, 'steward-state.json');
+  const stewardInboxPath = path.join(devCoachDir, 'steward-inbox.json');
+  const stewardInboxMdPath = path.join(devCoachDir, 'steward-inbox.md');
+
+  const sourceSlug = fromSlug || otherInProgressMilestones[0]?.slug || targetSlug;
+  const sourceMilestone =
+    sanitizeMilestoneDoc(readJsonSafe(milestonePathForSlug(projectRoot, sourceSlug))) ||
+    sanitizeMilestoneDoc(readJsonSafe(milestonePath));
+
+  const completedTasks = [];
+  const remainingTasks = [];
+  const verifiedFiles = [];
+  if (sourceMilestone && Array.isArray(sourceMilestone.tasks)) {
+    for (const t of sourceMilestone.tasks) {
+      if (!t) continue;
+      const label = `${t.id || 'T'}: ${t.title || ''}`.trim();
+      if (t.status === 'done') completedTasks.push(label);
+      else remainingTasks.push(label);
+      if (Array.isArray(t.files)) {
+        for (const f of t.files) {
+          if (typeof f === 'string' && !verifiedFiles.includes(f)) verifiedFiles.push(f);
+        }
+      }
+    }
+  }
+
+  const curState = normalizeStewardState(readJsonSafe(stewardStatePath), {
+    projectId: canon.projectId,
+    worktreeId: canon.isMainWorktree ? null : canon.worktreeId,
+    config: rawConfig,
+  });
+
+  const waveInfo = sourceMilestone
+    ? `Wave ${sourceMilestone.currentWave || 1}/${sourceMilestone.totalWaves || 1} (${sourceMilestone.completionPercent || 0}%)`
+    : '里程碑切换交接';
+
+  const doc = buildHandoffDocument({
+    slug: sourceSlug,
+    projectName: (rawConfig && rawConfig.projectName) || path.basename(projectRoot),
+    purityState: curState.purityState,
+    waveInfo,
+    completedTasks,
+    remainingTasks,
+    verifiedFiles,
+    nextCommand: `node .dev-coach/scripts/progress.mjs status --slug ${targetSlug} --json`,
+    reason: `切换里程碑 (${sourceSlug} -> ${targetSlug})，存在其他进行中里程碑`,
+  });
+
+  const safeSlug = String(sourceSlug || 'workspace').replace(/[^a-zA-Z0-9._-]/g, '-');
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+  const relHandoffPath = `.dev-coach/handoffs/${safeSlug}-${stamp}.md`;
+  const absHandoffPath = path.join(projectRoot, relHandoffPath);
+  fs.mkdirSync(path.dirname(absHandoffPath), { recursive: true });
+  fs.writeFileSync(absHandoffPath, doc.markdown, 'utf8');
+
+  const evalRes = evaluateStewardEvent(
+    {
+      eventId: `evt_ms_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+      schemaVersion: 2,
+      timestamp: new Date().toISOString(),
+      projectId: canon.projectId,
+      workspaceRoot: canon.canonicalPath || projectRoot,
+      worktreePath: canon.worktreeRoot || projectRoot,
+      agentType: 'agents-generic',
+      sessionId: curState.sessionId || 'cli-session',
+      sourceTier: 'git_fs_probe',
+      eventType: 'session.idle',
+      payload: {
+        slug: sourceSlug,
+        switchedTo: targetSlug,
+        otherInProgressCount: otherInProgressMilestones.length,
+      },
+      sanitized: true,
+    },
+    curState,
+    {
+      projectRoot,
+      projectId: canon.projectId,
+      worktreeId: canon.isMainWorktree ? null : canon.worktreeId,
+      config: rawConfig,
+      activeSlug: sourceSlug,
+      handoffTrigger: `switch_milestone (${sourceSlug} -> ${targetSlug})`,
+    }
+  );
+
+  evalRes.nextState.latestHandoffPath = relHandoffPath;
+  for (const card of evalRes.guidanceCards) {
+    if (card.guardId === 'G4_SESSION_HANDOFF') {
+      card.resumePrompt = doc.starterPrompt;
+      card.metadata = {
+        ...(card.metadata || {}),
+        handoffPath: relHandoffPath,
+        switchedTo: targetSlug,
+        otherInProgressMilestones: otherInProgressMilestones.map((m) => m.slug),
+      };
+    }
+  }
+  writeJsonAtomic(stewardStatePath, evalRes.nextState);
+
+  if (evalRes.guidanceCards.length > 0) {
+    const existingInbox = readJsonSafe(stewardInboxPath) || {
+      schemaVersion: STEWARD_SCHEMA_VERSION,
+      projectId: canon.projectId,
+      worktreeId: canon.isMainWorktree ? null : canon.worktreeId,
+      pending: [],
+    };
+    const pending = Array.isArray(existingInbox.pending) ? existingInbox.pending.slice() : [];
+    for (const card of evalRes.guidanceCards) {
+      if (!card || !card.guidanceId) continue;
+      const idx = pending.findIndex((c) => c && c.guidanceId === card.guidanceId);
+      if (idx >= 0) pending[idx] = card;
+      else pending.push(card);
+    }
+    const nextInbox = {
+      schemaVersion: STEWARD_SCHEMA_VERSION,
+      projectId: existingInbox.projectId || canon.projectId,
+      worktreeId: existingInbox.worktreeId ?? (canon.isMainWorktree ? null : canon.worktreeId),
+      pending: pending.slice(-50),
+    };
+    writeJsonAtomic(stewardInboxPath, nextInbox);
+
+    const activePending = nextInbox.pending.filter((c) => c && c.status !== 'resolved');
+    const mdLines = [
+      '# Dev Coach Context Steward Inbox',
+      '',
+      `- projectId: ${nextInbox.projectId || 'unknown'}`,
+      `- pendingCount: ${activePending.length}`,
+      '',
+    ];
+    for (const c of activePending) {
+      mdLines.push(`## [${c.severity || 'info'}] ${c.title || c.guardId}`);
+      mdLines.push(`- guidanceId: ${c.guidanceId}`);
+      mdLines.push(`- guardId: ${c.guardId}`);
+      if (c.plainReason) mdLines.push(`- reason: ${c.plainReason}`);
+      if (c.resumePrompt) mdLines.push(`- resumePrompt: ${c.resumePrompt}`);
+      mdLines.push('');
+    }
+    fs.writeFileSync(stewardInboxMdPath, mdLines.join('\n'), 'utf8');
+  }
+
+  const petState = derivePetState(evalRes.nextState, evalRes.guidanceCards);
+  if (canon.projectId) {
+    tryUpdatePetState(canon.projectId, { state: petState }, { bestEffort: true });
+  }
+
+  return {
+    triggered: true,
+    guardId: 'G4_SESSION_HANDOFF',
+    fromSlug: sourceSlug,
+    toSlug: targetSlug,
+    handoffPath: relHandoffPath,
+    starterPrompt: doc.starterPrompt,
+    otherInProgressSlugs: otherInProgressMilestones.map((m) => m.slug),
+  };
+}
+
+function handleSwitchMilestone(args, defaultTarget = process.cwd()) {
+  const allowed = new Set(['--slug', '--target']);
   const { opts, asJson, help, positional } = parseFlags(args, allowed);
   if (help) {
     printHelp();
@@ -1095,31 +1584,75 @@ function handleSwitchMilestone(args) {
   if (positional.length > 0) {
     throw new Error(`switch-milestone 不接受位置参数: ${positional.join(' ')}`);
   }
+  const targetRoot = resolveValidatedTargetRoot(opts['--target'], defaultTarget);
+  const { devCoachDir, milestonePath, stateLockPath } = resolveProgressPaths(targetRoot);
   const slug = (opts['--slug'] || '').trim();
   if (!isValidSlug(slug)) {
     throw new Error('--slug 必填，且必须以字母或数字开头，只能包含字母、数字、点、下划线或连字符（不能包含 ".." 或以 "." 结尾）');
   }
 
-  const switched = withStateLock(STATE_LOCK_PATH, () => {
-    const existingPrimary = sanitizeMilestoneDoc(readJsonSafe(MILESTONE_PATH));
+  const { switched, handoff } = withStateLock(stateLockPath, () => {
+    const existingPrimary = sanitizeMilestoneDoc(readJsonSafe(milestonePath));
+    const prevSlug = existingPrimary && existingPrimary.slug && existingPrimary.slug !== slug
+      ? existingPrimary.slug
+      : '';
     if (existingPrimary && existingPrimary.slug && existingPrimary.slug !== slug) {
-      writeJsonAtomic(milestonePathForSlug(existingPrimary.slug), existingPrimary);
+      const rawStewardState = readJsonSafe(path.join(devCoachDir, 'steward-state.json'));
+      if (rawStewardState && typeof rawStewardState === 'object') {
+        const cm = sanitizeCostMeta(existingPrimary.costMeta);
+        const rw = rawStewardState.reworkAttribution || rawStewardState.reworkStats || {};
+        if (Number.isFinite(rw.reworkCount)) cm.reworkCount = Math.max(cm.reworkCount, Math.round(rw.reworkCount));
+        if (Number.isFinite(rw.reworkTurns)) cm.reworkTurns = Math.max(cm.reworkTurns, Math.round(rw.reworkTurns));
+        if (Number.isFinite(rw.reworkTokens)) cm.reworkTokens = Math.max(cm.reworkTokens, Math.round(rw.reworkTokens));
+        if (rawStewardState.meteredMetrics && Number.isFinite(rawStewardState.meteredMetrics.tokensUsed)) {
+          cm.meteredTokens = Math.max(cm.meteredTokens, Math.round(rawStewardState.meteredMetrics.tokensUsed));
+        }
+        if (rawStewardState.proxyMetrics && Number.isFinite(rawStewardState.proxyMetrics.turns)) {
+          cm.estimatedTurns = Math.max(cm.estimatedTurns, Math.round(rawStewardState.proxyMetrics.turns));
+        }
+        cm.updatedAt = new Date().toISOString();
+        existingPrimary.costMeta = cm;
+      }
+      writeJsonAtomic(milestonePathForSlug(targetRoot, existingPrimary.slug), existingPrimary);
     }
-    const target = readMilestoneForSlug(slug);
+    const target = readMilestoneForSlug(targetRoot, slug);
     target.updatedAt = new Date().toISOString();
-    writeMilestoneState(target, { forceSetPrimary: true });
-    return target;
+    writeMilestoneState(targetRoot, target, { forceSetPrimary: true });
+
+    const allMilestones = listStoredMilestones(targetRoot);
+    const otherInProgressMilestones = allMilestones.filter(
+      (m) => m.slug !== target.slug && (m.status === 'in_progress' || m.status === 'blocked')
+    );
+    let g4Handoff = null;
+    if (otherInProgressMilestones.length > 0) {
+      g4Handoff = triggerMilestoneSwitchHandoff(targetRoot, target.slug, prevSlug, otherInProgressMilestones);
+    }
+    return { switched: target, handoff: g4Handoff };
   });
 
   if (asJson) {
-    console.log(JSON.stringify({ ok: true, switchedTo: switched.slug, ...switched }, null, 2));
+    console.log(
+      JSON.stringify(
+        {
+          ok: true,
+          switchedTo: switched.slug,
+          ...(handoff ? { g4Handoff: handoff } : {}),
+          ...switched,
+        },
+        null,
+        2
+      )
+    );
   } else {
     console.log(`✅ 已切换当前活跃里程碑为 [${switched.milestoneId}] ${switched.milestoneTitle} (${switched.slug}) | 完成度: ${switched.completionPercent}%`);
+    if (handoff) {
+      console.log(`📦 检测到其他进行中里程碑 (${handoff.otherInProgressSlugs.join(', ')})，已自动生成 G4 交接包：${handoff.handoffPath}`);
+    }
   }
 }
 
-function handleStatus(args) {
-  const allowed = new Set(['--slug']);
+function handleStatus(args, defaultTarget = process.cwd()) {
+  const allowed = new Set(['--slug', '--target']);
   const { opts, asJson, help, positional } = parseFlags(args, allowed);
   if (help) {
     printHelp();
@@ -1128,14 +1661,16 @@ function handleStatus(args) {
   if (positional.length > 0) {
     throw new Error(`status 不接受位置参数: ${positional.join(' ')}`);
   }
+  const targetRoot = resolveValidatedTargetRoot(opts['--target'], defaultTarget);
+  const { configPath, milestonePath } = resolveProgressPaths(targetRoot);
 
-  const rawConfig = readJsonSafe(CONFIG_PATH);
-  const config = rawConfig ? sanitizeConfig(rawConfig) : buildDefaultConfig();
+  const rawConfig = readJsonSafe(configPath);
+  const config = rawConfig ? sanitizeConfig(rawConfig, null, targetRoot) : buildDefaultConfig(targetRoot);
   let rawMilestone = null;
   if (opts['--slug'] !== undefined) {
-    rawMilestone = readMilestoneForSlug(opts['--slug']);
+    rawMilestone = readMilestoneForSlug(targetRoot, opts['--slug']);
   } else {
-    rawMilestone = readJsonSafe(MILESTONE_PATH);
+    rawMilestone = readJsonSafe(milestonePath);
   }
   const hasMilestone = Boolean(rawMilestone && !Array.isArray(rawMilestone));
 
@@ -1174,6 +1709,7 @@ function handleStatus(args) {
         subagents: Array.isArray(rawMilestone.subagents) ? rawMilestone.subagents : [],
         checkpoints: Array.isArray(rawMilestone.checkpoints) ? rawMilestone.checkpoints : [],
         alerts: Array.isArray(rawMilestone.alerts) ? rawMilestone.alerts : [],
+        costMeta: sanitizeCostMeta(rawMilestone.costMeta),
         updatedAt: rawMilestone.updatedAt || null,
       }
     : {
@@ -1192,10 +1728,11 @@ function handleStatus(args) {
         subagents: [],
         checkpoints: [],
         alerts: [],
+        costMeta: sanitizeCostMeta(null),
         updatedAt: null,
       };
 
-  const milestones = listStoredMilestones();
+  const milestones = listStoredMilestones(targetRoot);
   const otherInProgressMilestones = milestones.filter(
     (m) => m.slug !== milestone.slug && (m.status === 'in_progress' || m.status === 'blocked')
   );
@@ -1231,30 +1768,54 @@ function main() {
     process.exit(0);
   }
 
-  const cmd = rawArgs[0];
-  const rest = rawArgs.slice(1);
+  let defaultTarget = process.cwd();
+  let argIdx = 0;
+  while (argIdx < rawArgs.length && rawArgs[argIdx] === '--target') {
+    const val = rawArgs[argIdx + 1];
+    if (val === undefined || val.startsWith('-')) {
+      const errMsg = val === undefined ? '参数 --target 缺少值' : '参数 --target 缺少有效值';
+      if (wantsJson) {
+        console.log(JSON.stringify({ ok: false, error: errMsg }, null, 2));
+      } else {
+        console.error(`❌ ${errMsg}`);
+      }
+      process.exit(1);
+    }
+    defaultTarget = val;
+    argIdx += 2;
+  }
+
+  if (argIdx >= rawArgs.length || rawArgs[argIdx] === '--help' || rawArgs[argIdx] === '-h') {
+    printHelp();
+    process.exit(0);
+  }
+
+  const cmd = rawArgs[argIdx];
+  const rest = rawArgs.slice(argIdx + 1);
 
   try {
     if (cmd === 'init-config') {
-      handleInitConfig(rest);
+      handleInitConfig(rest, defaultTarget);
     } else if (cmd === 'get-config') {
-      handleGetConfig(rest);
+      handleGetConfig(rest, defaultTarget);
     } else if (cmd === 'init-milestone') {
-      handleInitMilestone(rest);
+      handleInitMilestone(rest, defaultTarget);
     } else if (cmd === 'update-task') {
-      handleUpdateTask(rest);
+      handleUpdateTask(rest, defaultTarget);
     } else if (cmd === 'subagent') {
-      handleSubagent(rest);
+      handleSubagent(rest, defaultTarget);
     } else if (cmd === 'checkpoint') {
-      handleCheckpoint(rest);
+      handleCheckpoint(rest, defaultTarget);
     } else if (cmd === 'alert') {
-      handleAlert(rest);
+      handleAlert(rest, defaultTarget);
+    } else if (cmd === 'record-cost') {
+      handleRecordCost(rest, defaultTarget);
     } else if (cmd === 'list-milestones') {
-      handleListMilestones(rest);
+      handleListMilestones(rest, defaultTarget);
     } else if (cmd === 'switch-milestone' || cmd === 'resume-milestone') {
-      handleSwitchMilestone(rest);
+      handleSwitchMilestone(rest, defaultTarget);
     } else if (cmd === 'status') {
-      handleStatus(rest);
+      handleStatus(rest, defaultTarget);
     } else {
       throw new Error(`未知子命令: ${cmd}（使用 --help 查看用法）`);
     }

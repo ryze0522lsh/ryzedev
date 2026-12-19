@@ -3,62 +3,37 @@ import fs from 'node:fs';
 import path from 'node:path';
 import http from 'node:http';
 import { execFileSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
 import {
-  readJsonSafe,
   expandEqualsArgs,
   isValidSlug,
-  isSubDir,
-  normalizeRel,
+  readJsonSafe,
+  resolveCanonicalProjectRoot,
 } from './lib/fs-git.mjs';
 import {
-  STATUS_LINE_RE,
-  APPROVED_VALUE_RE,
-  BRIEF_PROTO_MODE_LINE_RE,
-  PROTO_CATEGORY_LINE_RE,
-  SKIP_REASON_LINE_RE,
-  MILESTONE_REQ_HEADING_RE,
-  MILESTONE_TASK_HEADING_RE,
-  LANE_LINE_RE,
-  stripMarkdownFences,
-  analyzeStatusLines,
-  hasNonEmptyMarkdownSection as hasNonEmptyMarkdownSectionBase,
-  normalizeLane,
-  parseLaneLines,
-  normalizePrototypeMode,
-  parseModeLines,
-  parseSkipReason,
-  countPlanTasks as countTasks,
-} from './lib/spec.mjs';
+  scrubText,
+  scrubObject,
+} from './lib/secret-scrub.mjs';
+import {
+  withFileLock,
+  writeJsonAtomic,
+} from './lib/hub-registry.mjs';
+import {
+  STRICT_SLUG_RE,
+  resolveToolScript as resolveToolScriptBase,
+  resolveSafePrototypeHtml as resolveSafePrototypeHtmlBase,
+  getStatusSnapshot as getStatusSnapshotBase,
+  getHealthSnapshot as getHealthSnapshotBase,
+} from './lib/board-snapshot.mjs';
 import { checkDocSync, inspectHotspots } from './doc-sync.mjs';
 import { listArchives } from './legacy-archive.mjs';
 
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
-
 const PROJECT_ROOT = process.cwd();
-const SPECS_DIR = path.join(PROJECT_ROOT, 'specs');
-const QA_DIR = path.join(PROJECT_ROOT, 'qa');
 const DEV_COACH_DIR = path.join(PROJECT_ROOT, '.dev-coach');
-const MAX_PANEL_TEXT_BYTES = 128 * 1024;
-const MAX_PREVIEW_HTML_BYTES = 2 * 1024 * 1024;
-const STRICT_SLUG_RE = /^[a-z0-9][a-z0-9._-]{0,120}$/i;
 const ARCHIVE_ID_RE = /^[A-Za-z0-9._-]{1,120}$/;
 
 function resolveToolScript(name) {
-  const deployed = path.join(DEV_COACH_DIR, 'scripts', name);
-  if (fs.existsSync(deployed)) return deployed;
-  return path.join(__dirname, name);
+  return resolveToolScriptBase(PROJECT_ROOT, name);
 }
-
-const WORKFLOW_STAGES = [
-  { id: 1, key: 'brief', label: '1: 需求讨论' },
-  { id: 2, key: 'prototype', label: '2: 原型确认' },
-  { id: 3, key: 'architecture', label: '3: 架构确认' },
-  { id: 4, key: 'milestone', label: '4: 里程碑确认' },
-  { id: 5, key: 'apply', label: '5: 推进开发' },
-  { id: 6, key: 'archive', label: '6: 验收归档' },
-];
 
 function printHelp() {
   console.log('用法: node .dev-coach/scripts/board.mjs [--port <端口号>] [--help]');
@@ -95,641 +70,179 @@ function parseArgs(rawArgv) {
   return { port };
 }
 
-function safeRead(filePath) {
-  try {
-    if (!fs.existsSync(filePath)) return '';
-    if (!fs.statSync(filePath).isFile()) return '';
-    return fs.readFileSync(filePath, 'utf8');
-  } catch {
-    return '';
-  }
-}
-
-function safeReadLimited(filePath, maxBytes = MAX_PANEL_TEXT_BYTES) {
-  let fd = null;
-  try {
-    const lst = fs.lstatSync(filePath);
-    if (lst.isSymbolicLink() || !lst.isFile()) return '';
-    if (lst.size <= maxBytes) {
-      return fs.readFileSync(filePath, 'utf8');
-    }
-    const buf = Buffer.alloc(maxBytes);
-    fd = fs.openSync(filePath, 'r');
-    const bytesRead = fs.readSync(fd, buf, 0, maxBytes, 0);
-    return `${buf.subarray(0, bytesRead).toString('utf8')}\n...（内容超过 ${Math.round(maxBytes / 1024)}KB 已截断）`;
-  } catch {
-    return '';
-  } finally {
-    if (fd !== null) {
-      try {
-        fs.closeSync(fd);
-      } catch {
-        // ignore
-      }
-    }
-  }
-}
-
-function readQaReports() {
-  const reportsDir = path.join(QA_DIR, 'reports');
-  if (!fs.existsSync(reportsDir)) return [];
-  let dirLst;
-  try {
-    dirLst = fs.lstatSync(reportsDir);
-  } catch {
-    return [];
-  }
-  if (dirLst.isSymbolicLink() || !dirLst.isDirectory()) return [];
-
-  const reports = [];
-  let entries = [];
-  try {
-    entries = fs.readdirSync(reportsDir, { withFileTypes: true });
-  } catch {
-    return [];
-  }
-  for (const entry of entries) {
-    if (entry.isSymbolicLink() || !entry.isFile()) continue;
-    if (!entry.name.toLowerCase().endsWith('.md')) continue;
-    if (entry.name.toLowerCase() === 'readme.md') continue;
-    const full = path.join(reportsDir, entry.name);
-    let lst;
-    try {
-      lst = fs.lstatSync(full);
-    } catch {
-      continue;
-    }
-    if (lst.isSymbolicLink() || !lst.isFile()) continue;
-    const kind = /-defects/i.test(entry.name)
-      ? 'defects'
-      : /-release-test/i.test(entry.name)
-        ? 'release-test'
-        : 'other';
-    reports.push({
-      name: entry.name,
-      kind,
-      sizeBytes: lst.size,
-      updatedAt: lst.mtime.toISOString(),
-      content: safeReadLimited(full),
-    });
-  }
-  reports.sort((a, b) => b.name.localeCompare(a.name));
-  return reports;
-}
-
-function readQaVerifyGuides() {
-  if (!fs.existsSync(QA_DIR)) return [];
-  let dirLst;
-  try {
-    dirLst = fs.lstatSync(QA_DIR);
-  } catch {
-    return [];
-  }
-  if (dirLst.isSymbolicLink() || !dirLst.isDirectory()) return [];
-
-  const guides = [];
-  let entries = [];
-  try {
-    entries = fs.readdirSync(QA_DIR, { withFileTypes: true });
-  } catch {
-    return [];
-  }
-  for (const entry of entries) {
-    if (entry.isSymbolicLink() || !entry.isFile()) continue;
-    if (!/^verify-.*\.md$/i.test(entry.name)) continue;
-    const full = path.join(QA_DIR, entry.name);
-    let lst;
-    try {
-      lst = fs.lstatSync(full);
-    } catch {
-      continue;
-    }
-    if (lst.isSymbolicLink() || !lst.isFile()) continue;
-    guides.push({
-      name: entry.name,
-      content: safeReadLimited(full),
-    });
-  }
-  guides.sort((a, b) => a.name.localeCompare(b.name));
-  return guides;
-}
-
 function resolveSafePrototypeHtml(slug) {
-  if (typeof slug !== 'string' || !STRICT_SLUG_RE.test(slug) || !isValidSlug(slug)) {
-    throw httpError(400, '非法的功能标识 (slug)');
-  }
-  const activeDir = path.join(SPECS_DIR, 'active');
-  if (!fs.existsSync(activeDir)) {
-    throw httpError(404, '未找到对应的原型预览文件');
-  }
-  let activeLst;
-  try {
-    activeLst = fs.lstatSync(activeDir);
-  } catch {
-    throw httpError(404, '未找到对应的原型预览文件');
-  }
-  if (activeLst.isSymbolicLink() || !activeLst.isDirectory()) {
-    throw httpError(400, '非法的活跃提案目录');
-  }
-
-  const slugDir = path.join(activeDir, slug);
-  let slugLst;
-  try {
-    slugLst = fs.lstatSync(slugDir);
-  } catch {
-    throw httpError(404, '未找到对应的原型预览文件');
-  }
-  if (slugLst.isSymbolicLink() || !slugLst.isDirectory()) {
-    throw httpError(400, '非法的原型目录');
-  }
-
-  const protoPath = path.join(slugDir, 'prototype.html');
-  let protoLst;
-  try {
-    protoLst = fs.lstatSync(protoPath);
-  } catch {
-    throw httpError(404, '未找到对应的原型预览文件');
-  }
-  if (protoLst.isSymbolicLink() || !protoLst.isFile()) {
-    throw httpError(400, '非法的原型文件');
-  }
-  if (!isSubDir(protoPath, activeDir)) {
-    throw httpError(400, '原型文件路径越界');
-  }
-  if (protoLst.size > MAX_PREVIEW_HTML_BYTES) {
-    throw httpError(413, '原型预览文件过大');
-  }
-  const html = fs.readFileSync(protoPath, 'utf8');
-  if (!html.trim()) {
-    throw httpError(404, '原型预览文件为空');
-  }
-  return html;
-}
-
-function isApprovedContent(content) {
-  const res = analyzeStatusLines(content);
-  return res.hasStatus && res.approved;
-}
-
-function hasConflictingStatus(content) {
-  return analyzeStatusLines(content).conflicting;
-}
-
-function hasNonEmptyMarkdownSection(content, headingRe) {
-  return hasNonEmptyMarkdownSectionBase(content, headingRe).hasBody;
-}
-
-function readState() {
-  return readJsonSafe(path.join(DEV_COACH_DIR, 'state.json')) || {};
-}
-
-function readConfig(state) {
-  const raw = readJsonSafe(path.join(DEV_COACH_DIR, 'config.json'));
-  const pollMs = raw && Number.isInteger(raw.boardAutoPollMs) && raw.boardAutoPollMs > 0
-    ? raw.boardAutoPollMs
-    : 2000;
-  const rawMode = (raw && raw.mode) || state.mode || state.hostingMode || 'managed';
-  const mode = rawMode === 'managed' || rawMode === 'stealth' ? rawMode : 'managed';
-  const rawType = (raw && raw.projectType) || state.projectType || 'new';
-  const projectType = rawType === 'new' || rawType === 'existing' ? rawType : 'new';
-  const rawCat = (raw && raw.projectCategory) || 'non-ui';
-  const projectCategory = rawCat === 'ui' || rawCat === 'non-ui' ? rawCat : 'non-ui';
-  const rawSync = (raw && raw.progressSync) || 'wave';
-  const progressSync = rawSync === 'wave' || rawSync === 'manual' || rawSync === 'off' ? rawSync : 'wave';
-  return {
-    version: 1,
-    initialized: Boolean(raw && raw.initialized),
-    mode,
-    projectName: (raw && typeof raw.projectName === 'string' && raw.projectName.trim()) || state.projectName || path.basename(PROJECT_ROOT),
-    projectType,
-    projectCategory,
-    managerEnabled: raw && typeof raw.managerEnabled === 'boolean' ? raw.managerEnabled : true,
-    progressSync,
-    boardAutoPollMs: pollMs,
-    codexNesting: (raw && raw.codexNesting) || null,
-    updatedAt: (raw && raw.updatedAt) || null,
-  };
-}
-
-function readMilestoneProgress() {
-  const raw = readJsonSafe(path.join(DEV_COACH_DIR, 'milestone-progress.json'));
-  if (!raw || Array.isArray(raw)) {
-    return null;
-  }
-  const tasks = Array.isArray(raw.tasks) ? raw.tasks : [];
-  const doneCount = tasks.filter((t) => t && t.status === 'done').length;
-  const computedPct = tasks.length > 0 ? Math.round((doneCount / tasks.length) * 100) : 0;
-  const rawPct = Number.isFinite(raw.completionPercent) ? raw.completionPercent : computedPct;
-  const completionPercent = Math.max(0, Math.min(100, Math.round(rawPct)));
-  const totalWaves = Number.isInteger(raw.totalWaves) && raw.totalWaves >= 1 ? raw.totalWaves : 1;
-  const rawWave = Number.isInteger(raw.currentWave) && raw.currentWave >= 1 ? raw.currentWave : 1;
-  const currentWave = Math.min(rawWave, totalWaves);
-  return {
-    version: raw.version || 1,
-    slug: raw.slug || '',
-    milestoneId: raw.milestoneId || '',
-    milestoneTitle: raw.milestoneTitle || '',
-    executionMode: raw.executionMode || 'manager-nested',
-    fallbackReason: raw.fallbackReason || '',
-    status: raw.status || 'planned',
-    completionPercent,
-    currentWave,
-    totalWaves,
-    tasks,
-    subagents: Array.isArray(raw.subagents) ? raw.subagents : [],
-    checkpoints: Array.isArray(raw.checkpoints) ? raw.checkpoints : [],
-    alerts: Array.isArray(raw.alerts) ? raw.alerts : [],
-    updatedAt: raw.updatedAt || null,
-  };
-}
-
-function readSpecsList(subdir) {
-  const dir = path.join(SPECS_DIR, subdir);
-  if (!fs.existsSync(dir)) return [];
-  return fs.readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
+  return resolveSafePrototypeHtmlBase(PROJECT_ROOT, slug);
 }
 
 function getStatusSnapshot() {
-  const state = readState();
-  const config = readConfig(state);
-  const milestoneProgress = readMilestoneProgress();
-  const projectMd = safeRead(path.join(SPECS_DIR, 'project.md'));
-
-  const active = readSpecsList('active')
-    .filter((d) => d.isDirectory())
-    .map((d) => {
-      const base = path.join(SPECS_DIR, 'active', d.name);
-      const brief = safeRead(path.join(base, 'brief.md'));
-      const protoMdPath = path.join(base, 'prototype.md');
-      const protoMdExists = fs.existsSync(protoMdPath);
-      const protoMdNotFile = protoMdExists && !fs.statSync(protoMdPath).isFile();
-      const prototype = safeRead(protoMdPath);
-      const protoHtmlPath = path.join(base, 'prototype.html');
-      const protoHtmlExists = fs.existsSync(protoHtmlPath);
-      const prototypeHtml = safeRead(protoHtmlPath);
-      const architecture = safeRead(path.join(base, 'architecture.md'));
-      const milestone = safeRead(path.join(base, 'milestone.md'));
-      const plan = safeRead(path.join(base, 'plan.md'));
-      const changes = safeRead(path.join(base, 'changes.md'));
-
-      const briefLane = brief.trim() ? parseLaneLines(brief) : { raw: '', mode: null, conflicting: false };
-      const lane =
-        briefLane.mode && briefLane.mode !== 'invalid' && briefLane.mode !== 'conflict'
-          ? briefLane.mode
-          : 'l';
-
-      const briefProto = brief.trim() ? parseModeLines(brief, BRIEF_PROTO_MODE_LINE_RE) : { raw: '', mode: null, conflicting: false };
-      const protoCat = prototype.trim() ? parseModeLines(prototype, PROTO_CATEGORY_LINE_RE) : { raw: '', mode: null, conflicting: false };
-      const briefSkipsPrototype = briefProto.mode === 'none';
-      const protoDeclaresSkip = protoCat.mode === 'none';
-      const mSkipsPrototype =
-        lane === 'm' && (briefProto.mode !== 'ui' && !protoMdExists);
-      const sSkipsPrototype = lane === 's';
-      const prototypeSkipped = sSkipsPrototype || briefSkipsPrototype || protoDeclaresSkip || mSkipsPrototype;
-      const prototypeMode =
-        sSkipsPrototype || mSkipsPrototype || briefSkipsPrototype
-          ? 'none'
-          : protoCat.mode === 'ui' || protoCat.mode === 'non-ui' || protoCat.mode === 'none'
-            ? protoCat.mode
-            : briefProto.mode === 'ui' || briefProto.mode === 'non-ui'
-              ? briefProto.mode
-              : null;
-      const prototypeSkipReason =
-        parseSkipReason(brief) ||
-        parseSkipReason(prototype) ||
-        (sSkipsPrototype
-          ? 'S 级微改动免建完整原型与架构方案'
-          : mSkipsPrototype
-            ? 'M 级非界面单模块变更，跳过原型阶段'
-            : '');
-      const projectCategory = protoCat.mode === 'ui' || protoCat.mode === 'non-ui' ? protoCat.mode : null;
-
-      const briefApproved =
-        Boolean(brief.trim()) &&
-        isApprovedContent(brief) &&
-        !briefProto.conflicting &&
-        briefProto.mode !== 'invalid' &&
-        !briefLane.conflicting &&
-        briefLane.mode !== 'invalid';
-
-      let protoApproved = false;
-      let archApproved = false;
-      let milestoneApproved = false;
-      let tasks = countTasks(plan);
-      let applyReady = false;
-
-      if (lane === 's') {
-        protoApproved = briefApproved;
-        archApproved = briefApproved;
-        milestoneApproved = briefApproved;
-        tasks = countTasks(plan || brief);
-        applyReady = briefApproved;
-      } else if (lane === 'm') {
-        protoApproved =
-          briefSkipsPrototype || mSkipsPrototype
-            ? briefApproved &&
-              !protoHtmlExists &&
-              !protoMdNotFile &&
-              !(prototype.trim() && (protoCat.conflicting || protoCat.mode === 'ui' || hasConflictingStatus(prototype)))
-            : briefApproved &&
-              Boolean(prototype.trim()) &&
-              isApprovedContent(prototype) &&
-              ((protoCat.mode === 'ui' && Boolean(prototypeHtml.trim())) ||
-                ((protoCat.mode === 'non-ui' || protoCat.mode === 'none') && !protoHtmlExists));
-        archApproved = protoApproved;
-        milestoneApproved = protoApproved;
-        tasks = countTasks(plan || brief);
-        const planHasStatusLine = stripMarkdownFences(plan)
-          .split(/\r?\n/)
-          .some((line) => STATUS_LINE_RE.test(line));
-        const planApproved = plan.trim()
-          ? !hasConflictingStatus(plan) && (planHasStatusLine ? isApprovedContent(plan) : true)
-          : tasks.total > 0;
-        applyReady = protoApproved && tasks.total > 0 && planApproved;
-      } else {
-        protoApproved = briefSkipsPrototype
-          ? briefApproved &&
-            !protoHtmlExists &&
-            !protoMdNotFile &&
-            !(prototype.trim() && (protoCat.conflicting || protoCat.mode === 'ui' || hasConflictingStatus(prototype)))
-          : briefApproved &&
-            Boolean(prototype.trim()) &&
-            isApprovedContent(prototype) &&
-            ((protoCat.mode === 'ui' && Boolean(prototypeHtml.trim())) ||
-              ((protoCat.mode === 'non-ui' || protoCat.mode === 'none') && !protoHtmlExists));
-        archApproved = protoApproved && Boolean(architecture.trim()) && isApprovedContent(architecture);
-        milestoneApproved =
-          archApproved &&
-          Boolean(milestone.trim()) &&
-          hasNonEmptyMarkdownSection(milestone, MILESTONE_REQ_HEADING_RE) &&
-          hasNonEmptyMarkdownSection(milestone, MILESTONE_TASK_HEADING_RE) &&
-          isApprovedContent(milestone);
-        applyReady = milestoneApproved && tasks.total > 0 && Boolean(changes.trim());
-      }
-
-      const hasPrototypeHtml = Boolean(prototypeHtml.trim());
-
-      return {
-        slug: d.name,
-        lane,
-        approved: briefApproved,
-        projectCategory,
-        prototypeMode,
-        prototypeSkipped,
-        prototypeSkipReason,
-        hasPrototypeHtml,
-        prototypePreviewUrl: hasPrototypeHtml ? `/preview/${encodeURIComponent(d.name)}` : null,
-        gates: {
-          brief: briefApproved,
-          prototype: protoApproved,
-          architecture: archApproved,
-          milestone: milestoneApproved,
-          apply: applyReady,
-        },
-        tasks,
-        brief,
-        prototype,
-        prototypeHtml,
-        architecture,
-        milestone,
-        plan,
-        changes,
-      };
-    });
-
-  const current = readSpecsList('current')
-    .filter((d) => d.isFile() && d.name.toLowerCase() !== 'readme.md')
-    .map((d) => ({
-      name: d.name,
-      content: safeRead(path.join(SPECS_DIR, 'current', d.name)),
-    }));
-
-  const archive = readSpecsList('archive')
-    .filter((d) => d.isDirectory())
-    .map((d) => d.name)
-    .reverse();
-
-  let checkpoints = [];
-  try {
-    const rawCp = safeRead(path.join(DEV_COACH_DIR, 'checkpoints.json'));
-    if (rawCp) {
-      const parsed = JSON.parse(rawCp);
-      if (Array.isArray(parsed)) {
-        let filtered = parsed;
-        try {
-          const tagsOut = execFileSync('git', ['tag', '-l', 'devcoach-cp-*'], {
-            cwd: PROJECT_ROOT,
-            encoding: 'utf8',
-            stdio: ['ignore', 'pipe', 'pipe'],
-          });
-          const tagSet = new Set(
-            tagsOut
-              .split(/\r?\n/)
-              .map((line) => line.trim())
-              .filter(Boolean)
-          );
-          filtered = parsed.filter((item) => Boolean(item && item.tag) && tagSet.has(item.tag));
-        } catch {
-          // Non-git workspace or git unavailable: keep parsed entries as fallback
-        }
-        checkpoints = filtered.slice().reverse();
-      }
-    }
-  } catch {
-    checkpoints = [];
-  }
-
-  const primaryActive =
-    active.length > 0
-      ? active.find((f) => milestoneProgress && milestoneProgress.slug && f.slug === milestoneProgress.slug) || active[0]
-      : null;
-
-  let stage = 1;
-  if (primaryActive) {
-    if (!primaryActive.gates.brief) stage = 1;
-    else if (!primaryActive.gates.prototype) stage = 2;
-    else if (!primaryActive.gates.architecture) stage = 3;
-    else if (!primaryActive.gates.milestone || (primaryActive.lane === 'm' && !primaryActive.gates.apply)) stage = 4;
-    else if (
-      (milestoneProgress && milestoneProgress.slug === primaryActive.slug && milestoneProgress.status === 'completed') ||
-      (primaryActive.tasks.total > 0 && primaryActive.tasks.done >= primaryActive.tasks.total)
-    ) {
-      stage = 6;
-    } else {
-      stage = 5;
-    }
-  } else if (
-    (milestoneProgress && milestoneProgress.status === 'completed') ||
-    current.length > 0 ||
-    archive.length > 0
-  ) {
-    stage = 6;
-  } else if (
-    milestoneProgress &&
-    (milestoneProgress.status === 'in_progress' || milestoneProgress.status === 'blocked')
-  ) {
-    stage = 5;
-  }
-
-  const stageObj = WORKFLOW_STAGES.find((s) => s.id === stage) || WORKFLOW_STAGES[0];
-  const activeChange = primaryActive;
-  const gates = activeChange
-    ? activeChange.gates
-    : { brief: false, prototype: false, architecture: false, milestone: false, apply: false };
-
-  const milestones = [];
-  const milestonesDir = path.join(PROJECT_ROOT, '.dev-coach', 'milestones');
-  if (fs.existsSync(milestonesDir)) {
-    try {
-      for (const entry of fs.readdirSync(milestonesDir, { withFileTypes: true })) {
-        if (!entry.isFile() || !entry.name.endsWith('.json')) continue;
-        try {
-          const parsed = JSON.parse(fs.readFileSync(path.join(milestonesDir, entry.name), 'utf8'));
-          if (parsed && typeof parsed === 'object' && parsed.slug) {
-            milestones.push({
-              slug: parsed.slug,
-              milestoneId: parsed.milestoneId || '',
-              milestoneTitle: parsed.milestoneTitle || '',
-              status: parsed.status || 'planned',
-              completionPercent: Number.isFinite(parsed.completionPercent) ? parsed.completionPercent : 0,
-              isCurrent: Boolean(milestoneProgress && milestoneProgress.slug === parsed.slug),
-            });
-          }
-        } catch {
-          // ignore invalid milestone json
-        }
-      }
-      milestones.sort((a, b) => a.slug.localeCompare(b.slug));
-    } catch {
-      // ignore
-    }
-  }
-
-  let legacyArchives = [];
-  try {
-    const listed = listArchives(PROJECT_ROOT);
-    legacyArchives = Array.isArray(listed && listed.batches) ? listed.batches : [];
-  } catch {
-    legacyArchives = [];
-  }
-
-  return {
-    projectName: config.projectName,
-    projectType: config.projectType,
-    stage,
-    stageLabel: stageObj.label,
-    stages: WORKFLOW_STAGES,
-    gates,
-    activeChange,
-    projectMd,
-    glossaryMd: safeReadLimited(path.join(SPECS_DIR, 'glossary.md')),
-    adrMd: safeReadLimited(path.join(SPECS_DIR, 'adr.md')),
-    backlogMd: safeReadLimited(path.join(SPECS_DIR, 'backlog.md')),
-    active,
-    current,
-    archive,
-    checkpoints,
-    milestoneProgress,
-    milestones,
-    qaReports: readQaReports(),
-    qaVerifyGuides: readQaVerifyGuides(),
-    legacyArchives,
-    config,
-  };
+  return getStatusSnapshotBase(PROJECT_ROOT, { listArchives });
 }
 
 function getHealthSnapshot() {
-  const status = getStatusSnapshot();
-  const primaryActive = status.activeChange;
-
-  let docSync = {
-    hasHardDrift: false,
-    deadPaths: [],
-    commandDrift: [],
-    gitDrift: { staleModules: [] },
-    warnings: [],
+  const health = getHealthSnapshotBase(PROJECT_ROOT, {
+    checkDocSync,
+    inspectHotspots,
+    listArchives,
+  });
+  return {
+    ok: health.ok,
+    checkedAt: health.checkedAt,
+    docSync: health.docSync,
+    hotspots: health.hotspots,
+    scopeCheck: health.scopeCheck,
   };
-  try {
-    const rawDoc = checkDocSync(PROJECT_ROOT);
-    docSync = {
-      hasHardDrift: Boolean(rawDoc && rawDoc.hasHardDrift),
-      deadPaths: Array.isArray(rawDoc && rawDoc.deadPaths) ? rawDoc.deadPaths : [],
-      commandDrift: Array.isArray(rawDoc && rawDoc.commandDrift) ? rawDoc.commandDrift : [],
-      gitDrift: (rawDoc && rawDoc.gitDrift) || { staleModules: [] },
-      warnings: Array.isArray(rawDoc && rawDoc.warnings) ? rawDoc.warnings : [],
-    };
-  } catch (err) {
-    docSync.warnings = [err && err.message ? err.message : '文档同步检查失败'];
-  }
+}
 
-  let hotspots = {
-    ok: true,
-    gitAvailable: false,
-    sampledCommits: 0,
-    totalSourceFilesScanned: 0,
-    hotspots: [],
-  };
-  try {
-    hotspots = inspectHotspots(PROJECT_ROOT, { maxCommits: 100, limit: 8 });
-  } catch (err) {
-    hotspots = {
-      ok: false,
-      gitAvailable: false,
-      sampledCommits: 0,
-      totalSourceFilesScanned: 0,
-      hotspots: [],
-      error: err && err.message ? err.message : '热点巡检失败',
-    };
-  }
+function getAnnotationFilePath(slug) {
+  return path.join(DEV_COACH_DIR, 'annotations', `${slug}.json`);
+}
 
-  let scopeCheck = null;
-  if (primaryActive && primaryActive.plan && primaryActive.plan.trim()) {
-    try {
-      const stdout = execFileSync(
-        process.execPath,
-        [resolveToolScript('spec-check.mjs'), primaryActive.slug, '--check-scope', '--json'],
-        {
-          cwd: PROJECT_ROOT,
-          encoding: 'utf8',
-          stdio: ['ignore', 'pipe', 'pipe'],
-        }
-      );
-      const parsed = JSON.parse(stdout || '{}');
-      scopeCheck = parsed.scopeCheck || null;
-    } catch (err) {
-      let parsedErr = null;
-      if (err && err.stdout) {
-        try {
-          parsedErr = JSON.parse(String(err.stdout));
-        } catch {
-          parsedErr = null;
-        }
-      }
-      if (parsedErr && parsedErr.scopeCheck) {
-        scopeCheck = parsedErr.scopeCheck;
-      } else {
-        scopeCheck = {
-          ok: false,
-          slug: primaryActive.slug,
-          lane: primaryActive.lane || 'l',
-          allowlist: [],
-          forbidden: [],
-          checkedFiles: [],
-          outOfScopeFiles: [],
-          forbiddenViolations: [],
-          errors: [extractJsonOrCommandError(err)],
-        };
+function renderStewardInboxMd(inbox) {
+  const pending = Array.isArray(inbox?.pending) ? inbox.pending : [];
+  const activePending = pending.filter((c) => c && c.status !== 'resolved');
+  const lines = [
+    '# Dev Coach Context Steward Inbox',
+    '',
+    `- projectId: ${inbox?.projectId || 'unknown'}`,
+    `- pendingCount: ${activePending.length}`,
+    '',
+  ];
+  if (activePending.length === 0) {
+    lines.push('当前暂无待处理的管家提醒。', '');
+    return lines.join('\n');
+  }
+  for (const card of activePending) {
+    lines.push(`## [${card.severity || 'info'}] ${card.title || card.guardId || 'Steward Guidance'}`);
+    lines.push(`- guidanceId: ${card.guidanceId}`);
+    lines.push(`- guardId: ${card.guardId}`);
+    lines.push(`- status: ${card.status || 'unread'}`);
+    if (card.plainReason) lines.push(`- reason: ${card.plainReason}`);
+    if (Array.isArray(card.choices) && card.choices.length > 0) {
+      lines.push('- choices:');
+      for (const ch of card.choices) {
+        lines.push(`  - ${ch.key}: ${ch.label}${ch.action ? ` (${ch.action})` : ''}`);
       }
     }
+    if (card.resumePrompt) lines.push(`- resumePrompt: ${card.resumePrompt}`);
+    lines.push('');
+  }
+  return lines.join('\n');
+}
+
+function readPreviewAnnotations(slug) {
+  const filePath = getAnnotationFilePath(slug);
+  const raw = readJsonSafe(filePath, { rejectSymlink: true });
+  return Array.isArray(raw && raw.annotations) ? raw.annotations : [];
+}
+
+function savePreviewAnnotation(slug, body) {
+  const rawNote = typeof body.note === 'string'
+    ? body.note
+    : typeof body.comment === 'string'
+      ? body.comment
+      : typeof body.text === 'string'
+        ? body.text
+        : '';
+  const cleanNote = scrubText(rawNote.trim());
+  if (!cleanNote) {
+    throw httpError(400, '批注内容 (note) 不能为空');
   }
 
-  return {
-    ok: true,
-    checkedAt: new Date().toISOString(),
-    docSync,
-    hotspots,
-    scopeCheck,
-  };
+  const canon = resolveCanonicalProjectRoot(PROJECT_ROOT);
+  const nowIso = new Date().toISOString();
+  const rand = Math.random().toString(36).slice(2, 8);
+  const annotationId = `ann_${Date.now().toString(36)}_${rand}`;
+  const guidanceId = `gd_${Date.now().toString(36)}_${rand}`;
+
+  const x = Number.isFinite(Number(body.x)) ? Number(Number(body.x).toFixed(2)) : 0;
+  const y = Number.isFinite(Number(body.y)) ? Number(Number(body.y).toFixed(2)) : 0;
+  const width = Number.isFinite(Number(body.width)) ? Number(Number(body.width).toFixed(2)) : null;
+  const height = Number.isFinite(Number(body.height)) ? Number(Number(body.height).toFixed(2)) : null;
+  const selector = scrubText(typeof body.selector === 'string' && body.selector.trim() ? body.selector.trim().slice(0, 160) : 'preview-canvas');
+  const elementText = scrubText(typeof body.elementText === 'string' ? body.elementText.trim().slice(0, 160) : '');
+  const viewport = body.viewport && typeof body.viewport === 'object' ? scrubObject(body.viewport) : null;
+
+  const annotation = scrubObject({
+    id: annotationId,
+    slug,
+    x,
+    y,
+    width,
+    height,
+    selector,
+    elementText,
+    viewport,
+    note: cleanNote,
+    status: 'open',
+    createdAt: nowIso,
+    guidanceId,
+  });
+
+  const coordText = `x=${x}, y=${y}`;
+  const guidanceCard = scrubObject({
+    guidanceId,
+    guardId: 'G2_SPEC_DRIFT',
+    code: 'VISUAL_ANNOTATION',
+    severity: 'info',
+    blocked: false,
+    createdAt: nowIso,
+    title: `原型视觉批注 (${slug}): ${cleanNote.slice(0, 60)}`,
+    plainReason: `用户在预览区域 (${selector}, ${coordText}) 留下批注：${cleanNote}`,
+    choices: [
+      { key: 'A', label: '按批注局部调整原型并重新确认 (推荐)', action: 'dismiss' },
+      { key: 'B', label: '将此视觉建议记入需求池 (backlog.md)', action: 'append_backlog' },
+      { key: 'C', label: '忽略此条批注', action: 'dismiss' },
+    ],
+    resumePrompt: `请依据用户对 ${slug} 预览区 (${selector}, ${coordText}) 的视觉批注做局部精准修改（禁止整页推倒重写）：${cleanNote}`,
+    status: 'unread',
+    projectId: canon.projectId,
+    metadata: {
+      source: 'PP-05',
+      slug,
+      annotationId,
+      x,
+      y,
+      selector,
+      note: cleanNote,
+    },
+  });
+
+  const lockPath = path.join(DEV_COACH_DIR, '.state.lock');
+  let annotations = [];
+  withFileLock(lockPath, () => {
+    const annotPath = getAnnotationFilePath(slug);
+    const prevAnnot = readJsonSafe(annotPath, { rejectSymlink: true });
+    const prevList = Array.isArray(prevAnnot && prevAnnot.annotations) ? prevAnnot.annotations.slice() : [];
+    prevList.push(annotation);
+    annotations = prevList.slice(-100);
+    writeJsonAtomic(annotPath, {
+      schemaVersion: 1,
+      slug,
+      updatedAt: nowIso,
+      annotations,
+    });
+
+    const inboxPath = path.join(DEV_COACH_DIR, 'steward-inbox.json');
+    const inboxMdPath = path.join(DEV_COACH_DIR, 'steward-inbox.md');
+    const existingInbox = readJsonSafe(inboxPath, { rejectSymlink: true }) || {
+      schemaVersion: 2,
+      projectId: canon.projectId,
+      worktreeId: canon.isMainWorktree ? null : canon.worktreeId,
+      pending: [],
+    };
+    const pending = Array.isArray(existingInbox.pending) ? existingInbox.pending.slice() : [];
+    pending.push(guidanceCard);
+    const nextInbox = {
+      schemaVersion: 2,
+      projectId: existingInbox.projectId || canon.projectId,
+      worktreeId: existingInbox.worktreeId ?? (canon.isMainWorktree ? null : canon.worktreeId),
+      pending: pending.slice(-50),
+    };
+    writeJsonAtomic(inboxPath, nextInbox);
+    fs.writeFileSync(inboxMdPath, renderStewardInboxMd(nextInbox), 'utf8');
+  });
+
+  return { annotation, guidanceCard, annotations };
 }
 
 function httpError(statusCode, message) {
@@ -956,6 +469,7 @@ const DASHBOARD_HTML = `<!doctype html>
     }
     .preview-link:hover { text-decoration: underline; }
     .preview-frame-wrap {
+      position: relative;
       margin-top: 10px;
       border: 1px solid var(--line);
       border-radius: 10px;
@@ -968,6 +482,53 @@ const DASHBOARD_HTML = `<!doctype html>
       border: 0;
       display: block;
       background: #fff;
+    }
+    .preview-annot-overlay {
+      position: absolute;
+      inset: 0;
+      cursor: crosshair;
+      background: rgba(37, 99, 235, 0.04);
+      z-index: 5;
+    }
+    .annot-marker {
+      position: absolute;
+      width: 22px;
+      height: 22px;
+      margin-left: -11px;
+      margin-top: -11px;
+      border-radius: 999px;
+      background: var(--primary);
+      color: #fff;
+      font-size: 11px;
+      font-weight: 700;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      border: 2px solid #fff;
+      box-shadow: 0 2px 6px rgba(0,0,0,0.2);
+      pointer-events: none;
+      z-index: 6;
+    }
+    .annot-composer {
+      margin-top: 10px;
+      padding: 10px 12px;
+      border: 1px solid var(--primary);
+      border-radius: 8px;
+      background: var(--primary-soft);
+      display: grid;
+      gap: 8px;
+    }
+    .annot-list {
+      margin-top: 10px;
+      display: grid;
+      gap: 6px;
+    }
+    .annot-item {
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      padding: 8px 10px;
+      font-size: 12px;
+      background: #f8fafc;
     }
     .badge { font-size: 12px; padding: 2px 8px; border-radius: 999px; font-weight: 600; }
     .badge.ok { background: var(--ok-soft); color: var(--ok); }
@@ -1200,6 +761,9 @@ const DASHBOARD_HTML = `<!doctype html>
     let currentTab = 'overview';
     let lastActiveHtml = '';
     const openPreviewSlugs = {};
+    const annotModeSlugs = {};
+    const annotDraftBySlug = {};
+    const annotationsBySlug = {};
 
     function showToast(msg) {
       const el = document.getElementById('toast');
@@ -1372,15 +936,46 @@ const DASHBOARD_HTML = `<!doctype html>
             ? '<div class="muted" style="margin-top:6px;">原型阶段已跳过' + (f.prototypeSkipReason ? '：' + escapeHtml(f.prototypeSkipReason) : '（纯数据/底层变更）') + '</div>'
             : '<details><summary>查看原型说明 (prototype.md)</summary><pre></pre></details>');
         const isPreviewOpen = Boolean(openPreviewSlugs[f.slug]);
+        const isAnnotMode = Boolean(annotModeSlugs[f.slug]);
+        const draft = annotDraftBySlug[f.slug] || null;
+        const savedAnnots = Array.isArray(annotationsBySlug[f.slug]) ? annotationsBySlug[f.slug] : [];
+        const markersHtml = savedAnnots.map((a, idx) =>
+          '<span class="annot-marker" style="left:' + escapeHtml(String(a.x || 0)) + '%;top:' + escapeHtml(String(a.y || 0)) + '%;" title="' + escapeHtml(a.note || '') + '">' + (idx + 1) + '</span>'
+        ).join('');
+        const composerHtml = draft
+          ? '<div class="annot-composer">' +
+              '<div class="muted"><strong>已选中区域</strong> (x=' + escapeHtml(String(draft.x)) + '%, y=' + escapeHtml(String(draft.y)) + '%) · 请输入白话修改批注：</div>' +
+              '<div class="cp-form" style="margin-bottom:0;">' +
+                '<input type="text" data-annot-input="' + escapeHtml(f.slug) + '" placeholder="例如：把主按钮改大一点，文字换成立即开始" />' +
+                '<button class="small" data-annot-submit="' + escapeHtml(f.slug) + '">提交批注</button>' +
+                '<button class="ghost small" data-annot-cancel="' + escapeHtml(f.slug) + '">取消</button>' +
+              '</div>' +
+            '</div>'
+          : '';
+        const annotListHtml = savedAnnots.length > 0
+          ? '<div class="annot-list">' + savedAnnots.slice(-5).reverse().map((a, idx) =>
+              '<div class="annot-item"><strong>#' + (savedAnnots.length - idx) + '</strong> (' + escapeHtml(String(a.x || 0)) + '%, ' + escapeHtml(String(a.y || 0)) + '%) · ' + escapeHtml(a.note || '') + '</div>'
+            ).join('') + '</div>'
+          : '';
         const previewBlock = f.hasPrototypeHtml && f.prototypePreviewUrl
           ? '<div class="preview-toolbar">' +
               '<button class="ghost small" data-preview-toggle="' + escapeHtml(f.slug) + '">' +
                 (isPreviewOpen ? '收起交互原型预览' : '展开交互原型预览') +
               '</button>' +
+              (isPreviewOpen
+                ? '<button class="ghost small" data-annot-toggle="' + escapeHtml(f.slug) + '">' +
+                    (isAnnotMode ? '退出点击批注' : '点选区域批注') +
+                  '</button>'
+                : '') +
               '<a class="preview-link" href="' + escapeHtml(f.prototypePreviewUrl) + '" target="_blank" rel="noopener">新窗口打开预览 ↗</a>' +
             '</div>' +
             (isPreviewOpen
-              ? '<div class="preview-frame-wrap"><iframe class="preview-frame" sandbox="allow-scripts" title="原型预览" src="' + escapeHtml(f.prototypePreviewUrl) + '"></iframe></div>'
+              ? '<div class="preview-frame-wrap">' +
+                  '<iframe class="preview-frame" sandbox="allow-scripts" title="原型预览" src="' + escapeHtml(f.prototypePreviewUrl) + '"></iframe>' +
+                  (isAnnotMode ? '<div class="preview-annot-overlay" data-annot-overlay="' + escapeHtml(f.slug) + '" title="点击原型区域添加视觉批注">' + markersHtml + '</div>' : markersHtml) +
+                '</div>' +
+                composerHtml +
+                annotListHtml
               : '')
           : '';
         return '<div class="feature-box">' +
@@ -1727,8 +1322,81 @@ const DASHBOARD_HTML = `<!doctype html>
       if (previewBtn) {
         const slug = previewBtn.getAttribute('data-preview-toggle');
         openPreviewSlugs[slug] = !openPreviewSlugs[slug];
+        if (openPreviewSlugs[slug]) {
+          fetch('/api/preview/' + encodeURIComponent(slug) + '/annotations')
+            .then((r) => r.json())
+            .then((d) => {
+              if (d && Array.isArray(d.annotations)) {
+                annotationsBySlug[slug] = d.annotations;
+                lastActiveHtml = '';
+                refreshStatus().catch(() => {});
+              }
+            })
+            .catch(() => {});
+        }
         lastActiveHtml = '';
         refreshStatus().catch(() => {});
+        return;
+      }
+
+      const annotToggleBtn = target.closest('[data-annot-toggle]');
+      if (annotToggleBtn) {
+        const slug = annotToggleBtn.getAttribute('data-annot-toggle');
+        annotModeSlugs[slug] = !annotModeSlugs[slug];
+        if (!annotModeSlugs[slug]) {
+          delete annotDraftBySlug[slug];
+        }
+        lastActiveHtml = '';
+        refreshStatus().catch(() => {});
+        return;
+      }
+
+      const annotOverlay = target.closest('[data-annot-overlay]');
+      if (annotOverlay) {
+        const slug = annotOverlay.getAttribute('data-annot-overlay');
+        const rect = annotOverlay.getBoundingClientRect();
+        const pctX = rect.width > 0 ? Math.round(((ev.clientX - rect.left) / rect.width) * 1000) / 10 : 0;
+        const pctY = rect.height > 0 ? Math.round(((ev.clientY - rect.top) / rect.height) * 1000) / 10 : 0;
+        annotDraftBySlug[slug] = { x: pctX, y: pctY, selector: 'preview-region(' + pctX + '%,' + pctY + '%)' };
+        lastActiveHtml = '';
+        refreshStatus().catch(() => {});
+        return;
+      }
+
+      const annotCancelBtn = target.closest('[data-annot-cancel]');
+      if (annotCancelBtn) {
+        const slug = annotCancelBtn.getAttribute('data-annot-cancel');
+        delete annotDraftBySlug[slug];
+        lastActiveHtml = '';
+        refreshStatus().catch(() => {});
+        return;
+      }
+
+      const annotSubmitBtn = target.closest('[data-annot-submit]');
+      if (annotSubmitBtn) {
+        const slug = annotSubmitBtn.getAttribute('data-annot-submit');
+        const draft = annotDraftBySlug[slug] || { x: 0, y: 0, selector: 'preview-canvas' };
+        const inputEl = document.querySelector('[data-annot-input="' + slug + '"]');
+        const note = inputEl ? inputEl.value.trim() : '';
+        if (!note) {
+          showToast('请填写批注意见');
+          return;
+        }
+        fetch('/api/preview/' + encodeURIComponent(slug) + '/annotations', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ x: draft.x, y: draft.y, selector: draft.selector, note })
+        })
+          .then((r) => r.json().then((d) => ({ ok: r.ok, d })))
+          .then(({ ok, d }) => {
+            if (!ok) throw new Error((d && d.error) || '提交失败');
+            annotationsBySlug[slug] = Array.isArray(d.annotations) ? d.annotations : [];
+            delete annotDraftBySlug[slug];
+            showToast('已保存视觉批注并推送到管家收件箱');
+            lastActiveHtml = '';
+            refreshStatus().catch(() => {});
+          })
+          .catch((err) => showToast('批注保存失败：' + err.message));
         return;
       }
 
@@ -1773,6 +1441,42 @@ const server = http.createServer(async (req, res) => {
           'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data: blob:; font-src data:",
         });
         res.end(html);
+      } catch (err) {
+        if (err && err.statusCode) {
+          sendJson(res, err.statusCode, { error: err.message });
+          return;
+        }
+        sendJson(res, 500, { error: extractJsonOrCommandError(err) });
+      }
+      return;
+    }
+
+    const previewAnnotMatch = /^\/api\/preview\/([^/]+)\/annotations$/i.exec(urlPath);
+    if (previewAnnotMatch && (req.method === 'GET' || req.method === 'POST')) {
+      try {
+        let decodedSlug = '';
+        try {
+          decodedSlug = decodeURIComponent(previewAnnotMatch[1]);
+        } catch {
+          throw httpError(400, '非法的原型批注路径编码');
+        }
+        if (!STRICT_SLUG_RE.test(decodedSlug) || !isValidSlug(decodedSlug)) {
+          throw httpError(400, '非法的功能标识 (slug)');
+        }
+        if (req.method === 'GET') {
+          const annotations = readPreviewAnnotations(decodedSlug);
+          sendJson(res, 200, { ok: true, slug: decodedSlug, annotations });
+          return;
+        }
+        const body = await readJsonBody(req);
+        const saved = savePreviewAnnotation(decodedSlug, body);
+        sendJson(res, 200, {
+          ok: true,
+          slug: decodedSlug,
+          annotation: saved.annotation,
+          guidanceCard: saved.guidanceCard,
+          annotations: saved.annotations,
+        });
       } catch (err) {
         if (err && err.statusCode) {
           sendJson(res, err.statusCode, { error: err.message });

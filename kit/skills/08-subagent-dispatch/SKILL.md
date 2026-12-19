@@ -1,13 +1,13 @@
 ---
 name: 08-subagent-dispatch
-description: 里程碑分身统筹与并行派发技能。定义 coach-manager/explorer/worker/verifier 4 个内置角色协作、Codex/Cursor 嵌套能力边界、波次进度同步（progress.mjs）与受限环境静默扁平降级规则。
+description: 里程碑分身统筹与并行派发技能。定义 coach-manager/explorer/worker/verifier 4 个内置角色协作、宿主嵌套能力边界、波次进度同步（progress.mjs）与受限环境静默扁平降级规则。
 ---
 
 # 08-subagent-dispatch：里程碑分身协同与嵌套编排规范
 
 核心目的：**主对话只管需求、原型、架构、里程碑拍板和最终验收；繁重的跨模块侦察、并发切片开发和独立验证交给子分身在隔离上下文里推进，绝不污染主对话、绝不踩踏文件。**
 
-## 4 个内置子分身角色（Cursor `.cursor/agents/` / Codex `.codex/agents/`）
+## 4 个内置子分身角色（由当前宿主适配器加载）
 
 | 角色名 | 权限 | 职责定位 |
 | :--- | :--- | :--- |
@@ -18,17 +18,24 @@ description: 里程碑分身统筹与并行派发技能。定义 coach-manager/e
 
 ---
 
-## 双端宿主嵌套能力边界与静默降级矩阵
+## 宿主嵌套能力边界与静默降级矩阵
 
-由于不同宿主工具对“子分身再派发子分身（嵌套）”的能力支持不同，**必须自动探测并平滑适配，绝不让嵌套报错阻塞新手**：
+不同宿主工具对“子分身再派发（嵌套）”的能力支持不同，**必须按宿主能力自动协商并平滑适配，绝不让嵌套报错阻塞新手**：
 
-| 运行宿主环境 | 嵌套能力边界 | 实际编排模式与进度同步机制 |
+| 宿主能力档位 | 嵌套能力边界 | 实际编排模式与进度同步机制 |
 | :--- | :--- | :--- |
-| **Codex**（`.codex/config.toml` 配有 `max_depth >= 2`、`max_concurrent_threads_per_session >= 6`、`[agents.coach-manager]`） | 原生支持 **2 层嵌套**（`主会话 → coach-manager → worker/explorer/verifier`） | **`manager-nested`**：主会话把里程碑交给 `coach-manager`；结合波次返回 + `resume_agent` / `send_input` 与 `.dev-coach/milestone-progress.json` 实现按波次精简进度同步 |
-| **Cursor 桌面端 IDE** | 自定义子分身继承 `Task` 工具，支持 **1 层嵌套**（`主会话 → coach-manager → 子开发/侦察/验证分身`） | **`manager-nested`**：主会话通过 `Task` 派发 `coach-manager`，按波次返回并读取 `progress.mjs status` 输出精简进度卡 |
-| **Cursor CLI / `max_depth = 1` / 关闭管家** | 宿主不允许子分身再拉起子分身 | **静默扁平降级（`flat-fallback`）**：主会话直接按里程碑波次拉起 `coach-explorer` / `coach-worker` / `coach-verifier`（或单层不可用时顺序执行），写入 `--mode flat-fallback`，**对新手完全无感、绝不报错卡死** |
+| **支持子分身嵌套派发且开启管家**（宿主允许 `coach-manager` 再次拉起下级分身且 `managerEnabled !== false`） | 支持 **分层嵌套**（`主会话 → coach-manager → explorer/worker/verifier`） | **`manager-nested`**：主会话把里程碑交给 `coach-manager`，按波次推进并结合 `.dev-coach/milestone-progress.json` 与 `progress.mjs status` 输出精简进度卡 |
+| **仅支持单层子分身 / 嵌套受限 / 关闭管家**（不支持子分身嵌套、并发配额受限或 `managerEnabled === false`） | 宿主不允许子分身再拉起子分身 | **静默扁平降级（`flat-fallback`）**：主会话直接按里程碑波次拉起 `coach-explorer` / `coach-worker` / `coach-verifier`（若宿主完全不支持子分身则顺序执行切片），写入 `--mode flat-fallback`，**对新手完全无感、绝不报错卡死** |
 
-> 说明：两家宿主均不支持“子分身后台运行中途靠内置定时器强行往空闲主对话插播消息”，因此统一采用 **“.dev-coach/milestone-progress.json 实时落盘 + `board.mjs` 每 2 秒自动轮询看板 + 主会话按波次精简汇报”** 的可靠同步机制。
+> 说明：各宿主统一采用 **“.dev-coach/milestone-progress.json 实时落盘 + `board.mjs` / `hub.mjs` 自动轮询看板 + 主会话按波次精简汇报”** 的可靠同步机制，不依赖后台定时向空闲主会话插播消息。
+
+---
+
+## S / M / L 风险车道与模型层级建议（`PP-07`）
+
+- **S 级（`≤2` 文件微调）**：推荐轻量快速模型直接完成，免走重型多波次分身编排，减少主对话与等待开销。
+- **M 级（单模块新能力）**：侦察与简单切片实现选用中量级模型，收尾派 `coach-verifier` 使用独立只读模型做双轴审查。
+- **L 级（新项目 / 跨模块 / 改库）**：架构设计、主对话与 `coach-manager` 统筹使用高推理模型，具体独立切片并行分发给 `coach-worker` 避免主会话上下文污染；每波次同步检查 `.dev-coach/steward-inbox.json` 防止脑容量过载。
 
 ---
 

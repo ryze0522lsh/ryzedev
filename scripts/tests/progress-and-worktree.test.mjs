@@ -18,6 +18,7 @@ import {
   withTempDir,
   writeTextFile,
 } from './helpers/e2e-helpers.mjs';
+import { stripAdapterCheatSheet } from '../../kit/tools/lib/host-render.mjs';
 
 const normFsPath = (p) => {
   const rp = fs.realpathSync(p);
@@ -313,7 +314,13 @@ describe('Progress & Worktree Suite', { concurrency: 3 }, () => {
       for (const skill of ['03-spec-apply', '08-subagent-dispatch']) {
         const cText = normLf(readTextFile(path.join(dualProj, '.cursor', 'skills', skill, 'SKILL.md')));
         const xText = normLf(readTextFile(path.join(dualProj, '.codex', 'skills', skill, 'SKILL.md')));
-        assert.equal(cText, xText, `${skill} Cursor/Codex parity`);
+        assert.equal(
+          normLf(stripAdapterCheatSheet(cText)),
+          normLf(stripAdapterCheatSheet(xText)),
+          `${skill} Cursor/Codex core body parity`
+        );
+        assert.ok(cText.includes('Cursor 速查') && cText.includes('/dc-init'), `${skill} Cursor missing cheat sheet`);
+        assert.ok(xText.includes('Codex CLI 速查') && xText.includes('$dc-init'), `${skill} Codex missing cheat sheet`);
         assert.ok(cText.includes('coach-manager'), `${skill} must route to coach-manager`);
         assert.ok(/降级|扁平|fallback/i.test(cText), `${skill} must describe flat fallback`);
       }

@@ -1,7 +1,7 @@
 {
   "name": "dev-coach-kit",
-  "version": "1.1.0",
-  "description": "面向零基础用户与新手的科学 AI 开发与交付测试助手自举套件（适配 Cursor 与 Codex，零外部依赖）",
+  "version": "2.2.0",
+  "description": "面向零基础用户与新手的科学 AI 开发与交付测试助手自举套件 v2.2.0（适配 Cursor、Codex、Claude Code 与多端开放 Agent，零外部依赖）",
   "type": "module",
   "private": true,
   "bin": {

@@ -9,7 +9,8 @@ description: 科学排障与最小修复技能。当用户反馈报错、白屏�
 
 ## 执行步骤
 
-1. **听懂现象，必要时先保存保护点**：
+1. **听懂现象，切换修障通道并保存保护点**：
+   - 若处于日常修障或用户已明确指令“返回修复”缺陷单，先执行 `node .dev-coach/scripts/steward.mjs phase --enter s-lane --json`（如在 QA 只读锁态且用户尚未指令“返回修复”，严禁强行切出）。
    - 如果用户当前工作区有尚未存档的改动，先执行 `node .dev-coach/scripts/checkpoint.mjs save "修Bug前自动保护"`，确保万一修偏可随时撤回。
 2. **先复现，再动手（系统化 7 级复现反馈环）**：
    - 从最低成本、最贴近故障现场的层级开始，逐级锁定稳定复现路径（确认“在什么条件下 100% 触发”，复杂跨模块排查可派 `coach-explorer` 只读定位）：
@@ -26,7 +27,7 @@ description: 科学排障与最小修复技能。当用户反馈报错、白屏�
    - 只修改解决该 Bug 必需的最小范围文件，严禁顺手大改无关代码。
 4. **回归验证与 3 轮熔断（第 2 轮失败后强制 `attack-the-premise`）**：
    - 重新运行复现验证 + 全量测试 + 构建，确认旧问题解决且没有引入新问题。
-   - **第 2 轮失败后 → 强制插入 `attack-the-premise`（前提证伪）**：如果同一问题连修 2 轮仍未解决，**在编写第 3 轮修复代码之前必须先停手**！把前两轮一直默认成立的隐含前提**写成 1 句话**，并运行 1 个最小实验（如只读探针/隔离 Harness）直接证伪该前提；只有确认或修正了根本前提后，才允许编写第 3 轮修复。
+   - **第 2 轮失败后 → 强制插入 `attack-the-premise`（前提证伪）**：如果同一问题连修 2 轮仍未解决，**在编写第 3 轮修复代码之前必须先停手**！把前两轮一直默认成立的隐含前提**写成 1 句话**，并运行 1 个最小实验（如只读探针/隔离 Harness）直接证伪该前提，再执行 `node .dev-coach/scripts/steward.mjs premise --note "<1句话前提证伪结论>" --json`；只有确认或修正了根本前提后，才允许编写第 3 轮修复。
    - **3 轮熔断**：如果第 3 轮仍未解决（同一报错连续尝试修复 3 次仍未解决），立刻停手！若当前处于活跃里程碑（存在 `.dev-coach/milestone-progress.json`），同步记录一次告警：
      ```bash
      node .dev-coach/scripts/progress.mjs alert --level breaker --message "<白话卡点简述>" --json
@@ -44,6 +45,6 @@ description: 科学排障与最小修复技能。当用户反馈报错、白屏�
      node .dev-coach/scripts/doc-sync.mjs check --json
      ```
    - **会话复盘（重复踩坑优先转为机械检查）**：若该 Bug 具有可复发风险（尤其经历第 2 轮 `attack-the-premise` 或 3 轮熔断），**优先固化为自动化回归测试、Lint 规则或脚本级机械检查**，禁止把冗长排障经验直接堆砌进 `AGENTS.md`；仅无法自动化校验的项目边界，才用 1 句话询问用户是否精炼追加 1 条约定到 `AGENTS.md` 顶部 `<!-- project-rules:start -->`（≤8 条；`stealth` 改记 `.dev-coach/AGENTS.dev-coach.md`）。
-   - 修复通过且文档对齐后执行：`node .dev-coach/scripts/checkpoint.mjs save "修复问题: <白话问题简述>"`（若 Codex `-s workspace-write` 沙箱返回 `sandboxReadonlyGit: true`，可提示用 `-s danger-full-access` / 宿主 Git 存档，或先加 `--fallback-backup` 保留文件级应急备份）。
-   - 若本轮修复源于 `/dc-ceshijiaofu`（或 `/dc-qa`）缺陷单确认后的回流修复，只修复用户确认的缺陷项，并在验证通过后提醒用户可新开干净会话再运行 `/dc-ceshijiaofu` 或 `/dc-qa`（Codex 用 `$dc-ceshijiaofu` / `$dc-qa`）做一次复测。
+   - 修复通过且文档对齐后执行：`node .dev-coach/scripts/checkpoint.mjs save "修复问题: <白话问题简述>"`（若当前运行沙箱将 `.git/` 挂载为只读并返回 `sandboxReadonlyGit: true`，可提示用户在宿主终端或解除只读沙箱后执行存档，或先加 `--fallback-backup` 保留文件级应急备份）。
+   - 若本轮修复源于 `dc-ceshijiaofu`（或 `dc-qa`）缺陷单确认后的回流修复，只修复用户确认的缺陷项，并在验证通过后提醒用户可新开干净会话再触发 `dc-ceshijiaofu` 或 `dc-qa` 指令做一次复测。
    - 用精简人话说明（附阶段提示）：**原来为什么出错、这次修了哪里、实测什么结果**，请用户再点一下确认。

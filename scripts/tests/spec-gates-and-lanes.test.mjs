@@ -15,6 +15,7 @@ import {
   writeSpecStages,
   writeTextFile,
 } from './helpers/e2e-helpers.mjs';
+import { stripAdapterCheatSheet } from '../../kit/tools/lib/host-render.mjs';
 
 describe('Spec Gates & S/M/L Lanes Suite', { concurrency: 3 }, () => {
   it('Step 2 (2a-2e): Four sequential stage gates, out-of-order blocking, UI prototype.html & non-UI checks', async () => {
@@ -668,11 +669,15 @@ describe('Spec Gates & S/M/L Lanes Suite', { concurrency: 3 }, () => {
       // T1-F3-05
       const cursorArchive = normLf(readTextFile(path.join(proj, '.cursor', 'skills', '04-spec-archive', 'SKILL.md')));
       const codexArchive = normLf(readTextFile(path.join(proj, '.codex', 'skills', '04-spec-archive', 'SKILL.md')));
-      assert.equal(cursorArchive, codexArchive, '04-spec-archive Cursor/Codex parity');
+      assert.equal(
+        normLf(stripAdapterCheatSheet(cursorArchive)),
+        normLf(stripAdapterCheatSheet(codexArchive)),
+        '04-spec-archive Cursor/Codex core parity'
+      );
       assert.ok(cursorArchive.includes('里程碑'), '04-spec-archive must cover milestone acceptance');
       assert.ok(
-        cursorArchive.includes('/dc-ceshijiaofu') && cursorArchive.includes('/dc-qa'),
-        '04-spec-archive must mention /dc-ceshijiaofu and /dc-qa transition'
+        cursorArchive.includes('dc-ceshijiaofu') && cursorArchive.includes('dc-qa'),
+        '04-spec-archive must mention dc-ceshijiaofu and dc-qa transition'
       );
     });
   });

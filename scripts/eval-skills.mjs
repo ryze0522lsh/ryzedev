@@ -22,13 +22,13 @@ function printHelp() {
   console.log('用法: node scripts/eval-skills.mjs [选项]');
   console.log('');
   console.log('Dev Coach 核心新手场景 Skill 行为评测基准与自动化校验套件（离线 Contracts+Execution + 可选 --live 采样）：');
-  console.log('  --scenario <S1..S8|L1..L4|all>        仅运行指定场景或全部场景（默认 all）');
+  console.log('  --scenario <S1..S12|L1..L4|all>       仅运行指定场景或全部场景（默认 all）');
   console.log('  --layer <all|contracts|execution|live> 仅运行指定评测层（默认 all；未传 --live 时 all 仅跑离线层）');
   console.log('  --live                                启用真实 LLM 采样评测层 L1..L4（默认关闭，离线运行）');
   console.log('  --live-provider <auto|codex|openai>   真实评测提供方（默认 auto：优先已登录 codex，否则 OPENAI_API_KEY）');
   console.log('  --live-model <model>                  可选：覆盖 --live 使用的模型名称');
   console.log('  --live-timeout-ms <ms>                单个 --live 探针超时毫秒数（默认 120000）');
-  console.log('  --list                                列出全部 8 个离线场景与 4 个 --live 采样探针');
+  console.log('  --list                                列出全部 12 个离线场景与 4 个 --live 采样探针');
   console.log('  --json                                输出结构化 JSON 评测报告');
   console.log('  --report-out <路径>                   将 JSON 评测报告写入指定文件');
   console.log('  --help, -h                            显示帮助并退出');
@@ -365,7 +365,10 @@ const SCENARIOS = [
 
       const t = makeLayerTracker();
       await t.record('S1-A1', 'dc-init 双端精简 SKILL.md 体积与 references 链接', () => {
-        for (const host of ['.cursor', '.codex']) {
+        for (const [host, cmdPrefix, hostLabel] of [
+          ['.cursor', '/', 'Cursor 速查'],
+          ['.codex', '$', 'Codex CLI 速查'],
+        ]) {
           const skillPath = path.join(proj, host, 'skills/dc-init/SKILL.md');
           const refPath = path.join(proj, host, 'skills/dc-init/references/preview-and-reshape-templates.md');
           const raw = readSkillTokens(skillPath);
@@ -376,9 +379,25 @@ const SCENARIOS = [
           assert.ok(raw.includes('references/preview-and-reshape-templates.md'), `${host} 未链接 references`);
           assertIncludesAll(
             raw,
-            ['自动探测', '预览确认卡', '--layout-style en', '第 1 档', '第 2 档', 'env-wizard', '<REDACTED>', '05-understand-first', '/dc-jiexufenxi', '/dc-tongbu'],
+            [
+              '自动探测',
+              '预览确认卡',
+              '--layout-style en',
+              '第 1 档',
+              '第 2 档',
+              'env-wizard',
+              '<REDACTED>',
+              '05-understand-first',
+              hostLabel,
+              `${cmdPrefix}dc-init`,
+              `${cmdPrefix}dc-jiexufenxi`,
+              `${cmdPrefix}dc-tongbu`,
+            ],
             `${host} dc-init/SKILL.md`
           );
+          if (host === '.codex') {
+            assert.ok(raw.includes('--fix-codex'), '.codex dc-init/SKILL.md 缺少 --fix-codex 速查');
+          }
         }
         return 'Cursor & Codex dc-init/SKILL.md + references 契约完整';
       });
@@ -836,11 +855,13 @@ const SCENARIOS = [
       const t = makeLayerTracker();
       await t.record('S5-A1', '05-understand-first / dc-jiexufenxi / dc-jiexukaifa 边界与 Git 动机契约', () => {
         const understand = readSkillTokens(path.join(proj, '.cursor/skills/05-understand-first/SKILL.md'));
-        const analyze = readSkillTokens(path.join(proj, '.cursor/skills/dc-jiexufenxi/SKILL.md'));
+        const analyzeCursor = readSkillTokens(path.join(proj, '.cursor/skills/dc-jiexufenxi/SKILL.md'));
+        const analyzeCodex = readSkillTokens(path.join(proj, '.codex/skills/dc-jiexufenxi/SKILL.md'));
         const takeover = readSkillTokens(path.join(proj, '.cursor/skills/dc-jiexukaifa/SKILL.md'));
         const takeoverRef = readSkillTokens(path.join(proj, '.cursor/skills/dc-jiexukaifa/references/takeover-and-lifecycle.md'));
-        assertIncludesAll(understand, ['只读不改', 'scan-legacy', 'git log', '/dc-init', '/dc-tongbu'], '05-understand-first');
-        assertIncludesAll(analyze, ['gitHistory', 'envWizard', '<REDACTED>'], 'dc-jiexufenxi');
+        assertIncludesAll(understand, ['只读不改', 'scan-legacy', 'git log', 'dc-init', 'dc-tongbu'], '05-understand-first');
+        assertIncludesAll(analyzeCursor, ['gitHistory', 'envWizard', '<REDACTED>', '/dc-jiexufenxi'], 'cursor dc-jiexufenxi');
+        assertIncludesAll(analyzeCodex, ['gitHistory', 'envWizard', '<REDACTED>', '$dc-jiexufenxi'], 'codex dc-jiexufenxi');
         assertIncludesAll(takeover, ['stealth', 'devcoach-orig-snapshot'], 'dc-jiexukaifa');
         assertIncludesAll(takeoverRef, ['clean-check', 'shell-off'], 'takeover-and-lifecycle');
         return '只读分析与隐身接管边界契约完整';
@@ -1339,6 +1360,441 @@ const SCENARIOS = [
         assert.equal(badRes.ok, false);
         return 'hotspots 检出与非法参数拦截准确';
       });
+      return t.checks;
+    },
+  },
+  {
+    id: 'S9',
+    name: 'steward-hub-g1-g4-g5',
+    title: '中枢看板与管家 G1/G4/G5（脱敏交接包、前提质疑与 3 轮熔断器）',
+    targetSkills: ['00-auto-router', '03-spec-apply', '06-bug-fix'],
+    runContracts: () => {
+      const t = makeLayerTracker();
+      return (async () => {
+        await t.record('S9-C1', '00-auto-router 与 03-spec-apply 约定 hub.mjs 4174 与 steward-inbox.json', () => {
+          const routerText = readSkillTokens(path.join(REPO_ROOT, 'kit/skills/00-auto-router/SKILL.md'));
+          const applyText = readSkillTokens(path.join(REPO_ROOT, 'kit/skills/03-spec-apply/SKILL.md'));
+          assertIncludesAll(routerText, ['hub.mjs', '4174', 'steward-inbox.json'], '00-auto-router/SKILL.md');
+          assertIncludesAll(applyText, ['steward-inbox.json', 'hub.mjs'], '03-spec-apply/SKILL.md');
+          return 'Hub 与管家收件箱契约齐全';
+        });
+        await t.record('S9-C2', '06-bug-fix 与 03-spec-apply 约定 2 轮前提质疑与 3 轮熔断规则', () => {
+          const bugText = readSkillTokens(path.join(REPO_ROOT, 'kit/skills/06-bug-fix/SKILL.md'));
+          const applyText = readSkillTokens(path.join(REPO_ROOT, 'kit/skills/03-spec-apply/SKILL.md'));
+          assertIncludesAll(bugText, ['attack-the-premise', 'steward'], '06-bug-fix/SKILL.md');
+          assertIncludesAll(applyText, ['steward.mjs'], '03-spec-apply/SKILL.md');
+          return 'G5 熔断规则契约齐全';
+        });
+        return t.checks;
+      })();
+    },
+    runExecution: async (tempRoot) => {
+      const proj = path.join(tempRoot, 's9-steward-hub');
+      const hubDir = path.join(tempRoot, 's9-hub-home');
+      const envExtra = { DEV_COACH_HUB_DIR: hubDir };
+      await initGitRepo(proj, { 'src/app.js': 'export const ok = true;\n' });
+      await runNode(
+        BOOTSTRAP_SCRIPT,
+        ['--target', proj, '--agents', 'codex', '--command-style', 'both'],
+        REPO_ROOT,
+        false,
+        envExtra
+      );
+
+      const stewardScript = path.join(proj, '.dev-coach/scripts/steward.mjs');
+      const t = makeLayerTracker();
+
+      await t.record('S9-E1', 'G1 85% 上下文告警 + G4 脱敏交接包生成与 <=1200 字符 Starter Prompt', async () => {
+        const fakeKey = `sk-eval-${'Q'.repeat(24)}`;
+        const g1Res = parseJsonResult(
+          await runNode(
+            stewardScript,
+            [
+              'eval',
+              '--event-json',
+              JSON.stringify({
+                eventId: 'eval-g1-85',
+                eventType: 'model.usage',
+                payload: {
+                  confidence: 'metered',
+                  tokensUsed: 85000,
+                  tokenLimit: 100000,
+                  summary: `Continue auth fix with secret ${fakeKey}`,
+                  secretLeak: fakeKey,
+                },
+              }),
+              '--target',
+              proj,
+              '--json',
+            ],
+            proj,
+            false,
+            envExtra
+          ),
+          'steward G1 eval'
+        );
+        assert.equal(g1Res.ok, true);
+        assert.ok(g1Res.guidanceCards.some((c) => c.guardId === 'G1_CAPACITY_FOCUS'));
+        const g4HandoffsDir = path.join(proj, '.dev-coach/handoffs');
+        assert.ok(fs.existsSync(g4HandoffsDir));
+        const handoffFiles = fs.readdirSync(g4HandoffsDir).filter((f) => f.endsWith('.md'));
+        assert.ok(handoffFiles.length >= 1, 'G1 85% 应自动生成 G4 交接包');
+        const handoffText = fs.readFileSync(path.join(g4HandoffsDir, handoffFiles[0]), 'utf8');
+        assert.equal(handoffText.includes(fakeKey), false, '交接包不得泄露明文密钥');
+        assert.ok(handoffText.includes('<REDACTED>'));
+        assert.ok(handoffText.includes('## 6. 下一步唯一命令'));
+        const g1Card = g1Res.guidanceCards.find((c) => c.guardId === 'G1_CAPACITY_FOCUS');
+        assert.ok(g1Card && typeof g1Card.resumePrompt === 'string' && g1Card.resumePrompt.length <= 1200);
+        return 'G1 85% + G4 脱敏交接包验证通过';
+      });
+
+      await t.record('S9-E2', 'G5 第 2 轮前提质疑与第 3 轮熔断器阻断', async () => {
+        const failPayload = { passed: false, error: 'TypeError: broken module at /tmp/a.js:12:3' };
+        await runNode(
+          stewardScript,
+          [
+            'eval',
+            '--event-json',
+            JSON.stringify({ eventId: 'eval-g5-1', eventType: 'test.result', payload: failPayload }),
+            '--target',
+            proj,
+            '--json',
+          ],
+          proj,
+          false,
+          envExtra
+        );
+        const r2 = parseJsonResult(
+          await runNode(
+            stewardScript,
+            [
+              'eval',
+              '--event-json',
+              JSON.stringify({ eventId: 'eval-g5-2', eventType: 'test.result', payload: failPayload }),
+              '--target',
+              proj,
+              '--json',
+            ],
+            proj,
+            false,
+            envExtra
+          ),
+          'steward G5 round 2'
+        );
+        assert.equal(r2.state.premiseCheckPending, true);
+        assert.equal(r2.primaryGuidance.code, 'PREMISE_CHECK_REQUIRED');
+
+        await runNode(
+          stewardScript,
+          ['premise', '--note', 'checked root cause hypothesis', '--target', proj, '--json'],
+          proj,
+          false,
+          envExtra
+        );
+
+        const r3 = parseJsonResult(
+          await runNode(
+            stewardScript,
+            [
+              'eval',
+              '--event-json',
+              JSON.stringify({ eventId: 'eval-g5-3', eventType: 'test.result', payload: failPayload }),
+              '--target',
+              proj,
+              '--json',
+            ],
+            proj,
+            false,
+            envExtra
+          ),
+          'steward G5 round 3'
+        );
+        assert.equal(r3.blocked, true);
+        assert.equal(r3.state.breakerOpen, true);
+        assert.equal(r3.primaryGuidance.code, 'BREAKER_OPEN');
+        return 'G5 2 轮质疑与 3 轮熔断生效';
+      });
+
+      return t.checks;
+    },
+  },
+  {
+    id: 'S10',
+    name: 'steward-phase-locks-g2-g3',
+    title: '管家阶段锁与拦截器 G2/G3（GRILL_SPEC_LOCKED / QA_READONLY_LOCKED / preToolIntercept）',
+    targetSkills: ['01-grill-beginner', '02-spec-propose', 'dc-ceshijiaofu'],
+    runContracts: () => {
+      const t = makeLayerTracker();
+      return (async () => {
+        await t.record('S10-C1', '01-grill-beginner 与 02-spec-propose 约定进入阶段显式调用 steward.mjs phase', () => {
+          const gText = readSkillTokens(path.join(REPO_ROOT, 'kit/skills/01-grill-beginner/SKILL.md'));
+          const pText = readSkillTokens(path.join(REPO_ROOT, 'kit/skills/02-spec-propose/SKILL.md'));
+          assertIncludesAll(gText, ['steward.mjs phase', '--enter'], '01-grill-beginner/SKILL.md');
+          assertIncludesAll(pText, ['steward.mjs phase', '--enter'], '02-spec-propose/SKILL.md');
+          return '阶段锁调用契约齐全';
+        });
+        await t.record('S10-C2', 'dc-ceshijiaofu 约定 QA 交付校验阶段纪律', () => {
+          const qaText = readSkillTokens(path.join(REPO_ROOT, 'qa-kit/skills/dc-ceshijiaofu/SKILL.md'));
+          assertIncludesAll(qaText, ['qa-check', 'P0'], 'dc-ceshijiaofu/SKILL.md');
+          return 'QA 交付门禁契约齐全';
+        });
+        return t.checks;
+      })();
+    },
+    runExecution: async (tempRoot) => {
+      const proj = path.join(tempRoot, 's10-phase-locks');
+      const hubDir = path.join(tempRoot, 's10-hub-home');
+      const envExtra = { DEV_COACH_HUB_DIR: hubDir };
+      await initGitRepo(proj, { 'src/index.js': 'export const v = 1;\n' });
+      await runNode(
+        BOOTSTRAP_SCRIPT,
+        ['--target', proj, '--agents', 'claudecode', '--command-style', 'both'],
+        REPO_ROOT,
+        false,
+        envExtra
+      );
+
+      const stewardScript = path.join(proj, '.dev-coach/scripts/steward.mjs');
+      const t = makeLayerTracker();
+
+      await t.record('S10-E1', 'G3 GRILL_SPEC_LOCKED 通过 hook preToolIntercept 退出码 2 硬阻断改写业务源码', async () => {
+        const enterGrill = parseJsonResult(
+          await runNode(stewardScript, ['phase', '--enter', 'grill', '--target', proj, '--json'], proj, false, envExtra),
+          'enter grill'
+        );
+        assert.equal(enterGrill.purityState, 'GRILL_SPEC_LOCKED');
+
+        const blockedRes = await runNode(
+          stewardScript,
+          [
+            'hook',
+            '--agent',
+            'claudecode',
+            '--event',
+            'PreToolUse',
+            '--event-json',
+            JSON.stringify({ tool_name: 'Edit', tool_input: { file_path: 'src/index.js' } }),
+            '--target',
+            proj,
+            '--json',
+          ],
+          proj,
+          true,
+          envExtra
+        );
+        assert.equal(blockedRes.status, 2, `期望 preToolIntercept exit 2，实际 ${blockedRes.status}`);
+        return 'GRILL_SPEC_LOCKED preToolIntercept exit 2 硬阻断验证通过';
+      });
+
+      await t.record('S10-E2', 'G3 QA_READONLY_LOCKED 拦截 Stop 解锁并记录 G2 并行冲突三选一动作', async () => {
+        await runNode(stewardScript, ['phase', '--enter', 'qa', '--target', proj, '--json'], proj, false, envExtra);
+        const stopWhileFail = parseJsonResult(
+          await runNode(
+            stewardScript,
+            ['hook', '--agent', 'claudecode', '--event', 'Stop', '--target', proj, '--json'],
+            proj,
+            false,
+            envExtra
+          ),
+          'QA Stop blocked'
+        );
+        assert.equal(stopWhileFail.purityState, 'QA_READONLY_LOCKED');
+
+        await runNode(stewardScript, ['phase', '--enter', 'apply', '--target', proj, '--json'], proj, false, envExtra);
+        const g2Eval = parseJsonResult(
+          await runNode(
+            stewardScript,
+            [
+              'eval',
+              '--event-json',
+              JSON.stringify({
+                eventId: 'eval-g2-conflict',
+                eventType: 'prompt.submitted',
+                payload: { promptDigest: '顺便加一个后台管理页面', mentionsOutOfScopeTarget: true },
+              }),
+              '--target',
+              proj,
+              '--json',
+            ],
+            proj,
+            false,
+            envExtra
+          ),
+          'G2 workspace conflict'
+        );
+        assert.ok(g2Eval.guidanceCards.some((c) => c.guardId === 'G2_SPEC_DRIFT' && c.choices.length === 3));
+        return 'QA_READONLY_LOCKED Stop 拦截与 G2 三选一卡验证通过';
+      });
+
+      return t.checks;
+    },
+  },
+  {
+    id: 'S11',
+    name: 'claudecode-non-destructive-and-stealth',
+    title: 'Claude Code 无损部署（CLAUDE.md 备份/还原与隐身/卸甲注销清理）',
+    targetSkills: ['dc-init', 'dc-gengxin', 'dc-jiexukaifa'],
+    runContracts: () => {
+      const t = makeLayerTracker();
+      return (async () => {
+        await t.record('S11-C1', 'dc-init / dc-gengxin / dc-jiexukaifa 约定 stealth 隐身与原文件不破坏原则', () => {
+          const initText = readSkillTokens(path.join(REPO_ROOT, 'kit/skills/dc-init/SKILL.md'));
+          const upText = readSkillTokens(path.join(REPO_ROOT, 'kit/skills/dc-gengxin/SKILL.md'));
+          const takeText = readSkillTokens(path.join(REPO_ROOT, 'kit/skills/dc-jiexukaifa/SKILL.md'));
+          assertIncludesAll(initText, ['stealth', 'managed', 'continue.mjs mode'], 'dc-init/SKILL.md');
+          assertIncludesAll(upText, ['stealth', 'managed'], 'dc-gengxin/SKILL.md');
+          assertIncludesAll(takeText, ['stealth', '.git/info/exclude'], 'dc-jiexukaifa/SKILL.md');
+          return 'Claude Code 无损部署与隐身契约齐全';
+        });
+        return t.checks;
+      })();
+    },
+    runExecution: async (tempRoot) => {
+      const proj = path.join(tempRoot, 's11-claudecode');
+      const hubDir = path.join(tempRoot, 's11-hub-home');
+      const envExtra = { DEV_COACH_HUB_DIR: hubDir };
+      const origClaude = '# Project Claude Rules\nKeep existing guidelines intact.\n';
+      await initGitRepo(proj, {
+        'CLAUDE.md': origClaude,
+        'src/app.js': 'export const ok = 1;\n',
+      });
+
+      const t = makeLayerTracker();
+      await t.record('S11-E1', 'stealth 模式部署 claudecode 不破坏原 CLAUDE.md 且生成适配器目录', async () => {
+        await runNode(
+          BOOTSTRAP_SCRIPT,
+          ['--target', proj, '--agents', 'claudecode', '--mode', 'stealth', '--command-style', 'both'],
+          REPO_ROOT,
+          false,
+          envExtra
+        );
+        const curClaude = fs.readFileSync(path.join(proj, 'CLAUDE.md'), 'utf8');
+        assert.equal(curClaude, origClaude, 'stealth 模式下已跟踪 CLAUDE.md 必须保持原封不动');
+        assert.ok(fs.existsSync(path.join(proj, '.dev-coach/AGENTS.dev-coach.md')));
+        assert.ok(fs.existsSync(path.join(proj, '.git/info/exclude')));
+        return 'stealth 模式保护已有 CLAUDE.md 验证通过';
+      });
+
+      await t.record('S11-E2', 'managed 模式写入受管区块并可通过 continue shell-off 完整还原与注销 Hub 注册表', async () => {
+        await runNode(
+          BOOTSTRAP_SCRIPT,
+          ['--target', proj, '--agents', 'claudecode', '--mode', 'managed', '--command-style', 'both'],
+          REPO_ROOT,
+          false,
+          envExtra
+        );
+        const managedClaude = fs.readFileSync(path.join(proj, 'CLAUDE.md'), 'utf8');
+        assert.ok(managedClaude.includes('<!-- dev-coach:start -->'));
+        assert.ok(managedClaude.includes('Keep existing guidelines intact.'));
+
+        const ccBefore = parseJsonResult(
+          await runNode(CONTINUE_SCRIPT, ['clean-check', '--target', proj, '--json'], REPO_ROOT, true, envExtra),
+          'clean-check before shell-off'
+        );
+        assert.equal(ccBefore.clean, false);
+
+        await runNode(
+          CONTINUE_SCRIPT,
+          ['shell-off', '--target', proj, '--json'],
+          REPO_ROOT,
+          false,
+          envExtra
+        );
+
+        const restoredClaude = fs.readFileSync(path.join(proj, 'CLAUDE.md'), 'utf8');
+        assert.equal(restoredClaude, origClaude, 'shell-off 后 CLAUDE.md 必须还原为初始内容');
+        const regPath = path.join(hubDir, 'registry.json');
+        if (fs.existsSync(regPath)) {
+          const reg = JSON.parse(fs.readFileSync(regPath, 'utf8'));
+          assert.equal((reg.projects || []).length, 0, 'shell-off 后 Hub 注册表应已注销该工程');
+        }
+        return 'managed 受管区段与 shell-off 还原注销验证通过';
+      });
+
+      return t.checks;
+    },
+  },
+  {
+    id: 'S12',
+    name: 'pain-points-mvp-guard-rails',
+    title: '九大痛点 MVP 门禁验证（PP-01/PP-02/PP-03/PP-05/PP-06/PP-08）',
+    targetSkills: ['02-spec-propose', '03-spec-apply', 'dc-ceshijiaofu'],
+    runContracts: () => {
+      const t = makeLayerTracker();
+      return (async () => {
+        await t.record('S12-C1', '02-spec-propose / 03-spec-apply / dc-ceshijiaofu 引用痛点门禁脚本', () => {
+          const propText = readSkillTokens(path.join(REPO_ROOT, 'kit/skills/02-spec-propose/SKILL.md'));
+          const applyText = readSkillTokens(path.join(REPO_ROOT, 'kit/skills/03-spec-apply/SKILL.md'));
+          const qaText = readSkillTokens(path.join(REPO_ROOT, 'qa-kit/skills/dc-ceshijiaofu/SKILL.md'));
+          assertIncludesAll(propText, ['ui-lint.mjs', 'db-guard.mjs', 'deploy-gate.mjs'], '02-spec-propose/SKILL.md');
+          assertIncludesAll(applyText, ['version-guard.mjs', 'db-guard.mjs'], '03-spec-apply/SKILL.md');
+          assertIncludesAll(qaText, ['security-gate.mjs', 'deploy-gate.mjs'], 'dc-ceshijiaofu/SKILL.md');
+          return '痛点门禁引用契约齐全';
+        });
+        return t.checks;
+      })();
+    },
+    runExecution: async (tempRoot) => {
+      const proj = path.join(tempRoot, 's12-guard-rails');
+      const hubDir = path.join(tempRoot, 's12-hub-home');
+      const envExtra = { DEV_COACH_HUB_DIR: hubDir };
+      await initGitRepo(proj, {
+        'package.json': JSON.stringify({ name: 's12-app', version: '1.0.0', type: 'module' }),
+        'vercel.json': JSON.stringify({ version: 2 }),
+        'prisma/schema.prisma': 'datasource db { provider = "sqlite" url = "file:./dev.db" }\n',
+        'bad.html': '<!DOCTYPE html><html><head><script src="https://cdn.example.com/lib.js"></script></head><body><p>Lorem ipsum</p></body></html>',
+        'src/routes.js': 'app.post("/api/admin/users", async (req, res) => { res.json({ ok: true }); });\n',
+        'src/app.js': `${'imp' + 'ort'} missingMod from 'nonexistent-pkg-s12';\nconsole.log(missingMod);\n`,
+      });
+      await runNode(
+        BOOTSTRAP_SCRIPT,
+        ['--target', proj, '--agents', 'codex', '--command-style', 'both'],
+        REPO_ROOT,
+        false,
+        envExtra
+      );
+
+      const t = makeLayerTracker();
+      await t.record('S12-E1', 'PP-01/PP-02/PP-03/PP-05/PP-06/PP-08 全部触发预期拦截或诊断', async () => {
+        const deployRes = parseJsonResult(
+          await runNode(path.join(proj, '.dev-coach/scripts/deploy-gate.mjs'), ['--target', proj, '--json'], proj, true, envExtra),
+          'deploy-gate'
+        );
+        assert.equal(deployRes.storageTrap, 'ephemeral-sqlite');
+
+        const dbRes = parseJsonResult(
+          await runNode(path.join(proj, '.dev-coach/scripts/db-guard.mjs'), ['inspect-command', 'DROP TABLE users;', '--target', proj, '--json'], proj, true, envExtra),
+          'db-guard'
+        );
+        assert.equal(dbRes.blocked, true);
+
+        const secRes = parseJsonResult(
+          await runNode(path.join(proj, '.dev-coach/scripts/security-gate.mjs'), ['--target', proj, '--json'], proj, true, envExtra),
+          'security-gate'
+        );
+        assert.equal(secRes.ok, false);
+
+        const uiRes = parseJsonResult(
+          await runNode(path.join(proj, '.dev-coach/scripts/ui-lint.mjs'), ['--file', 'bad.html', '--target', proj, '--json'], proj, true, envExtra),
+          'ui-lint'
+        );
+        assert.equal(uiRes.ok, false);
+
+        await runNode(path.join(proj, '.dev-coach/scripts/version-guard.mjs'), ['snapshot', '--target', proj, '--json'], proj, false, envExtra);
+        const vgRes = parseJsonResult(
+          await runNode(path.join(proj, '.dev-coach/scripts/version-guard.mjs'), ['check-imports', '--target', proj, '--json'], proj, true, envExtra),
+          'version-guard'
+        );
+        assert.equal(vgRes.ok, false);
+
+        const docRes = parseJsonResult(
+          await runNode(path.join(proj, '.dev-coach/scripts/doctor.mjs'), ['--day0', '--skip-net', '--no-hub', '--target', proj, '--json'], proj, false, envExtra),
+          'doctor --day0'
+        );
+        assert.ok(docRes.day0 && Array.isArray(docRes.day0.day0Diagnostics) && docRes.day0.day0Diagnostics.length >= 6);
+        return 'PP-01/02/03/05/06/08 门禁校验全部精准命中';
+      });
+
       return t.checks;
     },
   },
@@ -2227,7 +2683,7 @@ async function main() {
         )
       );
     } else {
-      console.log('=== Dev Coach 核心新手场景评测清单 (8 个离线场景 + 4 个 --live 探针) ===');
+      console.log('=== Dev Coach 核心新手场景评测清单 (12 个离线场景 + 4 个 --live 探针) ===');
       for (const s of SCENARIOS) {
         console.log(`- [${s.id}] ${s.name}: ${s.title} (目标技能: ${s.targetSkills.join(', ')})`);
       }
@@ -2265,11 +2721,25 @@ async function main() {
     selectedOffline.length === 0 &&
     selectedLive.length === 0
   ) {
-    console.error(`❌ 未找到指定场景: ${opts.scenario}（可选 S1..S8、L1..L4 或 all）`);
+    console.error(`❌ 未找到指定场景: ${opts.scenario}（可选 S1..S12、L1..L4 或 all）`);
     process.exit(1);
   }
 
   const evalRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'dck-eval-'));
+  const prevHubDir = process.env.DEV_COACH_HUB_DIR;
+  const createdEvalHubDir = !prevHubDir || !prevHubDir.trim();
+  if (createdEvalHubDir) {
+    const evalHubDir = path.join(evalRoot, '_hub');
+    fs.mkdirSync(evalHubDir, { recursive: true });
+    process.env.DEV_COACH_HUB_DIR = evalHubDir;
+  }
+  const prevEngineDir = process.env.DEV_COACH_ENGINE_DIR;
+  const createdEvalEngineDir = !prevEngineDir || !prevEngineDir.trim();
+  if (createdEvalEngineDir) {
+    const evalEngineDir = path.join(evalRoot, '_engine');
+    fs.mkdirSync(evalEngineDir, { recursive: true });
+    process.env.DEV_COACH_ENGINE_DIR = evalEngineDir;
+  }
   const cacheKeys = new Set();
   const suiteStart = Date.now();
   let scenarioResults = [];
@@ -2303,6 +2773,20 @@ async function main() {
 
     [scenarioResults, liveResults] = await Promise.all([offlinePromise, livePromise]);
   } finally {
+    if (createdEvalHubDir) {
+      if (prevHubDir === undefined) {
+        delete process.env.DEV_COACH_HUB_DIR;
+      } else {
+        process.env.DEV_COACH_HUB_DIR = prevHubDir;
+      }
+    }
+    if (createdEvalEngineDir) {
+      if (prevEngineDir === undefined) {
+        delete process.env.DEV_COACH_ENGINE_DIR;
+      } else {
+        process.env.DEV_COACH_ENGINE_DIR = prevEngineDir;
+      }
+    }
     cleanupContinueCaches(cacheKeys);
     try {
       rmDirRobust(evalRoot);

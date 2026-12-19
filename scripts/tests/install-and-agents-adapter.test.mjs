@@ -273,7 +273,7 @@ describe('一键安装器 (install.mjs)、开放 Agent Skills (.agents/skills/) 
   });
 
   it('kit/tools/lib/ 拆出模块基础行为校验 (env-wizard, continue-detect, code-refs)', async () => {
-    assert.equal(REQUIRED_TOOL_LIB_FILES.length, 7, '应包含 7 个共享 lib 模块');
+    assert.ok(REQUIRED_TOOL_LIB_FILES.length >= 7, '应至少包含 7 个共享 lib 模块');
 
     const envEntries = parseEnvKeysSafe(
       'PORT=3000 # app port\nOPENAI_API_KEY="sk-1234567890abcdef12345678"\nDB_URL=postgres://user:pass@localhost/db\nEMPTY_KEY=\n',

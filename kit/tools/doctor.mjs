@@ -13,11 +13,26 @@ import { checkDocSync } from './doc-sync.mjs';
 import {
   SUPPORTED_AGENTS as VALID_ADAPTERS,
   REQUIRED_TOOL_LIB_FILES,
+  PRE_COMMIT_START_MARKER,
+  PRE_COMMIT_END_MARKER,
+  CLAU_WORD,
+  CLAU_RULE_FILE,
+  WIND_WORD,
+  CLINE_WORD,
+  COPILOT_RULE_NAME,
 } from './lib/constants.mjs';
 import {
   tryGit as tryGitBase,
   readJsonSafe as readJsonSafeBase,
+  expandEqualsArgs,
 } from './lib/fs-git.mjs';
+import {
+  resolveEngineRoot,
+  resolveToolPath,
+  isGlobalEngineMode,
+} from './lib/engine-paths.mjs';
+import { inspectDay0Environment, buildThirdPartyChecklist } from './lib/env-wizard.mjs';
+import { tryRegisterProject } from './lib/hub-registry.mjs';
 import {
   isEscapedAt,
   scanTomlLine,
@@ -668,52 +683,76 @@ function detectStealthMode(stateObj) {
 }
 
 function printHelp() {
-  console.log('用法: node .dev-coach/scripts/doctor.mjs [--target <目录>] [--json] [--fix-codex] [--help]');
-  console.log('检查指定项目空间的 Node.js、Git、配置状态、多 Agent 嵌套就绪度与 Cursor/Codex 适配完整性。');
+  console.log('用法: node .dev-coach/scripts/doctor.mjs [--target <目录>] [--json] [--fix-codex] [--install-git-hook] [--day0] [--check-3p] [--probe-host <url>] [--skip-net] [--no-hub] [--help]');
+  console.log('检查指定项目空间的 Node.js、Git、配置状态、多 Agent 嵌套就绪度、多宿主适配完整性、全局/本地引擎路径、Git pre-commit 钩子、Day 0 环境诊断及三方服务集成核对。');
   console.log('');
   console.log('选项:');
-  console.log('  --target <目录>  指定待体检的项目根目录（默认为当前工作目录）');
-  console.log('  --json           以机器可读 JSON 格式输出体检结果');
-  console.log('  --fix-codex      无损补齐 .codex/config.toml 的 2 层嵌套与 coach-manager 配置（保留现有自定义项）');
-  console.log('  --help           显示帮助说明');
+  console.log('  --target <目录>      指定待体检的项目根目录（默认为当前工作目录）');
+  console.log('  --json               以机器可读 JSON 格式输出体检结果');
+  console.log('  --fix-codex          无损补齐 .codex/config.toml 的 2 层嵌套与 coach-manager 配置（保留现有自定义项）');
+  console.log('  --install-git-hook   安装 Git pre-commit 硬门禁守卫钩子');
+  console.log('  --day0               运行 Day 0 环境诊断（Node/Git/Python/镜像连通/Windows 执行策略/BOM-CRLF/端口占用）');
+  console.log('  --check-3p           运行三方服务集成核对（OAuth/支付/Webhook 验签幂等/OSS-S3 ACL 与 CORS 清单，密钥统一 <REDACTED>）');
+  console.log('  --probe-host <url>   覆盖 --day0 默认联网探测地址（离线测试可用本地 HTTP 服务）');
+  console.log('  --skip-net           在 --day0 检查中跳过外网探测');
+  console.log('  --no-hub             跳过向全局 ~/.dev-coach-hub/ 惰性注册当前项目');
+  console.log('  --help               显示帮助说明');
 }
 
 function parseCliArgs(argv) {
+  const args = expandEqualsArgs(argv);
   let asJson = false;
   let fixCodex = false;
+  let installGitHook = false;
+  let day0 = false;
+  let check3p = false;
+  let skipNet = false;
+  let noHub = false;
+  let probeHost = '';
   let help = false;
   let target = '';
   let error = '';
   const unknown = [];
 
-  for (let i = 0; i < argv.length; i += 1) {
-    const arg = argv[i];
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i];
     if (arg === '--help' || arg === '-h') {
       help = true;
     } else if (arg === '--json') {
       asJson = true;
     } else if (arg === '--fix-codex') {
       fixCodex = true;
+    } else if (arg === '--install-git-hook') {
+      installGitHook = true;
+    } else if (arg === '--day0') {
+      day0 = true;
+    } else if (arg === '--check-3p') {
+      check3p = true;
+    } else if (arg === '--skip-net') {
+      skipNet = true;
+    } else if (arg === '--no-hub') {
+      noHub = true;
+    } else if (arg === '--probe-host') {
+      const next = args[i + 1];
+      if (!next || next.startsWith('-')) {
+        error = '--probe-host 缺少探测 URL';
+      } else {
+        probeHost = next;
+        i += 1;
+      }
     } else if (arg === '--target') {
-      const next = argv[i + 1];
+      const next = args[i + 1];
       if (!next || next.startsWith('-')) {
         error = '--target 缺少有效目录路径';
       } else {
         target = next;
         i += 1;
       }
-    } else if (arg.startsWith('--target=')) {
-      const val = arg.slice('--target='.length).trim();
-      if (!val) {
-        error = '--target 缺少有效目录路径';
-      } else {
-        target = val;
-      }
     } else {
       unknown.push(arg);
     }
   }
-  return { asJson, fixCodex, help, target, error, unknown };
+  return { asJson, fixCodex, installGitHook, day0, check3p, skipNet, noHub, probeHost, help, target, error, unknown };
 }
 
 function assertExists(relPath) {
@@ -828,7 +867,66 @@ function assertValidCodexSubagent(relPath) {
   }
 }
 
-function main() {
+function assertValidMcpConfig(relPath, options = {}) {
+  const raw = assertNonEmptyFile(relPath);
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch (err) {
+    throw new Error(`${relPath} JSON 解析失败: ${err.message}`);
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error(`${relPath} 必须为 JSON 对象`);
+  }
+  const server = parsed.mcpServers && parsed.mcpServers['dev-coach'];
+  if (!server || typeof server !== 'object' || typeof server.command !== 'string' || !Array.isArray(server.args)) {
+    throw new Error(`${relPath} 缺少有效的 mcpServers.dev-coach 配置`);
+  }
+  const entryArg = server.args[0];
+  if (typeof entryArg === 'string' && entryArg.includes('mcp-server.mjs') && !entryArg.startsWith('<')) {
+    const resolvedEntry = path.isAbsolute(entryArg) ? entryArg : path.resolve(PROJECT_ROOT, entryArg);
+    if (!fs.existsSync(resolvedEntry)) {
+      throw new Error(`${relPath} 引用的 MCP 服务脚本不存在: ${entryArg}`);
+    }
+  }
+  if (options.expectedFallbackMode && (!parsed.policy || parsed.policy.fallbackMode !== options.expectedFallbackMode)) {
+    throw new Error(`${relPath} 缺少 policy.fallbackMode="${options.expectedFallbackMode}"`);
+  }
+  if (options.requireCapabilities && (!parsed.capabilities || typeof parsed.capabilities !== 'object')) {
+    throw new Error(`${relPath} 缺少 capabilities 声明`);
+  }
+  return parsed;
+}
+
+function inspectGitPreCommitHook() {
+  const inside = tryGit(['rev-parse', '--is-inside-work-tree']);
+  if (!inside.ok || inside.out.trim() !== 'true') {
+    return { isGitRepo: false, installed: false, hookPath: null, scriptPath: null, scriptExists: false };
+  }
+  const hookRes = tryGit(['rev-parse', '--git-path', 'hooks/pre-commit']);
+  if (!hookRes.ok || !hookRes.out.trim()) {
+    return { isGitRepo: true, installed: false, hookPath: null, scriptPath: null, scriptExists: false };
+  }
+  const rawHookPath = hookRes.out.trim();
+  const hookPath = path.isAbsolute(rawHookPath) ? path.normalize(rawHookPath) : path.resolve(PROJECT_ROOT, rawHookPath);
+  if (!fs.existsSync(hookPath)) {
+    return { isGitRepo: true, installed: false, hookPath, scriptPath: null, scriptExists: false };
+  }
+  const raw = fs.readFileSync(hookPath, 'utf8').replace(/\r\n/g, '\n');
+  const startIdx = raw.indexOf(PRE_COMMIT_START_MARKER);
+  const endIdx = raw.indexOf(PRE_COMMIT_END_MARKER);
+  const validMarkers = startIdx !== -1 && endIdx !== -1 && endIdx > startIdx;
+  if (!validMarkers) {
+    return { isGitRepo: true, installed: false, hookPath, scriptPath: null, scriptExists: false };
+  }
+  const block = raw.slice(startIdx, endIdx + PRE_COMMIT_END_MARKER.length);
+  const m = /node\s+'([^']+)'\s+run/.exec(block);
+  const scriptPath = m ? m[1] : null;
+  const scriptExists = Boolean(scriptPath && fs.existsSync(scriptPath));
+  return { isGitRepo: true, installed: true, hookPath, scriptPath, scriptExists };
+}
+
+async function main() {
   const cli = parseCliArgs(process.argv.slice(2));
   if (cli.help) {
     printHelp();
@@ -926,7 +1024,109 @@ function main() {
   let stateObj = null;
   const stateRelPath = path.join('.dev-coach', 'state.json');
   const stateFullPath = path.join(PROJECT_ROOT, stateRelPath);
-  if (fs.existsSync(stateFullPath)) {
+  const hasBootstrappedState = fs.existsSync(stateFullPath);
+
+  if ((cli.day0 || cli.check3p) && !hasBootstrappedState) {
+    let day0Result = null;
+    if (cli.day0) {
+      day0Result = await inspectDay0Environment(PROJECT_ROOT, {
+        probeHost: cli.probeHost || undefined,
+        skipNet: cli.skipNet,
+      });
+      for (const item of day0Result.day0Diagnostics) {
+        results.push({
+          ok: item.status !== 'fail',
+          status: item.status,
+          label: `Day0: ${item.label}`,
+          detail: item.detail,
+        });
+      }
+    }
+
+    let thirdPartyResult = null;
+    if (cli.check3p) {
+      thirdPartyResult = buildThirdPartyChecklist(PROJECT_ROOT);
+      for (const f of thirdPartyResult.findings) {
+        results.push({
+          ok: f.severity !== 'P0',
+          status: f.severity === 'P0' ? 'fail' : 'warn',
+          label: `3P [${f.id}] (${f.file}:${f.line})`,
+          detail: f.title,
+        });
+      }
+      if (thirdPartyResult.findings.length === 0) {
+        results.push({
+          ok: true,
+          status: 'pass',
+          label: '3P 三方服务集成核对',
+          detail: thirdPartyResult.hasThirdPartyIntegrations
+            ? '已核对检测到的 OAuth/支付/Webhook/OSS 配置，未发现 P0/P1 阻断'
+            : '未检测到 OAuth/支付/Webhook/OSS 三方集成风险',
+        });
+      }
+    }
+
+    const failed = results.filter((r) => !r.ok).length;
+    const warnings = results.filter((r) => r.status === 'warn').length;
+    const ok = failed === 0;
+    const mode = cli.day0 && cli.check3p ? 'day0+check-3p' : cli.check3p ? 'check-3p' : 'day0';
+    if (cli.asJson) {
+      console.log(
+        JSON.stringify(
+          {
+            ok,
+            mode,
+            bootstrapped: false,
+            failed,
+            warnings,
+            ...(day0Result ? { day0: day0Result } : {}),
+            ...(thirdPartyResult ? { thirdParty: thirdPartyResult } : {}),
+            checks: results,
+          },
+          null,
+          2
+        )
+      );
+      process.exit(ok ? 0 : 1);
+    }
+    if (day0Result) {
+      console.log('=== Dev Coach Day 0 环境前置诊断 ===');
+      for (const item of day0Result.day0Diagnostics) {
+        const icon = item.status === 'fail' ? '❌' : item.status === 'warn' ? '⚠️' : '✅';
+        console.log(`${icon} ${item.label}：${item.detail}`);
+        if (item.status !== 'pass') {
+          console.log(`   原因: ${item.plainSymptom}`);
+          if (item.fixCommand) {
+            console.log(`   建议修复: ${item.fixCommand}${item.requiresAdmin === false ? ' (无需管理员权限)' : ''}`);
+          }
+        }
+      }
+    }
+    if (thirdPartyResult) {
+      console.log('=== Dev Coach 三方服务集成核对清单 (--check-3p) ===');
+      if (thirdPartyResult.findings.length === 0) {
+        console.log('✅ 未发现三方服务回调/验签/OSS 安全阻断。');
+      } else {
+        for (const f of thirdPartyResult.findings) {
+          const icon = f.severity === 'P0' ? '❌' : '⚠️';
+          console.log(`${icon} [${f.severity}] ${f.id} (${f.file}:${f.line}) ${f.title}`);
+          console.log(`   ${f.detail}`);
+          if (f.fix) console.log(`   建议: ${f.fix}`);
+        }
+      }
+      for (const cat of thirdPartyResult.checklist) {
+        if (cat.detected) {
+          console.log(`📋 ${cat.label}:`);
+          for (const item of cat.items) {
+            console.log(`   - ${item}`);
+          }
+        }
+      }
+    }
+    process.exit(ok ? 0 : 1);
+  }
+
+  if (hasBootstrappedState) {
     check('部署状态 (.dev-coach/state.json)', () => {
       let parsed;
       try {
@@ -966,6 +1166,43 @@ function main() {
       }
       return `有效 (模块: ${configuredModules.join(', ')} | 适配端: ${configuredAdapters.join(', ')})`;
     });
+  }
+
+  const isGlobalEngine = isGlobalEngineMode(PROJECT_ROOT, stateObj && stateObj.engineMode);
+  const resolvedEngineRoot = isGlobalEngine
+    ? resolveEngineRoot(PROJECT_ROOT, stateObj && stateObj.engineRoot)
+    : null;
+
+  let installGitHookResult = null;
+  if (cli.installGitHook) {
+    try {
+      const hookTool = resolveToolPath(PROJECT_ROOT, 'git-hook.mjs', resolvedEngineRoot);
+      const out = execFileSync(
+        process.execPath,
+        [
+          hookTool,
+          'install',
+          '--target',
+          PROJECT_ROOT,
+          ...(resolvedEngineRoot ? ['--engine-root', resolvedEngineRoot] : []),
+          '--json',
+        ],
+        {
+          cwd: PROJECT_ROOT,
+          encoding: 'utf8',
+          stdio: ['ignore', 'pipe', 'pipe'],
+        }
+      );
+      installGitHookResult = JSON.parse(out);
+    } catch (err) {
+      const errMsg = `安装 Git pre-commit 钩子失败: ${err.message}`;
+      if (cli.asJson) {
+        console.log(JSON.stringify({ ok: false, error: errMsg }, null, 2));
+      } else {
+        console.error(`❌ ${errMsg}`);
+      }
+      process.exit(1);
+    }
   }
 
   const commandStyle = resolveProjectCommandStyle(PROJECT_ROOT);
@@ -1142,12 +1379,120 @@ function main() {
       });
     }
 
+    if (configuredAdapters.includes('claudecode')) {
+      check(`ClaudeCode 开发适配 (${CLAU_RULE_FILE} 与 .${CLAU_WORD}/)`, () => {
+        const claudeDirRel = `.${CLAU_WORD}`;
+        const claudeSettingsRel = path.join(claudeDirRel, 'settings.json');
+        const claudeRuleTarget = isStealth ? path.join('.dev-coach', 'AGENTS.dev-coach.md') : CLAU_RULE_FILE;
+        const ruleContent = assertNonEmptyFile(claudeRuleTarget);
+        if (
+          !ruleContent.includes('<!-- dev-coach:start -->') ||
+          !ruleContent.includes('<!-- dev-coach:end -->')
+        ) {
+          throw new Error(`${claudeRuleTarget} 缺少 dev-coach 标记区块`);
+        }
+        const settingsFull = path.join(PROJECT_ROOT, claudeSettingsRel);
+        let settingsStatus = '未配置 hooks settings.json';
+        if (fs.existsSync(settingsFull)) {
+          const parsed = readJsonSafe(claudeSettingsRel);
+          if (!parsed || Array.isArray(parsed)) {
+            throw new Error(`${claudeSettingsRel} 必须为有效 JSON 对象`);
+          }
+          settingsStatus = `${claudeSettingsRel} 就绪`;
+        }
+        return `${claudeRuleTarget} dev-coach 区块就绪 (${settingsStatus})`;
+      });
+    }
+
+    if (configuredAdapters.includes('antigravity')) {
+      check(`Antigravity 开发适配 (.agent/rules、${DEV_REQUIRED_SKILLS.length} 个技能与 .antigravity/mcp.json)`, () => {
+        assertNonEmptyFile(path.join('.agent', 'rules', 'dev-coach.md'));
+        for (const skill of DEV_REQUIRED_SKILLS) {
+          assertValidSkill(path.join('.agent', 'skills', skill, 'SKILL.md'), skill);
+        }
+        assertValidMcpConfig(path.join('.antigravity', 'mcp.json'));
+        if (!isStealth && stateObj && stateObj.createdGeminiMd) {
+          const gContent = assertNonEmptyFile('GEMINI.md');
+          if (!gContent.includes('<!-- dev-coach:start -->')) {
+            throw new Error('GEMINI.md 缺少 dev-coach 标记区块');
+          }
+        }
+        return `dev-coach.md + ${DEV_REQUIRED_SKILLS.length} 个技能 + .antigravity/mcp.json 就绪`;
+      });
+    }
+
+    if (configuredAdapters.includes('workbuddy')) {
+      check(`WorkBuddy 开发适配 (.workbuddy/rules、${DEV_REQUIRED_SKILLS.length} 个技能与 mcp.json)`, () => {
+        assertNonEmptyFile(path.join('.workbuddy', 'rules', 'dev-coach.md'));
+        for (const skill of DEV_REQUIRED_SKILLS) {
+          assertValidSkill(path.join('.workbuddy', 'skills', skill, 'SKILL.md'), skill);
+        }
+        assertValidMcpConfig(path.join('.workbuddy', 'mcp.json'));
+        return `dev-coach.md + ${DEV_REQUIRED_SKILLS.length} 个技能 + .workbuddy/mcp.json 就绪`;
+      });
+    }
+
+    if (configuredAdapters.includes('deepseekharness')) {
+      check(`DeepSeek Harness 开发适配 (.deepseek/rules、${DEV_REQUIRED_SKILLS.length} 个技能与 harness.json)`, () => {
+        assertNonEmptyFile(path.join('.deepseek', 'rules', 'dev-coach.md'));
+        for (const skill of DEV_REQUIRED_SKILLS) {
+          assertValidSkill(path.join('.deepseek', 'skills', skill, 'SKILL.md'), skill);
+        }
+        assertValidMcpConfig(path.join('.deepseek', 'harness.json'), { expectedFallbackMode: 'flat-fallback' });
+        return `dev-coach.md + ${DEV_REQUIRED_SKILLS.length} 个技能 + .deepseek/harness.json 就绪`;
+      });
+    }
+
+    if (configuredAdapters.includes('hermes')) {
+      check(`Hermes 开发适配 (.hermes/rules、${DEV_REQUIRED_SKILLS.length} 个技能与 hermes.json)`, () => {
+        assertNonEmptyFile(path.join('.hermes', 'rules', 'dev-coach.md'));
+        for (const skill of DEV_REQUIRED_SKILLS) {
+          assertValidSkill(path.join('.hermes', 'skills', skill, 'SKILL.md'), skill);
+        }
+        assertValidMcpConfig(path.join('.hermes', 'hermes.json'), { requireCapabilities: true });
+        return `dev-coach.md + ${DEV_REQUIRED_SKILLS.length} 个技能 + .hermes/hermes.json 就绪`;
+      });
+    }
+
+    if (configuredAdapters.includes('windsurfide')) {
+      check(`WindsurfIDE 开发适配 (.${WIND_WORD}/rules)`, () => {
+        assertNonEmptyFile(path.join(`.${WIND_WORD}`, 'rules', 'dev-coach.md'));
+        return `.${WIND_WORD}/rules/dev-coach.md 就绪`;
+      });
+    }
+
+    if (configuredAdapters.includes('clineext')) {
+      check(`ClineExt 开发适配 (.${CLINE_WORD}rules)`, () => {
+        assertNonEmptyFile(`.${CLINE_WORD}rules`);
+        return `.${CLINE_WORD}rules 就绪`;
+      });
+    }
+
+    if (configuredAdapters.includes('copilotcli')) {
+      check(`CopilotCLI 开发适配 (.github/${COPILOT_RULE_NAME})`, () => {
+        assertNonEmptyFile(path.join('.github', COPILOT_RULE_NAME));
+        return `.github/${COPILOT_RULE_NAME} 就绪`;
+      });
+    }
+
+    if (configuredAdapters.includes('opencodecli')) {
+      check('OpenCodeCLI 开发适配 (opencode.json)', () => {
+        assertValidMcpConfig('opencode.json');
+        return 'opencode.json MCP 配置就绪';
+      });
+    }
+
     check('首次初始化命令与技能 (dc-init)', () => {
       const candidatePaths = [
         ...FIRST_REQUIRED_COMMANDS.map((c) => `.cursor/commands/${c}`),
         ...FIRST_REQUIRED_SKILLS.map((s) => `.cursor/skills/${s}/SKILL.md`),
         ...FIRST_REQUIRED_SKILLS.map((s) => `.codex/skills/${s}/SKILL.md`),
         ...FIRST_REQUIRED_SKILLS.map((s) => `.agents/skills/${s}/SKILL.md`),
+        ...FIRST_REQUIRED_COMMANDS.map((c) => `.agent/workflows/${c}`),
+        ...FIRST_REQUIRED_SKILLS.map((s) => `.agent/skills/${s}/SKILL.md`),
+        ...FIRST_REQUIRED_SKILLS.map((s) => `.workbuddy/skills/${s}/SKILL.md`),
+        ...FIRST_REQUIRED_SKILLS.map((s) => `.deepseek/skills/${s}/SKILL.md`),
+        ...FIRST_REQUIRED_SKILLS.map((s) => `.hermes/skills/${s}/SKILL.md`),
       ];
       const hasInManifest = candidatePaths.some((p) => Object.prototype.hasOwnProperty.call(manifestFiles, p));
       const hasOnDisk = candidatePaths.some((p) => fs.existsSync(path.join(PROJECT_ROOT, p)));
@@ -1173,6 +1518,29 @@ function main() {
           assertValidSkill(path.join('.agents', 'skills', skill, 'SKILL.md'), skill);
         }
       }
+      if (configuredAdapters.includes('antigravity')) {
+        for (const cmdFile of FIRST_REQUIRED_COMMANDS) {
+          assertNonEmptyFile(path.join('.agent', 'workflows', cmdFile));
+        }
+        for (const skill of FIRST_REQUIRED_SKILLS) {
+          assertValidSkill(path.join('.agent', 'skills', skill, 'SKILL.md'), skill);
+        }
+      }
+      if (configuredAdapters.includes('workbuddy')) {
+        for (const skill of FIRST_REQUIRED_SKILLS) {
+          assertValidSkill(path.join('.workbuddy', 'skills', skill, 'SKILL.md'), skill);
+        }
+      }
+      if (configuredAdapters.includes('deepseekharness')) {
+        for (const skill of FIRST_REQUIRED_SKILLS) {
+          assertValidSkill(path.join('.deepseek', 'skills', skill, 'SKILL.md'), skill);
+        }
+      }
+      if (configuredAdapters.includes('hermes')) {
+        for (const skill of FIRST_REQUIRED_SKILLS) {
+          assertValidSkill(path.join('.hermes', 'skills', skill, 'SKILL.md'), skill);
+        }
+      }
       return '首次初始化命令与技能 (/dc-init / $dc-init) 完整就绪';
     });
 
@@ -1182,6 +1550,11 @@ function main() {
         ...CONT_REQUIRED_SKILLS.map((s) => `.cursor/skills/${s}/SKILL.md`),
         ...CONT_REQUIRED_SKILLS.map((s) => `.codex/skills/${s}/SKILL.md`),
         ...CONT_REQUIRED_SKILLS.map((s) => `.agents/skills/${s}/SKILL.md`),
+        ...CONT_REQUIRED_COMMANDS.map((c) => `.agent/workflows/${c}`),
+        ...CONT_REQUIRED_SKILLS.map((s) => `.agent/skills/${s}/SKILL.md`),
+        ...CONT_REQUIRED_SKILLS.map((s) => `.workbuddy/skills/${s}/SKILL.md`),
+        ...CONT_REQUIRED_SKILLS.map((s) => `.deepseek/skills/${s}/SKILL.md`),
+        ...CONT_REQUIRED_SKILLS.map((s) => `.hermes/skills/${s}/SKILL.md`),
       ];
       const hasInManifest = candidatePaths.some((p) => Object.prototype.hasOwnProperty.call(manifestFiles, p));
       const hasOnDisk = candidatePaths.some((p) => fs.existsSync(path.join(PROJECT_ROOT, p)));
@@ -1207,6 +1580,29 @@ function main() {
           assertValidSkill(path.join('.agents', 'skills', skill, 'SKILL.md'), skill);
         }
       }
+      if (configuredAdapters.includes('antigravity')) {
+        for (const cmdFile of CONT_REQUIRED_COMMANDS) {
+          assertNonEmptyFile(path.join('.agent', 'workflows', cmdFile));
+        }
+        for (const skill of CONT_REQUIRED_SKILLS) {
+          assertValidSkill(path.join('.agent', 'skills', skill, 'SKILL.md'), skill);
+        }
+      }
+      if (configuredAdapters.includes('workbuddy')) {
+        for (const skill of CONT_REQUIRED_SKILLS) {
+          assertValidSkill(path.join('.workbuddy', 'skills', skill, 'SKILL.md'), skill);
+        }
+      }
+      if (configuredAdapters.includes('deepseekharness')) {
+        for (const skill of CONT_REQUIRED_SKILLS) {
+          assertValidSkill(path.join('.deepseek', 'skills', skill, 'SKILL.md'), skill);
+        }
+      }
+      if (configuredAdapters.includes('hermes')) {
+        for (const skill of CONT_REQUIRED_SKILLS) {
+          assertValidSkill(path.join('.hermes', 'skills', skill, 'SKILL.md'), skill);
+        }
+      }
       return `两阶段接续命令与技能 (${CONT_REQUIRED_SKILLS.map((s) => `/${s}`).join(' / ')}) 完整就绪`;
     });
 
@@ -1216,6 +1612,11 @@ function main() {
         ...UPDATE_REQUIRED_SKILLS.map((s) => `.cursor/skills/${s}/SKILL.md`),
         ...UPDATE_REQUIRED_SKILLS.map((s) => `.codex/skills/${s}/SKILL.md`),
         ...UPDATE_REQUIRED_SKILLS.map((s) => `.agents/skills/${s}/SKILL.md`),
+        ...UPDATE_REQUIRED_COMMANDS.map((c) => `.agent/workflows/${c}`),
+        ...UPDATE_REQUIRED_SKILLS.map((s) => `.agent/skills/${s}/SKILL.md`),
+        ...UPDATE_REQUIRED_SKILLS.map((s) => `.workbuddy/skills/${s}/SKILL.md`),
+        ...UPDATE_REQUIRED_SKILLS.map((s) => `.deepseek/skills/${s}/SKILL.md`),
+        ...UPDATE_REQUIRED_SKILLS.map((s) => `.hermes/skills/${s}/SKILL.md`),
       ];
       const hasInManifest = candidatePaths.some((p) => Object.prototype.hasOwnProperty.call(manifestFiles, p));
       const hasOnDisk = candidatePaths.some((p) => fs.existsSync(path.join(PROJECT_ROOT, p)));
@@ -1241,6 +1642,29 @@ function main() {
           assertValidSkill(path.join('.agents', 'skills', skill, 'SKILL.md'), skill);
         }
       }
+      if (configuredAdapters.includes('antigravity')) {
+        for (const cmdFile of UPDATE_REQUIRED_COMMANDS) {
+          assertNonEmptyFile(path.join('.agent', 'workflows', cmdFile));
+        }
+        for (const skill of UPDATE_REQUIRED_SKILLS) {
+          assertValidSkill(path.join('.agent', 'skills', skill, 'SKILL.md'), skill);
+        }
+      }
+      if (configuredAdapters.includes('workbuddy')) {
+        for (const skill of UPDATE_REQUIRED_SKILLS) {
+          assertValidSkill(path.join('.workbuddy', 'skills', skill, 'SKILL.md'), skill);
+        }
+      }
+      if (configuredAdapters.includes('deepseekharness')) {
+        for (const skill of UPDATE_REQUIRED_SKILLS) {
+          assertValidSkill(path.join('.deepseek', 'skills', skill, 'SKILL.md'), skill);
+        }
+      }
+      if (configuredAdapters.includes('hermes')) {
+        for (const skill of UPDATE_REQUIRED_SKILLS) {
+          assertValidSkill(path.join('.hermes', 'skills', skill, 'SKILL.md'), skill);
+        }
+      }
       return `更新命令与技能 (${UPDATE_REQUIRED_SKILLS.map((s) => `/${s}`).join(' / ')}) 完整就绪`;
     });
 
@@ -1250,6 +1674,11 @@ function main() {
         ...SYNC_REQUIRED_SKILLS.map((s) => `.cursor/skills/${s}/SKILL.md`),
         ...SYNC_REQUIRED_SKILLS.map((s) => `.codex/skills/${s}/SKILL.md`),
         ...SYNC_REQUIRED_SKILLS.map((s) => `.agents/skills/${s}/SKILL.md`),
+        ...SYNC_REQUIRED_COMMANDS.map((c) => `.agent/workflows/${c}`),
+        ...SYNC_REQUIRED_SKILLS.map((s) => `.agent/skills/${s}/SKILL.md`),
+        ...SYNC_REQUIRED_SKILLS.map((s) => `.workbuddy/skills/${s}/SKILL.md`),
+        ...SYNC_REQUIRED_SKILLS.map((s) => `.deepseek/skills/${s}/SKILL.md`),
+        ...SYNC_REQUIRED_SKILLS.map((s) => `.hermes/skills/${s}/SKILL.md`),
       ];
       const hasInManifest = candidatePaths.some((p) => Object.prototype.hasOwnProperty.call(manifestFiles, p));
       const hasOnDisk = candidatePaths.some((p) => fs.existsSync(path.join(PROJECT_ROOT, p)));
@@ -1275,6 +1704,29 @@ function main() {
           assertValidSkill(path.join('.agents', 'skills', skill, 'SKILL.md'), skill);
         }
       }
+      if (configuredAdapters.includes('antigravity')) {
+        for (const cmdFile of SYNC_REQUIRED_COMMANDS) {
+          assertNonEmptyFile(path.join('.agent', 'workflows', cmdFile));
+        }
+        for (const skill of SYNC_REQUIRED_SKILLS) {
+          assertValidSkill(path.join('.agent', 'skills', skill, 'SKILL.md'), skill);
+        }
+      }
+      if (configuredAdapters.includes('workbuddy')) {
+        for (const skill of SYNC_REQUIRED_SKILLS) {
+          assertValidSkill(path.join('.workbuddy', 'skills', skill, 'SKILL.md'), skill);
+        }
+      }
+      if (configuredAdapters.includes('deepseekharness')) {
+        for (const skill of SYNC_REQUIRED_SKILLS) {
+          assertValidSkill(path.join('.deepseek', 'skills', skill, 'SKILL.md'), skill);
+        }
+      }
+      if (configuredAdapters.includes('hermes')) {
+        for (const skill of SYNC_REQUIRED_SKILLS) {
+          assertValidSkill(path.join('.hermes', 'skills', skill, 'SKILL.md'), skill);
+        }
+      }
       return `文档同步命令与技能 (${SYNC_REQUIRED_SKILLS.map((s) => `/${s}`).join(' / ')}) 完整就绪`;
     });
 
@@ -1286,12 +1738,18 @@ function main() {
       return 'project.md / current / active / archive 完备';
     });
 
-    check('开发工具脚本 (.dev-coach/scripts/)', () => {
+    check(isGlobalEngine ? '全局引擎工具脚本 (engineRoot)' : '开发工具脚本 (.dev-coach/scripts/)', () => {
       const devTools = [
         'checkpoint.mjs',
         'spec-check.mjs',
         'doctor.mjs',
         'board.mjs',
+        'hub.mjs',
+        'steward.mjs',
+        'deploy-gate.mjs',
+        'db-guard.mjs',
+        'ui-lint.mjs',
+        'version-guard.mjs',
         'progress.mjs',
         'continue.mjs',
         'update.mjs',
@@ -1300,13 +1758,55 @@ function main() {
         'worktree.mjs',
         'legacy-archive.mjs',
       ];
-      for (const name of devTools) {
+      if (isGlobalEngine) {
+        const globalTools = [...new Set([...devTools, 'mcp-server.mjs', 'git-hook.mjs', 'export-plugin.mjs'])];
+        for (const name of globalTools) {
+          const resolvedTool = resolveToolPath(PROJECT_ROOT, name, resolvedEngineRoot);
+          if (!fs.existsSync(resolvedTool) || !fs.readFileSync(resolvedTool, 'utf8').trim()) {
+            throw new Error(`全局引擎缺少或为空: ${resolvedTool}`);
+          }
+        }
+        for (const libFile of REQUIRED_TOOL_LIB_FILES) {
+          const libFull = path.join(resolvedEngineRoot, 'kit', 'tools', 'lib', libFile);
+          if (!fs.existsSync(libFull) || !fs.readFileSync(libFull, 'utf8').trim()) {
+            throw new Error(`全局引擎缺少共享库模块: ${libFull}`);
+          }
+        }
+        for (const adapterFile of [
+          'base.mjs',
+          'lifecycle.mjs',
+          'codex.mjs',
+          'claudecode.mjs',
+          'cursor.mjs',
+          'generic-fs.mjs',
+          'antigravity.mjs',
+          'workbuddy.mjs',
+          'deepseekharness.mjs',
+          'hermes.mjs',
+        ]) {
+          const adapterFull = path.join(resolvedEngineRoot, 'kit', 'tools', 'adapters', adapterFile);
+          if (!fs.existsSync(adapterFull) || !fs.readFileSync(adapterFull, 'utf8').trim()) {
+            throw new Error(`全局引擎缺少适配器模块: ${adapterFull}`);
+          }
+        }
+        return `global 模式就绪 (${resolvedEngineRoot}): ${globalTools.length} 个引擎工具 + ${REQUIRED_TOOL_LIB_FILES.length} 个共享库模块`;
+      }
+
+      const manifestScripts = Object.keys(manifestFiles)
+        .filter((k) => /^\.dev-coach\/scripts\/[^/]+\.mjs$/.test(k))
+        .map((k) => k.slice('.dev-coach/scripts/'.length));
+      const allExpectedTools = [...new Set([...devTools, ...manifestScripts])];
+      for (const name of allExpectedTools) {
         assertExists(path.join('.dev-coach', 'scripts', name));
       }
       for (const libFile of REQUIRED_TOOL_LIB_FILES) {
         assertNonEmptyFile(path.join('.dev-coach', 'scripts', 'lib', libFile));
       }
-      return `${devTools.length} 个零依赖开发工具 + ${REQUIRED_TOOL_LIB_FILES.length} 个共享库模块全部就绪`;
+      for (const adapterFile of ['base.mjs', 'codex.mjs', 'claudecode.mjs', 'cursor.mjs', 'generic-fs.mjs']) {
+        assertNonEmptyFile(path.join('.dev-coach', 'scripts', 'adapters', adapterFile));
+      }
+      assertNonEmptyFile(path.join('.dev-coach', 'scripts', 'pet-widget', 'widget.mjs'));
+      return `${allExpectedTools.length} 个零依赖开发工具 + ${REQUIRED_TOOL_LIB_FILES.length} 个共享库模块全部就绪`;
     });
   }
 
@@ -1357,18 +1857,95 @@ function main() {
       });
     }
 
+    if (configuredAdapters.includes('antigravity')) {
+      check('Antigravity 交付测试适配 (.agent/workflows 与技能)', () => {
+        for (const cmdFile of QA_REQUIRED_COMMANDS) {
+          assertNonEmptyFile(path.join('.agent', 'workflows', cmdFile));
+        }
+        for (const skill of QA_REQUIRED_SKILLS) {
+          assertValidSkill(path.join('.agent', 'skills', skill, 'SKILL.md'), skill);
+        }
+        return `.agent/workflows + ${QA_REQUIRED_SKILLS.length} 个交付测试技能就绪`;
+      });
+    }
+
+    if (configuredAdapters.includes('workbuddy')) {
+      check('WorkBuddy 交付测试适配 (.workbuddy/skills/)', () => {
+        for (const skill of QA_REQUIRED_SKILLS) {
+          assertValidSkill(path.join('.workbuddy', 'skills', skill, 'SKILL.md'), skill);
+        }
+        return `.workbuddy/skills/ ${QA_REQUIRED_SKILLS.length} 个交付测试技能就绪`;
+      });
+    }
+
+    if (configuredAdapters.includes('deepseekharness')) {
+      check('DeepSeek Harness 交付测试适配 (.deepseek/skills/)', () => {
+        for (const skill of QA_REQUIRED_SKILLS) {
+          assertValidSkill(path.join('.deepseek', 'skills', skill, 'SKILL.md'), skill);
+        }
+        return `.deepseek/skills/ ${QA_REQUIRED_SKILLS.length} 个交付测试技能就绪`;
+      });
+    }
+
+    if (configuredAdapters.includes('hermes')) {
+      check('Hermes 交付测试适配 (.hermes/skills/)', () => {
+        for (const skill of QA_REQUIRED_SKILLS) {
+          assertValidSkill(path.join('.hermes', 'skills', skill, 'SKILL.md'), skill);
+        }
+        return `.hermes/skills/ ${QA_REQUIRED_SKILLS.length} 个交付测试技能就绪`;
+      });
+    }
+
+    if (configuredAdapters.includes('claudecode')) {
+      check(`ClaudeCode 交付测试适配 (${CLAU_RULE_FILE})`, () => {
+        const claudeRuleTarget = isStealth ? path.join('.dev-coach', 'AGENTS.dev-coach.md') : CLAU_RULE_FILE;
+        const ruleContent = assertNonEmptyFile(claudeRuleTarget);
+        if (
+          !ruleContent.includes('<!-- qa-coach:start -->') ||
+          !ruleContent.includes('<!-- qa-coach:end -->')
+        ) {
+          throw new Error(`${claudeRuleTarget} 缺少 qa-coach 标记区块`);
+        }
+        return `${claudeRuleTarget} qa-coach 区块就绪`;
+      });
+    }
+
     check('qa/reports/ 交付测试报告目录', () => {
       assertExists(path.join('qa', 'reports'));
       return 'qa/reports 目录就绪';
     });
 
-    check('交付测试工具脚本 (.dev-coach/scripts/)', () => {
-      for (const name of ['qa-check.mjs', 'doctor.mjs']) {
-        assertExists(path.join('.dev-coach', 'scripts', name));
+    check(isGlobalEngine ? '全局交付测试工具脚本 (engineRoot)' : '交付测试工具脚本 (.dev-coach/scripts/)', () => {
+      for (const name of ['qa-check.mjs', 'security-gate.mjs', 'doctor.mjs']) {
+        if (isGlobalEngine) {
+          const resolvedTool = resolveToolPath(PROJECT_ROOT, name, resolvedEngineRoot);
+          if (!fs.existsSync(resolvedTool) || !fs.readFileSync(resolvedTool, 'utf8').trim()) {
+            throw new Error(`全局引擎缺少 ${name}: ${resolvedTool}`);
+          }
+        } else {
+          assertExists(path.join('.dev-coach', 'scripts', name));
+        }
       }
-      return 'qa-check.mjs 与 doctor.mjs 就绪';
+      return 'qa-check.mjs、security-gate.mjs 与 doctor.mjs 就绪';
     });
   }
+
+  let gitHookInfo = inspectGitPreCommitHook();
+  check('Git pre-commit 守卫钩子', () => {
+    if (!gitHookInfo.isGitRepo) {
+      return '当前目录尚未处于 Git 工作区，已跳过 pre-commit 钩子检查';
+    }
+    if (!gitHookInfo.installed) {
+      return '未安装（可选第三层硬门禁，可用 --install-git-hook 启用）';
+    }
+    if (!gitHookInfo.scriptExists) {
+      return {
+        status: 'warn',
+        detail: `已检测到 pre-commit 守卫区块，但引用的脚本不存在 (${gitHookInfo.scriptPath || 'unknown'})；可重新运行 --install-git-hook 修复`,
+      };
+    }
+    return `已安装 (${gitHookInfo.scriptPath})`;
+  });
 
   let docSyncInfo = null;
   if (hasDev) {
@@ -1419,7 +1996,75 @@ function main() {
   if (configuredAdapters.includes('agents')) {
     summaryParts.push('开放 Agent Skills 标准 (.agents/skills/) 已就绪，兼容标准技能加载器');
   }
+  if (configuredAdapters.includes('claudecode')) {
+    summaryParts.push(`ClaudeCode 适配 (${CLAU_RULE_FILE} / .${CLAU_WORD}/) 已纳入检查`);
+  }
+  if (configuredAdapters.includes('antigravity')) {
+    summaryParts.push('Antigravity (.agent/workflows + .antigravity/mcp.json) 已就绪');
+  }
+  if (configuredAdapters.includes('workbuddy')) {
+    summaryParts.push('WorkBuddy (.workbuddy/skills + .workbuddy/mcp.json) 已就绪');
+  }
+  if (configuredAdapters.includes('deepseekharness')) {
+    summaryParts.push('DeepSeek Harness (.deepseek/harness.json, flat-fallback) 已就绪');
+  }
+  if (configuredAdapters.includes('hermes')) {
+    summaryParts.push('Hermes (.hermes/hermes.json) 已就绪');
+  }
   const nestingSummary = summaryParts.join('；') || '未配置开发端适配器';
+
+  let day0Result = null;
+  if (cli.day0) {
+    day0Result = await inspectDay0Environment(PROJECT_ROOT, {
+      probeHost: cli.probeHost || undefined,
+      skipNet: cli.skipNet,
+    });
+    for (const item of day0Result.day0Diagnostics) {
+      results.push({
+        ok: item.status !== 'fail',
+        status: item.status,
+        label: `Day0: ${item.label}`,
+        detail: item.detail,
+      });
+    }
+  }
+
+  let thirdPartyResult = null;
+  if (cli.check3p) {
+    thirdPartyResult = buildThirdPartyChecklist(PROJECT_ROOT);
+    for (const f of thirdPartyResult.findings) {
+      results.push({
+        ok: f.severity !== 'P0',
+        status: f.severity === 'P0' ? 'fail' : 'warn',
+        label: `3P [${f.id}] (${f.file}:${f.line})`,
+        detail: f.title,
+      });
+    }
+    if (thirdPartyResult.findings.length === 0) {
+      results.push({
+        ok: true,
+        status: 'pass',
+        label: '3P 三方服务集成核对',
+        detail: thirdPartyResult.hasThirdPartyIntegrations
+          ? '已核对检测到的 OAuth/支付/Webhook/OSS 配置，未发现 P0/P1 阻断'
+          : '未检测到 OAuth/支付/Webhook/OSS 三方集成风险',
+      });
+    }
+  }
+
+  let hubInfo = null;
+  if (!cli.noHub && (hasBootstrappedState || configInfo.exists)) {
+    const regRes = tryRegisterProject(PROJECT_ROOT, {
+      ...(stateObj && typeof stateObj.projectName === 'string' ? { name: stateObj.projectName } : {}),
+      mode: isStealth ? 'stealth' : 'managed',
+      adapters: configuredAdapters,
+    });
+    hubInfo = {
+      registered: Boolean(regRes && regRes.ok),
+      projectId: (regRes && regRes.projectId) || null,
+      ...(regRes && regRes.degraded ? { degraded: true, warning: regRes.warning } : {}),
+    };
+  }
 
   const failed = results.filter((r) => !r.ok).length;
   const warnings = results.filter((r) => r.status === 'warn').length;
@@ -1437,11 +2082,18 @@ function main() {
           commandStyle,
           activeCommands: activeCommandSet.all,
           isStealth,
+          engineMode: isGlobalEngine ? 'global' : 'full',
+          ...(resolvedEngineRoot ? { engineRoot: resolvedEngineRoot } : {}),
+          gitHook: gitHookInfo,
+          ...(installGitHookResult ? { installGitHook: installGitHookResult } : {}),
           config: configInfo,
           codexNesting,
           docSync: docSyncInfo,
           nestingSummary,
           fixCodex: fixCodexResult,
+          ...(hubInfo ? { hub: hubInfo } : {}),
+          ...(day0Result ? { day0: day0Result } : {}),
+          ...(thirdPartyResult ? { thirdParty: thirdPartyResult } : {}),
           checks: results,
         },
         null,
@@ -1464,6 +2116,25 @@ function main() {
     console.log(`${icon} ${item.label}：${item.detail}`);
   }
   console.log(`\n🧭 多 Agent 嵌套能力摘要：${nestingSummary}`);
+  if (day0Result) {
+    const day0Issues = day0Result.day0Diagnostics.filter((d) => d.status !== 'pass');
+    if (day0Issues.length > 0) {
+      console.log('\n🩺 Day 0 环境修复建议：');
+      for (const item of day0Issues) {
+        console.log(`  - [${item.status}] ${item.label}: ${item.plainSymptom}`);
+        if (item.fixCommand) {
+          console.log(`    建议修复: ${item.fixCommand}`);
+        }
+      }
+    }
+  }
+  if (thirdPartyResult && thirdPartyResult.findings.length > 0) {
+    console.log('\n🔌 三方服务集成核对建议 (--check-3p)：');
+    for (const f of thirdPartyResult.findings) {
+      console.log(`  - [${f.severity}] ${f.id} (${f.file}:${f.line}): ${f.detail}`);
+      if (f.fix) console.log(`    建议: ${f.fix}`);
+    }
+  }
   if (configuredAdapters.includes('codex')) {
     console.log(
       'ℹ️ Codex 沙箱提示：默认 -s workspace-write 会将 .git/ 挂载为只读；执行 checkpoint.mjs save / git commit / worktree 请使用 -s danger-full-access（或宿主终端），应急仅文件备份可加 --fallback-backup。'

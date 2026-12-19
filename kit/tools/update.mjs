@@ -4,7 +4,16 @@ import path from 'node:path';
 import os from 'node:os';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { SUPPORTED_AGENTS } from './lib/constants.mjs';
+import {
+  SUPPORTED_AGENTS,
+  STEALTH_EXCLUDE_RULES,
+  RUNTIME_EXCLUDE_FILES,
+  CLAU_WORD,
+  WIND_WORD,
+  CLINE_WORD,
+  COPILOT_RULE_NAME,
+} from './lib/constants.mjs';
+import { resolveToolPath } from './lib/engine-paths.mjs';
 import {
   normalizePathSlashes as normalizeRel,
   isKitSourceRepo as isKitSourceRepoBase,
@@ -12,11 +21,14 @@ import {
   sha256Buffer,
   readJsonSafe,
   runGit,
+  tryGit,
   rmDirRobust,
   expandEqualsArgs,
   buildProtectedPaths,
   pruneEmptyDirsUpTo,
+  isReadonlyGitError,
 } from './lib/fs-git.mjs';
+import { tryRegisterProject } from './lib/hub-registry.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -30,6 +42,18 @@ const MANAGED_CLEANUP_PREFIXES = [
   '.codex/skills/',
   '.codex/agents/',
   '.agents/skills/',
+  `.${CLAU_WORD}/`,
+  '.agent/',
+  '.antigravity/',
+  '.workbuddy/',
+  '.deepseek/',
+  '.hermes/',
+  `.${WIND_WORD}/`,
+  `.${CLINE_WORD}/`,
+  `.github/${COPILOT_RULE_NAME}`,
+  '.github/agents/',
+  '.github/instructions/',
+  '.opencode/',
   '.dev-coach/scripts/',
 ];
 
@@ -47,8 +71,9 @@ function assertNotKitRepo(dir) {
 }
 
 function printHelp() {
+  const agentsDesc = [...SUPPORTED_AGENTS].join(',');
   console.log(
-    '用法: node .dev-coach/scripts/update.mjs [check|apply] [--check] [--source <仓库地址或本地目录>] [--branch <分支名>] [--agents cursor,codex[,agents]] [--target <目录>] [--force] [--json] [--help]'
+    `用法: node .dev-coach/scripts/update.mjs [check|apply] [--check] [--source <仓库地址或本地目录>] [--branch <分支名>] [--agents ${agentsDesc}] [--target <目录>] [--no-hub] [--force] [--json] [--help]`
   );
   console.log('');
   console.log('子命令 / 选项:');
@@ -56,8 +81,9 @@ function printHelp() {
   console.log('  apply                  拉取最新版本并更新当前项目的开发/测试助手文件（默认动作）');
   console.log('  --source <地址或目录>  指定套件 GitHub 仓库地址或本地套件目录（首次指定后自动记住）');
   console.log('  --branch <分支名>      指定跟踪的套件分支（默认沿用上次记录或远端默认分支）');
-  console.log('  --agents <列表>        指定适配端（cursor, codex, agents，默认沿用项目当前配置）');
+  console.log(`  --agents <列表>        指定适配端（${[...SUPPORTED_AGENTS].join(', ')}，默认沿用项目当前配置）`);
   console.log('  --target <目录>        指定待更新的目标项目目录（默认为当前工作目录）');
+  console.log('  --no-hub               跳过向全局 ~/.dev-coach-hub/ 注册当前项目');
   console.log('  --force                即使提交哈希一致也强制重新同步并修复受管文件');
   console.log('  --json                 输出单行或多行合法 JSON 结果');
   console.log('  --help, -h             显示帮助并退出');
@@ -72,17 +98,18 @@ function readFlagValue(argv, index, flag) {
 }
 
 function parseAgentsList(raw) {
+  const validDesc = [...SUPPORTED_AGENTS].join(', ');
   const parsed = raw
     .split(',')
     .map((s) => s.trim().toLowerCase())
     .filter(Boolean);
   if (parsed.length === 0) {
-    throw new Error('--agents 不能为空（支持 cursor, codex）');
+    throw new Error(`--agents 不能为空（支持 ${validDesc}）`);
   }
   const unique = [...new Set(parsed)];
   for (const a of unique) {
     if (!SUPPORTED_AGENTS.has(a)) {
-      throw new Error(`不支持的 --agents 类型: ${a}（当前仅支持 cursor, codex）`);
+      throw new Error(`不支持的 --agents 类型: ${a}（当前仅支持 ${validDesc}）`);
     }
   }
   return unique;
@@ -97,6 +124,7 @@ function parseArgs(rawArgs) {
     branch: '',
     agents: null,
     target: process.cwd(),
+    noHub: false,
     force: false,
     json: false,
   };
@@ -110,6 +138,8 @@ function parseArgs(rawArgs) {
     } else if (arg === '--check') {
       opts.checkOnly = true;
       opts.action = 'check';
+    } else if (arg === '--no-hub') {
+      opts.noHub = true;
     } else if (arg === '--force') {
       opts.force = true;
     } else if (arg === '--json') {
@@ -195,24 +225,42 @@ function inspectRemote(sourceRepo, branch) {
   };
 }
 
-function isCleanableManagedPath(relPath, protectedPaths) {
+function isCleanableManagedPath(relPath, protectedPaths, engineMode = 'full') {
   if (!relPath || relPath.includes('#') || protectedPaths.has(relPath)) {
     return false;
   }
-  return MANAGED_CLEANUP_PREFIXES.some((prefix) => relPath.startsWith(prefix));
+  if (relPath.startsWith('.dev-coach/scripts/') && engineMode !== 'full') {
+    return false;
+  }
+  return MANAGED_CLEANUP_PREFIXES.some((prefix) =>
+    prefix.endsWith('/') ? relPath.startsWith(prefix) : relPath === prefix
+  );
 }
 
 function pruneEmptyManagedParent(targetDir, relPath) {
   const norm = normalizeRel(relPath);
-  const rootPrefix = norm.startsWith('.cursor/skills/')
-    ? '.cursor/skills'
-    : norm.startsWith('.codex/skills/')
-      ? '.codex/skills'
-      : norm.startsWith('.agents/skills/')
-        ? '.agents/skills'
-        : norm.startsWith('.dev-coach/scripts/')
-          ? '.dev-coach/scripts'
-          : null;
+  const stopRoots = [
+    '.cursor/skills',
+    '.codex/skills',
+    '.agents/skills',
+    '.agent/skills',
+    '.workbuddy/skills',
+    '.deepseek/skills',
+    '.hermes/skills',
+    `.${CLAU_WORD}/skills`,
+    '.agent/workflows',
+    '.agent',
+    '.antigravity',
+    '.workbuddy',
+    '.deepseek',
+    '.hermes',
+    `.${CLAU_WORD}`,
+    `.${WIND_WORD}`,
+    `.${CLINE_WORD}`,
+    '.opencode',
+    '.dev-coach/scripts',
+  ];
+  const rootPrefix = stopRoots.find((prefix) => norm.startsWith(`${prefix}/`)) || null;
   if (!rootPrefix) {
     return;
   }
@@ -266,14 +314,69 @@ function syncContinueState(continueStatePath, continueState, addedFiles, removed
   fs.writeFileSync(continueStatePath, JSON.stringify(nextContinueState, null, 2) + '\n', 'utf8');
 }
 
-function runDoctorDiagnostics(targetDir, adapters) {
+function refreshGitExcludeRules(targetDir, mode) {
+  const inside = tryGit(targetDir, ['rev-parse', '--is-inside-work-tree']);
+  if (!inside.ok || inside.out.trim() !== 'true') return;
+  const exRes = tryGit(targetDir, ['rev-parse', '--git-path', 'info/exclude']);
+  if (!exRes.ok || !exRes.out.trim()) return;
+  const excludePath = path.isAbsolute(exRes.out.trim())
+    ? exRes.out.trim()
+    : path.join(targetDir, exRes.out.trim());
+
+  const STEALTH_START = '# dev-coach-stealth:start';
+  const STEALTH_END = '# dev-coach-stealth:end';
+  try {
+    const existing = fs.existsSync(excludePath) ? fs.readFileSync(excludePath, 'utf8') : '';
+    let next = existing;
+    let changed = false;
+
+    if (mode === 'stealth') {
+      let cleaned = existing;
+      while (true) {
+        const startIdx = cleaned.indexOf(STEALTH_START);
+        if (startIdx === -1) break;
+        const endIdx = cleaned.indexOf(STEALTH_END, startIdx + STEALTH_START.length);
+        if (endIdx === -1) break;
+        const before = cleaned.slice(0, startIdx).trimEnd();
+        const after = cleaned.slice(endIdx + STEALTH_END.length).trimStart();
+        cleaned = before && after ? `${before}\n\n${after}` : before || after;
+      }
+      const block = [STEALTH_START, ...STEALTH_EXCLUDE_RULES, STEALTH_END].join('\n');
+      next = cleaned.trim() ? `${cleaned.trimEnd()}\n\n${block}\n` : `${block}\n`;
+      if (next !== existing) changed = true;
+    }
+
+    const lines = next.split(/\r?\n/).map((l) => l.trim());
+    const hasStandaloneRuntimeRule = RUNTIME_EXCLUDE_FILES.some((rule) => lines.includes(rule));
+    if (hasStandaloneRuntimeRule) {
+      const missingRuntime = RUNTIME_EXCLUDE_FILES.filter((rule) => !lines.includes(rule));
+      if (missingRuntime.length > 0) {
+        const prefix = next && !next.endsWith('\n') ? '\n' : '';
+        next = `${next}${prefix}${missingRuntime.join('\n')}\n`;
+        changed = true;
+      }
+    }
+
+    if (changed) {
+      fs.mkdirSync(path.dirname(excludePath), { recursive: true });
+      fs.writeFileSync(excludePath, next, 'utf8');
+    }
+  } catch (err) {
+    if (!isReadonlyGitError(err)) {
+      throw err;
+    }
+  }
+}
+
+function runDoctorDiagnostics(targetDir, adapters, { noHub = false, engineRoot = null } = {}) {
   let doctorPassed = true;
   let doctorError = '';
   let doctorJson = null;
   try {
+    const doctorScript = resolveToolPath(targetDir, 'doctor.mjs', engineRoot || KIT_ROOT_CANDIDATE);
     const doctorOut = execFileSync(
       process.execPath,
-      [path.join(targetDir, '.dev-coach', 'scripts', 'doctor.mjs'), '--json'],
+      [doctorScript, '--target', targetDir, '--json', ...(noHub ? ['--no-hub'] : [])],
       {
         cwd: targetDir,
         encoding: 'utf8',
@@ -374,6 +477,11 @@ async function runUpdate(opts) {
     (state && typeof state.sourceBranch === 'string' && state.sourceBranch.trim()) ||
     '';
   const mode = resolveMode(state, continueState);
+  const engineMode = state && state.engineMode === 'global' ? 'global' : 'full';
+  const engineRoot =
+    state && typeof state.engineRoot === 'string' && state.engineRoot.trim()
+      ? state.engineRoot.trim()
+      : undefined;
   const adapters = resolveAdapters(opts.agents, state);
   const configObj = readJsonSafe(path.join(targetDir, '.dev-coach', 'config.json'));
   const validCommandStyles = new Set(['pinyin', 'en', 'both']);
@@ -405,6 +513,8 @@ async function runUpdate(opts) {
       action: 'check',
       targetDir,
       mode,
+      engineMode,
+      ...(engineRoot ? { engineRoot } : {}),
       commandStyle,
       adapters,
       sourceRepo,
@@ -418,12 +528,17 @@ async function runUpdate(opts) {
   }
 
   if (!hasUpdate && !opts.force) {
-    const diag = runDoctorDiagnostics(targetDir, adapters);
+    if (!opts.noHub) {
+      tryRegisterProject(targetDir, { name: projectName, mode, adapters });
+    }
+    const diag = runDoctorDiagnostics(targetDir, adapters, { noHub: opts.noHub, engineRoot });
     return {
       ok: diag.doctorPassed,
       action: 'apply',
       targetDir,
       mode,
+      engineMode,
+      ...(engineRoot ? { engineRoot } : {}),
       commandStyle,
       adapters,
       sourceRepo,
@@ -486,16 +601,20 @@ async function runUpdate(opts) {
       throw new Error('远端套件 scripts/bootstrap.mjs 缺少 deployKit 导出，无法执行更新。');
     }
 
-    const deployResult = bootstrapMod.deployKit({
+    const deployResult = await bootstrapMod.deployKit({
       target: targetDir,
       agents: adapters,
       projectName,
       mode,
+      engineMode,
+      ...(engineRoot ? { engineRoot } : {}),
+      ...(state && state.createdGeminiMd ? { withGeminiMd: true } : {}),
       commandStyle,
       sourceRepo,
       sourceBranch: actualBranch,
       sourceCommit: newCommit,
       protectedPaths,
+      noHub: opts.noHub,
       skipDoctor: true,
       quiet: true,
     });
@@ -558,7 +677,7 @@ async function runUpdate(opts) {
     const preservedCustomFiles = [];
     for (const [rel, oldHash] of Object.entries(oldFiles)) {
       if (Object.prototype.hasOwnProperty.call(newFiles, rel)) continue;
-      if (!isCleanableManagedPath(rel, protectedPaths)) continue;
+      if (!isCleanableManagedPath(rel, protectedPaths, engineMode)) continue;
       const diskPath = path.join(targetDir, rel);
       if (!fs.existsSync(diskPath)) continue;
       const diskHash = sha256Buffer(fs.readFileSync(diskPath));
@@ -583,13 +702,27 @@ async function runUpdate(opts) {
       removed
     );
 
-    const diag = runDoctorDiagnostics(targetDir, adapters);
+    refreshGitExcludeRules(targetDir, mode);
+    if (!opts.noHub) {
+      tryRegisterProject(targetDir, { name: projectName, mode, adapters });
+    }
+
+    const effectiveEngineRoot =
+      (deployResult && deployResult.engineRoot) ||
+      (readJsonSafe(statePath)?.engineRoot) ||
+      engineRoot;
+    const diag = runDoctorDiagnostics(targetDir, adapters, {
+      noHub: opts.noHub,
+      engineRoot: effectiveEngineRoot,
+    });
 
     return {
       ok: diag.doctorPassed,
       action: 'apply',
       targetDir,
       mode,
+      engineMode,
+      ...(effectiveEngineRoot ? { engineRoot: effectiveEngineRoot } : {}),
       commandStyle,
       adapters,
       sourceRepo,

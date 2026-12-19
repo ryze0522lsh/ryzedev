@@ -6,12 +6,14 @@ import { fileURLToPath } from 'node:url';
 import {
   KIT_INFRA_DIRS,
   RUNTIME_ARTIFACT_DIRS,
+  RUNTIME_EXCLUDE_FILES,
   DOC_SUBDIR_RE,
   CODE_FILE_EXT_RE,
   CODE_MANIFEST_NAME_RE,
   TRUTH_REQUIREMENTS_RE,
   TRUTH_API_RE,
   SAFE_ENV_TEMPLATE_RE,
+  CLAU_WORD,
   COPILOT_WORD,
   ROOT_CONFLICT_RULE_MAP,
   SUBDIR_CONFLICT_RULE_MAP,
@@ -37,8 +39,10 @@ import {
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-const SKIP_ROOT_META_RE =
-  /^(?:agents|license|licence|changelog|code_of_conduct|security|pull_request_template|issue_template|funding)(?:[._-].+)?\.mdx?$/i;
+const SKIP_ROOT_META_RE = new RegExp(
+  `^(?:agents|${CLAU_WORD}|license|licence|changelog|code_of_conduct|security|pull_request_template|issue_template|funding)(?:[._-].+)?\\.mdx?$`,
+  'i'
+);
 
 const DOC_CN_SUFFIX_RE =
   /(?:文档|说明|手册|指南|规范|笔记|资料|教程|参考|概述|总览|汇总|表结构|架构|规划|设计)/;
@@ -52,6 +56,19 @@ const TRUTH_ENV_RE = SAFE_ENV_TEMPLATE_RE;
 
 function normalizeRel(relPath) {
   return normalizeRelBase(relPath, { stripTrailingSlash: true });
+}
+
+function isRuntimeExcluded(relPath) {
+  const norm = normalizeRel(relPath);
+  if (!norm) return false;
+  for (const rule of RUNTIME_EXCLUDE_FILES) {
+    const cleanRule = normalizeRel(rule);
+    if (!cleanRule) continue;
+    if (norm === cleanRule || norm.startsWith(`${cleanRule}/`)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 function readJsonSafe(filePath) {
@@ -196,6 +213,7 @@ function scanTopSubdir(topDirAbs, resolvedRoot, symlinks, runtimeArtifactDirs) {
       }
 
       if (!lst.isFile()) continue;
+      if (isRuntimeExcluded(rel)) continue;
 
       const lower = entry.name.toLowerCase();
       const ruleMeta = SUBDIR_CONFLICT_RULE_MAP.get(lower);
@@ -881,6 +899,7 @@ function collectFilesInRetiredDir(dirAbs, resolvedRoot, corpus, referencedRetire
         continue;
       }
       if (!elst.isFile()) continue;
+      if (isRuntimeExcluded(rel)) continue;
       const refs = findReferencingFiles(buildFileRefRegexes(rel, resolvedRoot), corpus, false);
       if (refs.length === 0) {
         out.push({ originalPath: rel, category: 'retired' });
@@ -1037,7 +1056,7 @@ export function archiveLegacy(targetDir, options = {}) {
   const selectedMap = new Map();
   const addCandidate = (relPath, category) => {
     const norm = normalizeRel(relPath);
-    if (!norm || selectedMap.has(norm)) return;
+    if (!norm || isRuntimeExcluded(norm) || selectedMap.has(norm)) return;
     selectedMap.set(norm, { originalPath: norm, category });
   };
 

@@ -76,6 +76,99 @@ export function readJsonSafe(filePath, { allowArray = false, rejectSymlink = fal
   }
 }
 
+export function normalizeCanonicalPath(targetPath) {
+  const abs = path.resolve(targetPath || process.cwd());
+  let real = abs;
+  try {
+    if (fs.existsSync(abs)) {
+      real = fs.realpathSync(abs);
+    }
+  } catch {
+    real = abs;
+  }
+  const slashed = real.replace(/\\/g, '/');
+  return process.platform === 'win32' ? slashed.toLowerCase() : slashed;
+}
+
+export function resolveCanonicalProjectRoot(rawCwd = process.cwd()) {
+  const absRaw = path.resolve(rawCwd || process.cwd());
+  const existingCwd = fs.existsSync(absRaw) ? absRaw : null;
+
+  if (existingCwd) {
+    const commonDirRes = tryGit(existingCwd, ['rev-parse', '--git-common-dir']);
+    if (commonDirRes.ok && commonDirRes.out.trim()) {
+      const commonDirRaw = commonDirRes.out.trim();
+      const commonDirAbs = path.resolve(existingCwd, commonDirRaw);
+      const commonBase = path.basename(commonDirAbs);
+      const topLevelRes = tryGit(existingCwd, ['rev-parse', '--show-toplevel']);
+
+      let canonicalRepoRoot = commonDirAbs;
+      let hasBareEntry = false;
+      if (commonBase === '.git') {
+        canonicalRepoRoot = path.dirname(commonDirAbs);
+      } else {
+        const wtListRes = tryGit(existingCwd, ['worktree', 'list', '--porcelain']);
+        if (wtListRes.ok && wtListRes.out) {
+          const blocks = wtListRes.out.split(/\r?\n\r?\n/);
+          for (const block of blocks) {
+            const lines = block.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+            const wtLine = lines.find((l) => l.startsWith('worktree '));
+            if (wtLine && lines.includes('bare')) {
+              hasBareEntry = true;
+              canonicalRepoRoot = wtLine.slice('worktree '.length).trim();
+              break;
+            }
+          }
+        }
+      }
+
+      const canonicalRealRoot = normalizeCanonicalPath(canonicalRepoRoot);
+      const currentWorktreeAbs =
+        topLevelRes.ok && topLevelRes.out.trim()
+          ? topLevelRes.out.trim()
+          : canonicalRepoRoot;
+      const normalizedCurrentWorktreeRoot = normalizeCanonicalPath(currentWorktreeAbs);
+      const isMainWorktree =
+        !hasBareEntry &&
+        commonBase === '.git' &&
+        normalizedCurrentWorktreeRoot === canonicalRealRoot;
+
+      return {
+        projectId: sha256Buffer(canonicalRealRoot).slice(0, 12),
+        worktreeId: sha256Buffer(normalizedCurrentWorktreeRoot).slice(0, 8),
+        canonicalPath: canonicalRealRoot,
+        projectRoot: canonicalRealRoot,
+        worktreeRoot: normalizedCurrentWorktreeRoot,
+        isMainWorktree,
+        isGit: true,
+      };
+    }
+  }
+
+  let resolvedRoot = absRaw;
+  let cursor = existingCwd || path.dirname(absRaw);
+  while (cursor) {
+    if (fs.existsSync(path.join(cursor, '.dev-coach', 'config.json'))) {
+      resolvedRoot = cursor;
+      break;
+    }
+    const parent = path.dirname(cursor);
+    if (parent === cursor) break;
+    cursor = parent;
+  }
+
+  const canonicalRealRoot = normalizeCanonicalPath(resolvedRoot);
+  return {
+    projectId: sha256Buffer(canonicalRealRoot).slice(0, 12),
+    worktreeId: sha256Buffer(canonicalRealRoot).slice(0, 8),
+    canonicalPath: canonicalRealRoot,
+    projectRoot: canonicalRealRoot,
+    worktreeRoot: canonicalRealRoot,
+    isMainWorktree: true,
+    isGit: false,
+  };
+}
+
 export function sha256Buffer(bufOrStr) {
   return crypto.createHash('sha256').update(bufOrStr).digest('hex');
 }
@@ -351,8 +444,22 @@ export function hasAgentsKitMarkers(content) {
   );
 }
 
-export function injectAgentsBlock(targetRoot, startMarker, endMarker, entryContent, manifestKey = null, manifest = null) {
-  const agentsPath = path.join(targetRoot, 'AGENTS.md');
+export function injectAgentsBlock(
+  targetRoot,
+  startMarker,
+  endMarker,
+  entryContent,
+  manifestKey = null,
+  manifest = null,
+  options = {}
+) {
+  const targetFile =
+    typeof options === 'string'
+      ? options
+      : options && typeof options.targetFile === 'string' && options.targetFile.trim()
+        ? options.targetFile.trim()
+        : 'AGENTS.md';
+  const agentsPath = path.isAbsolute(targetFile) ? targetFile : path.join(targetRoot, targetFile);
   const block = `${startMarker}\n${entryContent.trimEnd()}\n${endMarker}`;
 
   let nextContent = '';
@@ -376,6 +483,7 @@ export function injectAgentsBlock(targetRoot, startMarker, endMarker, entryConte
     }
   }
 
+  fs.mkdirSync(path.dirname(agentsPath), { recursive: true });
   fs.writeFileSync(agentsPath, nextContent, 'utf8');
   if (manifest && manifestKey) {
     manifest[manifestKey] = sha256Buffer(block);
@@ -383,11 +491,12 @@ export function injectAgentsBlock(targetRoot, startMarker, endMarker, entryConte
 }
 
 export function stripAgentsBlocks(content, options = {}) {
-  const { stripProjectRules = false } = options;
-  let out = content;
+  const { stripProjectRules = false, extraMarkerPairs = [] } = options;
+  let out = String(content || '');
   const markerPairs = [
     [DEV_START_MARKER, DEV_END_MARKER],
     [QA_START_MARKER, QA_END_MARKER],
+    ...(Array.isArray(extraMarkerPairs) ? extraMarkerPairs : []),
   ];
   if (stripProjectRules) {
     markerPairs.unshift([PROJECT_RULES_START_MARKER, PROJECT_RULES_END_MARKER]);
@@ -412,4 +521,22 @@ export function stripAgentsBlocks(content, options = {}) {
     }
   }
   return out.trim() ? `${out.trimEnd()}\n` : '';
+}
+
+export function stripAgentsBlocksFromFile(targetRoot, targetFile = 'AGENTS.md', options = {}) {
+  const filePath = path.isAbsolute(targetFile) ? targetFile : path.join(targetRoot, targetFile);
+  if (!fs.existsSync(filePath)) {
+    return { existed: false, changed: false, removed: false, content: '' };
+  }
+  const original = fs.readFileSync(filePath, 'utf8');
+  const stripped = stripAgentsBlocks(original, options);
+  if (stripped === original) {
+    return { existed: true, changed: false, removed: false, content: stripped };
+  }
+  if (!stripped && options.removeIfEmpty) {
+    fs.rmSync(filePath, { force: true });
+    return { existed: true, changed: true, removed: true, content: '' };
+  }
+  fs.writeFileSync(filePath, stripped, 'utf8');
+  return { existed: true, changed: true, removed: false, content: stripped };
 }

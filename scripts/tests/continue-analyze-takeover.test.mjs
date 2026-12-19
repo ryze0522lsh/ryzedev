@@ -26,6 +26,7 @@ import {
   withTempDir,
   writeTreeFiles,
 } from './helpers/e2e-helpers.mjs';
+import { stripAdapterCheatSheet } from '../../kit/tools/lib/host-render.mjs';
 
 function getContinueKitPaths(repoRoot = KIT_SOURCE_ROOT) {
   return {
@@ -117,7 +118,13 @@ describe('Continue: Analyze & Takeover Suite', { concurrency: 3 }, () => {
 
       const cFirst = parseSkillFrontmatter(path.join(p, '.cursor/skills/dc-init/SKILL.md'));
       const xFirst = parseSkillFrontmatter(path.join(p, '.codex/skills/dc-init/SKILL.md'));
-      assert.equal(cFirst.raw, xFirst.raw, 'T1-F2-01: Cursor/Codex dc-init SKILL.md 必须完全一致');
+      assert.equal(
+        normLf(stripAdapterCheatSheet(cFirst.raw)),
+        normLf(stripAdapterCheatSheet(xFirst.raw)),
+        'T1-F2-01: Cursor/Codex dc-init SKILL.md 核心正文必须一致'
+      );
+      assert.ok(cFirst.raw.includes('Cursor 速查') && cFirst.raw.includes('/dc-init'), 'T1-F2-01: Cursor dc-init 缺少宿主速查');
+      assert.ok(xFirst.raw.includes('Codex CLI 速查') && xFirst.raw.includes('$dc-init'), 'T1-F2-01: Codex dc-init 缺少宿主速查');
       assert.equal(cFirst.name, 'dc-init', 'T1-F2-01: name 必须为 dc-init');
 
       const expectedSkillCount = countSourceSkills(KIT_SOURCE_ROOT) + 5;
@@ -135,9 +142,15 @@ describe('Continue: Analyze & Takeover Suite', { concurrency: 3 }, () => {
       // T1-F2-02: dc-jiexufenxi & dc-analyze skill parity & frontmatter
       const cFenxi = parseSkillFrontmatter(path.join(p, '.cursor/skills/dc-jiexufenxi/SKILL.md'));
       const xFenxi = parseSkillFrontmatter(path.join(p, '.codex/skills/dc-jiexufenxi/SKILL.md'));
-      assert.equal(cFenxi.raw, xFenxi.raw, 'T1-F2-02: Cursor/Codex dc-jiexufenxi SKILL.md 必须完全一致');
+      assert.equal(
+        normLf(stripAdapterCheatSheet(cFenxi.raw)),
+        normLf(stripAdapterCheatSheet(xFenxi.raw)),
+        'T1-F2-02: Cursor/Codex dc-jiexufenxi SKILL.md 核心正文必须一致'
+      );
+      assert.ok(cFenxi.raw.includes('Cursor 速查') && cFenxi.raw.includes('/dc-jiexufenxi'), 'T1-F2-02: Cursor dc-jiexufenxi 缺少宿主速查');
+      assert.ok(xFenxi.raw.includes('Codex CLI 速查') && xFenxi.raw.includes('$dc-jiexufenxi'), 'T1-F2-02: Codex dc-jiexufenxi 缺少宿主速查');
       assert.equal(cFenxi.name, 'dc-jiexufenxi', 'T1-F2-02: name 必须为 dc-jiexufenxi');
-      assert.ok(cFenxi.description.includes('/dc-jiexufenxi') && cFenxi.description.includes('$dc-jiexufenxi'));
+      assert.ok(cFenxi.description.includes('dc-jiexufenxi') && cFenxi.description.includes('dc-analyze'));
       assert.ok(cFenxi.body.includes('continue.mjs') && cFenxi.body.includes('analyze'));
       assert.ok(cFenxi.body.includes('推荐') && (cFenxi.body.includes('只读') || cFenxi.body.includes('不改')));
       const cAnalyze = parseSkillFrontmatter(path.join(p, '.cursor/skills/dc-analyze/SKILL.md'));
@@ -146,9 +159,15 @@ describe('Continue: Analyze & Takeover Suite', { concurrency: 3 }, () => {
       // T1-F2-03: dc-jiexukaifa & dc-takeover skill parity & frontmatter
       const cKaifa = parseSkillFrontmatter(path.join(p, '.cursor/skills/dc-jiexukaifa/SKILL.md'));
       const xKaifa = parseSkillFrontmatter(path.join(p, '.codex/skills/dc-jiexukaifa/SKILL.md'));
-      assert.equal(cKaifa.raw, xKaifa.raw, 'T1-F2-03: Cursor/Codex dc-jiexukaifa SKILL.md 必须完全一致');
+      assert.equal(
+        normLf(stripAdapterCheatSheet(cKaifa.raw)),
+        normLf(stripAdapterCheatSheet(xKaifa.raw)),
+        'T1-F2-03: Cursor/Codex dc-jiexukaifa SKILL.md 核心正文必须一致'
+      );
+      assert.ok(cKaifa.raw.includes('Cursor 速查') && cKaifa.raw.includes('/dc-init'), 'T1-F2-03: Cursor dc-jiexukaifa 缺少宿主速查');
+      assert.ok(xKaifa.raw.includes('Codex CLI 速查') && xKaifa.raw.includes('$dc-init'), 'T1-F2-03: Codex dc-jiexukaifa 缺少宿主速查');
       assert.equal(cKaifa.name, 'dc-jiexukaifa', 'T1-F2-03: name 必须为 dc-jiexukaifa');
-      assert.ok(cKaifa.description.includes('/dc-jiexukaifa') && cKaifa.description.includes('$dc-jiexukaifa'));
+      assert.ok(cKaifa.description.includes('dc-jiexukaifa') && cKaifa.description.includes('dc-takeover'));
       assert.ok(cKaifa.body.includes('continue.mjs') && cKaifa.body.includes('takeover'));
       assert.ok(cKaifa.body.includes('接盘交底报告') && cKaifa.body.includes('specs/'));
       const cTakeover = parseSkillFrontmatter(path.join(p, '.cursor/skills/dc-takeover/SKILL.md'));
@@ -175,11 +194,17 @@ describe('Continue: Analyze & Takeover Suite', { concurrency: 3 }, () => {
       assert.ok(cmdKaifaText.includes('.cursor/skills/dc-jiexukaifa/SKILL.md'));
       assert.ok(cmdKaifaText.includes('接盘交底报告') && cmdKaifaText.includes('隐身'));
 
-      // T1-F4-02: SHA-256 parity vs source templates & qa-kit intact
+      // T1-F4-02: Core body parity vs source templates (ignoring host-rendered cheat sheets) & qa-kit intact
       assert.equal(sha256File(kitPaths.cmdFenxi), sha256File(path.join(p, '.cursor/commands/dc-jiexufenxi.md')));
       assert.equal(sha256File(kitPaths.cmdKaifa), sha256File(path.join(p, '.cursor/commands/dc-jiexukaifa.md')));
-      assert.equal(sha256File(kitPaths.skillFenxi), sha256File(path.join(p, '.cursor/skills/dc-jiexufenxi/SKILL.md')));
-      assert.equal(sha256File(kitPaths.skillKaifa), sha256File(path.join(p, '.cursor/skills/dc-jiexukaifa/SKILL.md')));
+      assert.equal(
+        normLf(fs.readFileSync(kitPaths.skillFenxi, 'utf8')),
+        normLf(stripAdapterCheatSheet(fs.readFileSync(path.join(p, '.cursor/skills/dc-jiexufenxi/SKILL.md'), 'utf8')))
+      );
+      assert.equal(
+        normLf(fs.readFileSync(kitPaths.skillKaifa, 'utf8')),
+        normLf(stripAdapterCheatSheet(fs.readFileSync(path.join(p, '.cursor/skills/dc-jiexukaifa/SKILL.md'), 'utf8')))
+      );
       assert.ok(fs.existsSync(path.join(KIT_SOURCE_ROOT, 'qa-kit/commands/dc-ceshijiaofu.md')));
       assert.ok(fs.existsSync(path.join(KIT_SOURCE_ROOT, 'qa-kit/skills/dc-ceshijiaofu/SKILL.md')));
 

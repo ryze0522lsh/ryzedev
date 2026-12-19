@@ -17,6 +17,11 @@ import {
   RUNTIME_EXCLUDE_FILES as RUNTIME_EXCLUDE_FILES_LIST,
   SUPPORTED_MODES,
   SUPPORTED_AGENTS,
+  PRE_COMMIT_START_MARKER,
+  PRE_COMMIT_END_MARKER,
+  CLAU_WORD,
+  CLAU_RULE_FILE,
+  CLAU_LOCAL_RULE_FILE,
 } from './lib/constants.mjs';
 import {
   normalizePathSlashes,
@@ -40,7 +45,16 @@ import {
   isReadonlyGitError,
   buildReadonlyGitGuidance,
 } from './lib/fs-git.mjs';
-import { inspectEnvFileDiff, buildEnvWizard } from './lib/env-wizard.mjs';
+import {
+  inspectEnvFileDiff,
+  buildEnvWizard,
+  inspectDay0Environment,
+  buildThirdPartyChecklist,
+} from './lib/env-wizard.mjs';
+import {
+  tryRegisterProject,
+  tryUnregisterProject,
+} from './lib/hub-registry.mjs';
 import {
   SKIP_WALK_DIRS,
   classifySource,
@@ -63,6 +77,19 @@ const KIT_ROOT_CANDIDATE = path.resolve(__dirname, '../..');
 const STEALTH_START_MARKER = '# dev-coach-stealth:start';
 const STEALTH_END_MARKER = '# dev-coach-stealth:end';
 const RUNTIME_EXCLUDE_FILES = new Set(RUNTIME_EXCLUDE_FILES_LIST);
+const KIT_HOST_SUBDIRS = [
+  '.cursor',
+  '.codex',
+  '.agents',
+  '.agent',
+  '.antigravity',
+  '.workbuddy',
+  '.deepseek',
+  '.hermes',
+  `.${CLAU_WORD}`,
+  'specs',
+  'qa',
+];
 
 const SNAPSHOT_TAG = 'devcoach-orig-snapshot';
 
@@ -76,6 +103,10 @@ const KNOWN_CLI_FLAGS = new Set([
   '--agents',
   '--archive-dir',
   '--skip-probe',
+  '--skip-net',
+  '--probe-host',
+  '--check-3p',
+  '--no-hub',
   '--json',
   '--help',
   '-h',
@@ -1556,7 +1587,7 @@ async function runTakeover(opts) {
       if (p) preExistingTrackedKitFiles.add(normalizePathSlashes(p));
     }
   } else {
-    const trackedKitRaw = tryGitRaw(targetDir, ['ls-files', '-z', '--', '.cursor', '.codex', '.agents', 'specs', 'qa']);
+    const trackedKitRaw = tryGitRaw(targetDir, ['ls-files', '-z', '--', ...KIT_HOST_SUBDIRS]);
     if (trackedKitRaw.ok && trackedKitRaw.out) {
       for (const p of trackedKitRaw.out.split('\0')) {
         if (p) preExistingTrackedKitFiles.add(normalizePathSlashes(p));
@@ -1569,7 +1600,7 @@ async function runTakeover(opts) {
       if (p) preExistingUntrackedKitDirFiles.add(normalizePathSlashes(p));
     }
   } else {
-    for (const subDir of ['.cursor', '.codex', '.agents', 'specs', 'qa']) {
+    for (const subDir of KIT_HOST_SUBDIRS) {
       for (const rel of collectFilesInSubdir(targetDir, subDir)) {
         if (!preExistingTrackedKitFiles.has(rel)) {
           preExistingUntrackedKitDirFiles.add(rel);
@@ -1619,13 +1650,59 @@ async function runTakeover(opts) {
     }
   }
 
+  const trackedClaude =
+    hasExistingState && typeof existingState.trackedClaude === 'boolean'
+      ? existingState.trackedClaude
+      : isPathInHead(targetDir, CLAU_RULE_FILE);
+  const preExistingClaude =
+    hasExistingState && typeof existingState.preExistingClaude === 'boolean'
+      ? existingState.preExistingClaude
+      : fs.existsSync(path.join(targetDir, CLAU_RULE_FILE));
+  let createdClaudeMd = hasExistingState
+    ? Boolean(existingState.createdClaudeMd) ||
+      (opts.mode === 'managed' && opts.agents.includes('claudecode') && !preExistingClaude && !fs.existsSync(path.join(targetDir, CLAU_RULE_FILE)))
+    : opts.mode === 'managed' && opts.agents.includes('claudecode') && !preExistingClaude;
+
+  const claudeRulePath = path.join(targetDir, CLAU_RULE_FILE);
+  const backupClaudePath = path.join(targetDir, '.dev-coach', 'backups', `${CLAU_RULE_FILE}.orig`);
+  if (
+    opts.mode === 'managed' &&
+    opts.agents.includes('claudecode') &&
+    preExistingClaude &&
+    !createdClaudeMd &&
+    fs.existsSync(claudeRulePath) &&
+    !fs.existsSync(backupClaudePath)
+  ) {
+    const currentClaudeContent = fs.readFileSync(claudeRulePath, 'utf8');
+    if (!hasAgentsKitMarkers(currentClaudeContent)) {
+      fs.mkdirSync(path.dirname(backupClaudePath), { recursive: true });
+      fs.copyFileSync(claudeRulePath, backupClaudePath);
+    }
+  }
+  if (opts.mode === 'stealth' && hasExistingState) {
+    if (fs.existsSync(backupClaudePath)) {
+      fs.copyFileSync(backupClaudePath, claudeRulePath);
+    } else if (createdClaudeMd && fs.existsSync(claudeRulePath)) {
+      const strippedClaude = stripAgentsBlocks(fs.readFileSync(claudeRulePath, 'utf8'), {
+        stripProjectRules: true,
+      });
+      if (!strippedClaude && !trackedClaude && !preExistingClaude) {
+        fs.rmSync(claudeRulePath, { force: true });
+        createdClaudeMd = false;
+      } else {
+        fs.writeFileSync(claudeRulePath, strippedClaude, 'utf8');
+      }
+    }
+  }
+
   // 3. Deploy kit via bootstrap.mjs
   const bootstrapMod = await import(pathToFileURL(bootstrapPath).href);
-  const deployResult = bootstrapMod.deployKit({
+  const deployResult = await bootstrapMod.deployKit({
     target: targetDir,
     agents: opts.agents,
     projectName: src.repoName,
     mode: opts.mode,
+    noHub: opts.noHub,
     skipDoctor: true,
     quiet: true,
     protectedPaths: protectedKitDirFiles,
@@ -1639,6 +1716,9 @@ async function runTakeover(opts) {
   ]);
   if (opts.mode === 'stealth' && !createdAgentsMd) {
     createdFilesSet.delete('AGENTS.md');
+  }
+  if (opts.mode === 'stealth' && !createdClaudeMd) {
+    createdFilesSet.delete(CLAU_RULE_FILE);
   }
 
   // Always ensure .dev-coach/AGENTS.dev-coach.md exists (supports seamless mode switching)
@@ -1996,6 +2076,9 @@ async function runTakeover(opts) {
     trackedAgents,
     preExistingAgents,
     createdAgentsMd,
+    trackedClaude,
+    preExistingClaude,
+    createdClaudeMd,
     preExistingTrackedKitFiles: [...preExistingTrackedKitFiles].sort(),
     preExistingUntrackedKitDirFiles: [...preExistingUntrackedKitDirFiles].sort(),
     preExistingDirtyFiles,
@@ -2027,6 +2110,15 @@ async function runTakeover(opts) {
   });
   const kitStatusClean = kitDirtyEntries.length === 0;
 
+  let hubRegRes = null;
+  if (!opts.noHub) {
+    hubRegRes = tryRegisterProject(targetDir, {
+      name: src.repoName,
+      mode: opts.mode,
+      adapters: opts.agents,
+    });
+  }
+
   return {
     ok: true,
     targetDir,
@@ -2038,6 +2130,8 @@ async function runTakeover(opts) {
     trackedAgentsPreserved: trackedAgents,
     gitStatusClean,
     kitStatusClean,
+    hubRegistered: Boolean(hubRegRes && hubRegRes.ok),
+    projectId: (hubRegRes && hubRegRes.projectId) || null,
     reportPath: reportRelPath,
     specsDir: 'specs',
     specsSlug,
@@ -2081,6 +2175,227 @@ function readEntryRulesFallback(targetDir) {
   throw new Error('缺少 .dev-coach/AGENTS.dev-coach.md，无法恢复或注入守则区块');
 }
 
+function hasCursorKitHooks(hooksPath) {
+  if (!hooksPath || !fs.existsSync(hooksPath)) return false;
+  const parsed = readJsonFileSafe(hooksPath);
+  if (!parsed || typeof parsed.hooks !== 'object' || !parsed.hooks || Array.isArray(parsed.hooks)) {
+    return false;
+  }
+  for (const entries of Object.values(parsed.hooks)) {
+    if (!Array.isArray(entries)) continue;
+    for (const entry of entries) {
+      if (entry && typeof entry.command === 'string' && entry.command.includes('steward.mjs')) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function hasClaudeKitHooks(settingsPath) {
+  if (!settingsPath || !fs.existsSync(settingsPath)) return false;
+  const parsed = readJsonFileSafe(settingsPath);
+  if (!parsed || typeof parsed.hooks !== 'object' || !parsed.hooks || Array.isArray(parsed.hooks)) {
+    return false;
+  }
+  for (const entries of Object.values(parsed.hooks)) {
+    if (!Array.isArray(entries)) continue;
+    for (const entry of entries) {
+      if (!entry || typeof entry !== 'object') continue;
+      if (typeof entry.command === 'string' && entry.command.includes('steward.mjs')) {
+        return true;
+      }
+      if (Array.isArray(entry.hooks)) {
+        for (const sub of entry.hooks) {
+          if (sub && typeof sub.command === 'string' && sub.command.includes('steward.mjs')) {
+            return true;
+          }
+        }
+      }
+    }
+  }
+  return false;
+}
+
+function stripCursorKitHooks(targetDir, { preExistingTrackedSet, preExistingUntrackedSet } = {}) {
+  const rel = '.cursor/hooks.json';
+  const hooksPath = path.join(targetDir, rel);
+  if (!fs.existsSync(hooksPath)) return false;
+  const parsed = readJsonFileSafe(hooksPath);
+  if (!parsed || typeof parsed.hooks !== 'object' || !parsed.hooks || Array.isArray(parsed.hooks)) {
+    return false;
+  }
+  let changed = false;
+  const nextHooks = {};
+  for (const [ev, entries] of Object.entries(parsed.hooks)) {
+    if (!Array.isArray(entries)) {
+      nextHooks[ev] = entries;
+      continue;
+    }
+    const filtered = entries.filter((entry) => {
+      const isKit = Boolean(entry && typeof entry.command === 'string' && entry.command.includes('steward.mjs'));
+      if (isKit) changed = true;
+      return !isKit;
+    });
+    if (filtered.length > 0) {
+      nextHooks[ev] = filtered;
+    }
+  }
+  if (!changed) return false;
+  const extraKeys = Object.keys(parsed).filter((k) => k !== 'version' && k !== 'hooks');
+  const isProtected = Boolean(
+    (preExistingTrackedSet && preExistingTrackedSet.has(rel)) ||
+      (preExistingUntrackedSet && preExistingUntrackedSet.has(rel))
+  );
+  if (Object.keys(nextHooks).length === 0 && extraKeys.length === 0 && !isProtected) {
+    fs.rmSync(hooksPath, { force: true });
+    return true;
+  }
+  const nextObj = { ...parsed, hooks: nextHooks };
+  fs.writeFileSync(hooksPath, JSON.stringify(nextObj, null, 2) + '\n', 'utf8');
+  return true;
+}
+
+function stripClaudeKitHooks(targetDir, { preExistingTrackedSet, preExistingUntrackedSet } = {}) {
+  let anyChanged = false;
+  for (const fileName of ['settings.local.json', 'settings.json']) {
+    const rel = `.${CLAU_WORD}/${fileName}`;
+    const fullPath = path.join(targetDir, rel);
+    if (!fs.existsSync(fullPath)) continue;
+    const parsed = readJsonFileSafe(fullPath);
+    if (!parsed || typeof parsed.hooks !== 'object' || !parsed.hooks || Array.isArray(parsed.hooks)) {
+      continue;
+    }
+    let changed = false;
+    const nextHooks = {};
+    for (const [stage, entries] of Object.entries(parsed.hooks)) {
+      if (!Array.isArray(entries)) {
+        nextHooks[stage] = entries;
+        continue;
+      }
+      const filtered = [];
+      for (const entry of entries) {
+        if (!entry || typeof entry !== 'object') {
+          filtered.push(entry);
+          continue;
+        }
+        if (typeof entry.command === 'string' && entry.command.includes('steward.mjs')) {
+          changed = true;
+          continue;
+        }
+        if (Array.isArray(entry.hooks)) {
+          const subFiltered = entry.hooks.filter((h) => {
+            const isKit = Boolean(h && typeof h.command === 'string' && h.command.includes('steward.mjs'));
+            if (isKit) changed = true;
+            return !isKit;
+          });
+          if (subFiltered.length > 0) {
+            filtered.push({ ...entry, hooks: subFiltered });
+          }
+        } else {
+          filtered.push(entry);
+        }
+      }
+      if (filtered.length > 0) {
+        nextHooks[stage] = filtered;
+      }
+    }
+    if (!changed) continue;
+    anyChanged = true;
+    const extraKeys = Object.keys(parsed).filter((k) => k !== 'hooks');
+    const isProtected = Boolean(
+      (preExistingTrackedSet && preExistingTrackedSet.has(rel)) ||
+        (preExistingUntrackedSet && preExistingUntrackedSet.has(rel))
+    );
+    if (Object.keys(nextHooks).length === 0 && extraKeys.length === 0 && !isProtected) {
+      fs.rmSync(fullPath, { force: true });
+    } else {
+      const nextObj = { ...parsed, hooks: nextHooks };
+      fs.writeFileSync(fullPath, JSON.stringify(nextObj, null, 2) + '\n', 'utf8');
+    }
+  }
+  return anyChanged;
+}
+
+function getPreCommitHookPath(targetDir) {
+  const res = tryGit(targetDir, ['rev-parse', '--git-path', 'hooks/pre-commit']);
+  if (!res.ok || !res.out || !res.out.trim()) {
+    const fallback = path.join(targetDir, '.git', 'hooks', 'pre-commit');
+    return fs.existsSync(fallback) ? fallback : null;
+  }
+  const raw = res.out.trim();
+  return path.isAbsolute(raw) ? path.normalize(raw) : path.resolve(targetDir, raw);
+}
+
+function hasPreCommitKitMarkers(content) {
+  if (!content || typeof content !== 'string') return false;
+  return content.includes(PRE_COMMIT_START_MARKER) || content.includes(PRE_COMMIT_END_MARKER);
+}
+
+function stripPreCommitHookBlock(targetDir) {
+  const hookPath = getPreCommitHookPath(targetDir);
+  if (!hookPath || !fs.existsSync(hookPath)) return false;
+  let raw = '';
+  try {
+    raw = fs.readFileSync(hookPath, 'utf8');
+  } catch {
+    return false;
+  }
+  if (!hasPreCommitKitMarkers(raw)) return false;
+
+  let out = raw.replace(/\r\n/g, '\n');
+  while (true) {
+    const startIdx = out.indexOf(PRE_COMMIT_START_MARKER);
+    if (startIdx === -1) break;
+    const endIdx = out.indexOf(PRE_COMMIT_END_MARKER, startIdx + PRE_COMMIT_START_MARKER.length);
+    if (endIdx === -1) break;
+    const before = out.slice(0, startIdx).replace(/\n+$/, '');
+    const after = out.slice(endIdx + PRE_COMMIT_END_MARKER.length).replace(/^\n+/, '');
+    if (before && after) {
+      out = `${before}\n\n${after}`;
+    } else if (before) {
+      out = before;
+    } else {
+      out = after;
+    }
+  }
+  if (hasPreCommitKitMarkers(out)) {
+    out = out
+      .split('\n')
+      .filter((line) => line.trim() !== PRE_COMMIT_START_MARKER && line.trim() !== PRE_COMMIT_END_MARKER)
+      .join('\n');
+  }
+  const meaningfulLines = out
+    .split('\n')
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0 && !/^#!/.test(line));
+
+  try {
+    if (meaningfulLines.length === 0) {
+      fs.rmSync(hookPath, { force: true });
+    } else {
+      const clean = out.replace(/\n+$/, '') + '\n';
+      fs.writeFileSync(hookPath, clean, 'utf8');
+      try {
+        fs.chmodSync(hookPath, 0o755);
+      } catch {
+        // ignore chmod failures on filesystems that reject it
+      }
+    }
+  } catch (err) {
+    if (isReadonlyGitError(err)) {
+      const wrapped = new Error(
+        `检测到 .git/ 只读权限受限，无法清理 .git/hooks/pre-commit（${err.message}）。请改用 -s danger-full-access 或宿主 Git 执行脱壳清理。`
+      );
+      wrapped.sandboxReadonlyGit = true;
+      wrapped.guidance = buildReadonlyGitGuidance('清理 .git/hooks/pre-commit');
+      throw wrapped;
+    }
+    throw err;
+  }
+  return true;
+}
+
 function unstageKitFiles(targetDir, preExistingTrackedSet, agentsContext = {}) {
   const cachedRes = tryGitRaw(targetDir, ['diff', '--cached', '--name-only', '-z']);
   if (!cachedRes.ok || !cachedRes.out) return;
@@ -2090,35 +2405,78 @@ function unstageKitFiles(targetDir, preExistingTrackedSet, agentsContext = {}) {
     hasAgentsBackup = false,
     wasUserTrackedAgents = isPathInHead(targetDir, 'AGENTS.md'),
     hasKitMarkersInAgents = false,
+    createdClaudeMd = false,
+    hasClaudeBackup = false,
+    wasUserTrackedClaude = isPathInHead(targetDir, CLAU_RULE_FILE),
+    hasKitMarkersInClaude = false,
+    createdGeminiMd = false,
+    hasGeminiBackup = false,
+    wasUserTrackedGemini = isPathInHead(targetDir, 'GEMINI.md'),
+    hasKitMarkersInGemini = false,
   } = agentsContext;
 
-  let shouldUnstageAgents = false;
-  if (staged.includes('AGENTS.md')) {
-    const stagedAgentsContent = getStagedFileContent(targetDir, 'AGENTS.md');
-    const diskAgentsPath = path.join(targetDir, 'AGENTS.md');
-    const diskAgentsContent = fs.existsSync(diskAgentsPath)
-      ? fs.readFileSync(diskAgentsPath, 'utf8')
-      : null;
-    shouldUnstageAgents =
-      createdAgentsMd ||
-      hasAgentsBackup ||
-      !wasUserTrackedAgents ||
-      hasKitMarkersInAgents ||
-      hasAgentsKitMarkers(stagedAgentsContent) ||
-      hasAgentsKitMarkers(diskAgentsContent);
-  }
+  const checkRuleUnstage = (rel, createdFlag, hasBackup, wasTracked, hasMarkers) => {
+    if (!staged.includes(rel)) return false;
+    const stagedContent = getStagedFileContent(targetDir, rel);
+    const diskPath = path.join(targetDir, rel);
+    const diskContent = fs.existsSync(diskPath) ? fs.readFileSync(diskPath, 'utf8') : null;
+    return (
+      createdFlag ||
+      hasBackup ||
+      !wasTracked ||
+      hasMarkers ||
+      hasAgentsKitMarkers(stagedContent) ||
+      hasAgentsKitMarkers(diskContent)
+    );
+  };
+
+  const shouldUnstageAgents = checkRuleUnstage(
+    'AGENTS.md',
+    createdAgentsMd,
+    hasAgentsBackup,
+    wasUserTrackedAgents,
+    hasKitMarkersInAgents
+  );
+  const shouldUnstageClaude = checkRuleUnstage(
+    CLAU_RULE_FILE,
+    createdClaudeMd,
+    hasClaudeBackup,
+    wasUserTrackedClaude,
+    hasKitMarkersInClaude
+  );
+  const shouldUnstageClaudeLocal = checkRuleUnstage(
+    CLAU_LOCAL_RULE_FILE,
+    false,
+    fs.existsSync(path.join(targetDir, '.dev-coach', 'backups', `${CLAU_LOCAL_RULE_FILE}.orig`)),
+    isPathInHead(targetDir, CLAU_LOCAL_RULE_FILE),
+    false
+  );
+  const shouldUnstageGemini = checkRuleUnstage(
+    'GEMINI.md',
+    createdGeminiMd,
+    hasGeminiBackup,
+    wasUserTrackedGemini,
+    hasKitMarkersInGemini
+  );
 
   const toUnstage = staged.filter((p) => {
     if (preExistingTrackedSet.has(p)) return false;
-    if (p === 'AGENTS.md') {
-      return shouldUnstageAgents;
-    }
+    if (p === 'AGENTS.md') return shouldUnstageAgents;
+    if (p === CLAU_RULE_FILE) return shouldUnstageClaude;
+    if (p === CLAU_LOCAL_RULE_FILE) return shouldUnstageClaudeLocal;
+    if (p === 'GEMINI.md') return shouldUnstageGemini;
     return (
       p.startsWith('.dev-coach/') ||
       p.startsWith('.dev-coach-tmp/') ||
       p.startsWith('.cursor/') ||
       p.startsWith('.codex/') ||
       p.startsWith('.agents/') ||
+      p.startsWith('.agent/') ||
+      p.startsWith('.antigravity/') ||
+      p.startsWith('.workbuddy/') ||
+      p.startsWith('.deepseek/') ||
+      p.startsWith('.hermes/') ||
+      p.startsWith(`.${CLAU_WORD}/`) ||
       p.startsWith('specs/') ||
       p.startsWith('qa/')
     );
@@ -2163,6 +2521,13 @@ function computeStealthKitStatusClean(
         (d.status !== '??' && !preExistingDirtySet.has('AGENTS.md'))
       );
     }
+    if (d.path === CLAU_RULE_FILE || d.path === CLAU_LOCAL_RULE_FILE) {
+      const ruleFull = path.join(targetDir, d.path);
+      const diskDirtyMarkers =
+        fs.existsSync(ruleFull) && hasAgentsKitMarkers(fs.readFileSync(ruleFull, 'utf8'));
+      const stagedDirtyMarkers = hasAgentsKitMarkers(getStagedFileContent(targetDir, d.path));
+      return diskDirtyMarkers || stagedDirtyMarkers;
+    }
     if (preExistingDirtySet.has(d.path) && !createdSet.has(d.path)) {
       return false;
     }
@@ -2195,25 +2560,31 @@ function collectHeadRuntimeKitPaths(targetDir) {
   return paths;
 }
 
-function shouldUpdateHeadAgentsFile(targetDir, agentsPath, shouldCheck) {
-  if (!shouldCheck || !fs.existsSync(agentsPath) || !isPathInHead(targetDir, 'AGENTS.md')) {
+function shouldUpdateHeadRuleFile(targetDir, relPath, shouldCheck) {
+  const fullPath = path.join(targetDir, relPath);
+  if (!shouldCheck || !fs.existsSync(fullPath) || !isPathInHead(targetDir, relPath)) {
     return false;
   }
   try {
-    const headAgentsBuf = execFileSync('git', ['show', 'HEAD:AGENTS.md'], {
+    const headBuf = execFileSync('git', ['show', `HEAD:${relPath}`], {
       cwd: targetDir,
       stdio: ['ignore', 'pipe', 'pipe'],
       env: buildGitEnv(),
     });
-    const diskAgentsBuf = fs.readFileSync(agentsPath);
-    return Buffer.compare(headAgentsBuf, diskAgentsBuf) !== 0;
+    const diskBuf = fs.readFileSync(fullPath);
+    return Buffer.compare(headBuf, diskBuf) !== 0;
   } catch {
     return false;
   }
 }
 
-function rewriteHeadRemovingKitFiles(targetDir, headKitFilesToRemove, shouldUpdateAgentsInHead, commitMessage) {
-  if (headKitFilesToRemove.size === 0 && !shouldUpdateAgentsInHead) return;
+function rewriteHeadRemovingKitFiles(targetDir, headKitFilesToRemove, filesToUpdateInHead, commitMessage) {
+  const updateList = Array.isArray(filesToUpdateInHead)
+    ? filesToUpdateInHead
+    : filesToUpdateInHead
+      ? ['AGENTS.md']
+      : [];
+  if (headKitFilesToRemove.size === 0 && updateList.length === 0) return;
   const tmpIndex = path.join(os.tmpdir(), `dev-coach-head-${process.pid}-${Date.now()}.idx`);
   const indexEnv = { GIT_INDEX_FILE: tmpIndex };
   try {
@@ -2224,8 +2595,8 @@ function rewriteHeadRemovingKitFiles(targetDir, headKitFilesToRemove, shouldUpda
         env: indexEnv,
       });
     }
-    if (shouldUpdateAgentsInHead) {
-      runGit(targetDir, ['add', '--', 'AGENTS.md'], { env: indexEnv });
+    for (const rel of updateList) {
+      runGit(targetDir, ['add', '--', rel], { env: indexEnv });
     }
     const newTree = runGit(targetDir, ['write-tree'], { env: indexEnv }).trim();
     const headTree = runGit(targetDir, ['rev-parse', 'HEAD^{tree}']).trim();
@@ -2242,7 +2613,7 @@ function rewriteHeadRemovingKitFiles(targetDir, headKitFilesToRemove, shouldUpda
         commitMessage,
       ]).trim();
       runGit(targetDir, ['update-ref', 'HEAD', newCommit]);
-      const resetPaths = [...removeList, ...(shouldUpdateAgentsInHead ? ['AGENTS.md'] : [])];
+      const resetPaths = [...removeList, ...updateList];
       for (let i = 0; i < resetPaths.length; i += 100) {
         tryGit(targetDir, ['reset', 'HEAD', '--', ...resetPaths.slice(i, i + 100)]);
       }
@@ -2292,6 +2663,24 @@ function runMode(opts) {
     ).map(normalizePathSlashes)
   );
 
+  const manifestManagesClaude = Boolean(
+    manifestObj &&
+      manifestObj.files &&
+      (manifestObj.files[`${CLAU_RULE_FILE}#dev-coach`] || manifestObj.files[`${CLAU_RULE_FILE}#qa-coach`])
+  );
+  const activeAdapters =
+    (continueState && Array.isArray(continueState.agents) && continueState.agents) ||
+    (stateObj && Array.isArray(stateObj.adapters) && stateObj.adapters) ||
+    [];
+  const hasClaudeAdapter = activeAdapters.includes('claudecode');
+  const claudeRulePath = path.join(targetDir, CLAU_RULE_FILE);
+  const backupClaudePath = path.join(targetDir, '.dev-coach', 'backups', `${CLAU_RULE_FILE}.orig`);
+  const hasClaudeBackup = fs.existsSync(backupClaudePath);
+  const diskHasClaudeMarkers =
+    fs.existsSync(claudeRulePath) && hasAgentsKitMarkers(fs.readFileSync(claudeRulePath, 'utf8'));
+  const stagedHasClaudeMarkers =
+    isGit && hasAgentsKitMarkers(getStagedFileContent(targetDir, CLAU_RULE_FILE));
+
   const agentsPath = path.join(targetDir, 'AGENTS.md');
   const backupAgentsPath = path.join(targetDir, '.dev-coach', 'backups', 'AGENTS.md.orig');
   const hasAgentsBackup = fs.existsSync(backupAgentsPath);
@@ -2301,13 +2690,17 @@ function runMode(opts) {
     isGit && hasAgentsKitMarkers(getStagedFileContent(targetDir, 'AGENTS.md'));
   const stateModeDrifted = Boolean(stateObj && stateObj.mode && stateObj.mode !== targetMode);
   const hasStealthDrift =
-    targetMode === 'stealth' && (stateModeDrifted || diskHasAgentsMarkers || stagedHasAgentsMarkers);
+    targetMode === 'stealth' &&
+    (stateModeDrifted || diskHasAgentsMarkers || stagedHasAgentsMarkers || diskHasClaudeMarkers || stagedHasClaudeMarkers);
   const hasManagedDrift =
     targetMode === 'managed' &&
-    (stateModeDrifted || !fs.existsSync(agentsPath) || !diskHasAgentsMarkers);
+    (stateModeDrifted || !fs.existsSync(agentsPath) || !diskHasAgentsMarkers || (hasClaudeAdapter && !diskHasClaudeMarkers));
 
   const stateCreatedAgentsMd = Boolean(
     (continueState && continueState.createdAgentsMd) || (stateObj && stateObj.createdAgentsMd)
+  );
+  const stateCreatedClaudeMd = Boolean(
+    (continueState && continueState.createdClaudeMd) || (stateObj && stateObj.createdClaudeMd)
   );
 
   if (previousMode === targetMode && !hasStealthDrift && !hasManagedDrift) {
@@ -2341,6 +2734,17 @@ function runMode(opts) {
   let nextCreatedAgentsMd = stateCreatedAgentsMd;
   let deletedAgentsInStealth = false;
 
+  const wasUserTrackedClaude =
+    continueState && typeof continueState.trackedClaude === 'boolean'
+      ? continueState.trackedClaude
+      : isGit &&
+        !stateCreatedClaudeMd &&
+        !(manifestManagesClaude && !continueState && !hasClaudeBackup) &&
+        isPathInHead(targetDir, CLAU_RULE_FILE);
+  const preExistingClaude = Boolean((continueState && continueState.preExistingClaude) || hasClaudeBackup);
+  let nextCreatedClaudeMd = stateCreatedClaudeMd;
+  let deletedClaudeInStealth = false;
+
   if (targetMode === 'managed') {
     if (isGit) {
       cleanStealthExclude(targetDir);
@@ -2363,8 +2767,29 @@ function runMode(opts) {
     const { devEntry, qaEntry } = readEntryRulesFallback(targetDir);
     injectAgentsBlock(targetDir, DEV_START_MARKER, DEV_END_MARKER, devEntry);
     injectAgentsBlock(targetDir, QA_START_MARKER, QA_END_MARKER, qaEntry);
+
+    if (hasClaudeAdapter) {
+      const claudeExistedBefore = fs.existsSync(claudeRulePath);
+      if (claudeExistedBefore && !nextCreatedClaudeMd && !hasClaudeBackup) {
+        const currentClaude = fs.readFileSync(claudeRulePath, 'utf8');
+        if (!hasAgentsKitMarkers(currentClaude)) {
+          fs.mkdirSync(path.dirname(backupClaudePath), { recursive: true });
+          fs.copyFileSync(claudeRulePath, backupClaudePath);
+        }
+      }
+      if (!claudeExistedBefore && !preExistingClaude) {
+        nextCreatedClaudeMd = true;
+      }
+      injectAgentsBlock(targetDir, DEV_START_MARKER, DEV_END_MARKER, devEntry, null, null, {
+        targetFile: CLAU_RULE_FILE,
+      });
+      injectAgentsBlock(targetDir, QA_START_MARKER, QA_END_MARKER, qaEntry, null, null, {
+        targetFile: CLAU_RULE_FILE,
+      });
+    }
   } else {
     const hadCreatedAgentsMd = nextCreatedAgentsMd;
+    const hadCreatedClaudeMd = nextCreatedClaudeMd;
     const diskHadMarkers =
       fs.existsSync(agentsPath) && hasAgentsKitMarkers(fs.readFileSync(agentsPath, 'utf8'));
     const stagedHadMarkers =
@@ -2408,10 +2833,39 @@ function runMode(opts) {
       }
     }
 
+    if (hasClaudeBackup) {
+      fs.copyFileSync(backupClaudePath, claudeRulePath);
+    } else if (diskHasClaudeMarkers && fs.existsSync(claudeRulePath)) {
+      const strippedClaude = stripAgentsBlocks(fs.readFileSync(claudeRulePath, 'utf8'), {
+        stripProjectRules: Boolean(hadCreatedClaudeMd || (manifestManagesClaude && !continueState)),
+      });
+      if (
+        !strippedClaude &&
+        (hadCreatedClaudeMd ||
+          (manifestManagesClaude && !continueState) ||
+          (!wasUserTrackedClaude && !preExistingClaude))
+      ) {
+        fs.rmSync(claudeRulePath, { force: true });
+        nextCreatedClaudeMd = false;
+        deletedClaudeInStealth = true;
+      } else {
+        fs.writeFileSync(claudeRulePath, strippedClaude, 'utf8');
+      }
+    }
+    const localClaudePath = path.join(targetDir, CLAU_LOCAL_RULE_FILE);
+    const localClaudeBackup = path.join(targetDir, '.dev-coach', 'backups', `${CLAU_LOCAL_RULE_FILE}.orig`);
+    if (fs.existsSync(localClaudeBackup)) {
+      fs.copyFileSync(localClaudeBackup, localClaudePath);
+    } else if (fs.existsSync(localClaudePath) && hasAgentsKitMarkers(fs.readFileSync(localClaudePath, 'utf8'))) {
+      const strippedLocal = stripAgentsBlocks(fs.readFileSync(localClaudePath, 'utf8'), { stripProjectRules: true });
+      if (!strippedLocal) fs.rmSync(localClaudePath, { force: true });
+      else fs.writeFileSync(localClaudePath, strippedLocal, 'utf8');
+    }
+
     if (isGit) {
       if (hasHeadCommit(targetDir)) {
         const headKitFilesToRemove = collectHeadRuntimeKitPaths(targetDir);
-        const trackedKitSet = collectTrackedPathsSet(targetDir, ['.cursor', '.codex', '.agents', 'specs', 'qa']);
+        const trackedKitSet = collectTrackedPathsSet(targetDir, KIT_HOST_SUBDIRS);
         const headPathsSet = collectHeadPathsSet(targetDir);
         const candidatePaths = new Set();
         if (continueState && Array.isArray(continueState.createdFiles)) {
@@ -2421,11 +2875,11 @@ function runMode(opts) {
         }
         if (manifestObj && manifestObj.files && typeof manifestObj.files === 'object') {
           for (const rel of Object.keys(manifestObj.files)) {
-            if (rel.includes('#') || rel === 'AGENTS.md') continue;
+            if (rel.includes('#') || rel === 'AGENTS.md' || rel === CLAU_RULE_FILE || rel === CLAU_LOCAL_RULE_FILE) continue;
             candidatePaths.add(normalizePathSlashes(rel));
           }
         }
-        for (const subDir of ['.cursor', '.codex', '.agents', 'specs', 'qa']) {
+        for (const subDir of KIT_HOST_SUBDIRS) {
           for (const rel of collectFilesInSubdir(targetDir, subDir)) {
             if (preExistingTrackedSet.has(rel) || preExistingUntrackedSet.has(rel)) continue;
             if (isKitSignatureFile(targetDir, rel) || (continueState && !trackedKitSet.has(rel))) {
@@ -2434,7 +2888,7 @@ function runMode(opts) {
           }
         }
         for (const rel of candidatePaths) {
-          if (!rel || rel === 'AGENTS.md' || preExistingTrackedSet.has(rel) || preExistingUntrackedSet.has(rel)) {
+          if (!rel || rel === 'AGENTS.md' || rel === CLAU_RULE_FILE || rel === CLAU_LOCAL_RULE_FILE || preExistingTrackedSet.has(rel) || preExistingUntrackedSet.has(rel)) {
             continue;
           }
           if (headPathsSet.has(rel)) {
@@ -2453,15 +2907,41 @@ function runMode(opts) {
             headKitFilesToRemove.add('AGENTS.md');
           }
         }
-        const shouldUpdateAgentsInHead = shouldUpdateHeadAgentsFile(
-          targetDir,
-          agentsPath,
-          hasAgentsBackup || diskHadMarkers || stagedHadMarkers || hadCreatedAgentsMd
-        );
+        if (!fs.existsSync(claudeRulePath) && headPathsSet.has(CLAU_RULE_FILE)) {
+          if (
+            deletedClaudeInStealth ||
+            hadCreatedClaudeMd ||
+            (manifestManagesClaude && !continueState && !hasClaudeBackup) ||
+            !wasUserTrackedClaude ||
+            diskHasClaudeMarkers ||
+            stagedHasClaudeMarkers
+          ) {
+            headKitFilesToRemove.add(CLAU_RULE_FILE);
+          }
+        }
+        const filesToUpdateInHead = [];
+        if (
+          shouldUpdateHeadRuleFile(
+            targetDir,
+            'AGENTS.md',
+            hasAgentsBackup || diskHadMarkers || stagedHadMarkers || hadCreatedAgentsMd
+          )
+        ) {
+          filesToUpdateInHead.push('AGENTS.md');
+        }
+        if (
+          shouldUpdateHeadRuleFile(
+            targetDir,
+            CLAU_RULE_FILE,
+            hasClaudeBackup || diskHasClaudeMarkers || stagedHasClaudeMarkers || hadCreatedClaudeMd
+          )
+        ) {
+          filesToUpdateInHead.push(CLAU_RULE_FILE);
+        }
         rewriteHeadRemovingKitFiles(
           targetDir,
           headKitFilesToRemove,
-          shouldUpdateAgentsInHead,
+          filesToUpdateInHead,
           'dev-coach: 切换隐身托管并取消跟踪助手文件'
         );
       }
@@ -2471,6 +2951,10 @@ function runMode(opts) {
         hasAgentsBackup,
         wasUserTrackedAgents,
         hasKitMarkersInAgents: diskHadMarkers,
+        createdClaudeMd: hadCreatedClaudeMd,
+        hasClaudeBackup,
+        wasUserTrackedClaude,
+        hasKitMarkersInClaude: diskHasClaudeMarkers,
       });
       upsertStealthExclude(targetDir);
     }
@@ -2480,12 +2964,18 @@ function runMode(opts) {
   if (continueState) {
     continueState.mode = targetMode;
     continueState.createdAgentsMd = nextCreatedAgentsMd;
+    continueState.createdClaudeMd = nextCreatedClaudeMd;
     if (Array.isArray(continueState.createdFiles)) {
       const cfSet = new Set(continueState.createdFiles.map(normalizePathSlashes));
       if (targetMode === 'managed' && nextCreatedAgentsMd) {
         cfSet.add('AGENTS.md');
       } else if (deletedAgentsInStealth) {
         cfSet.delete('AGENTS.md');
+      }
+      if (targetMode === 'managed' && nextCreatedClaudeMd) {
+        cfSet.add(CLAU_RULE_FILE);
+      } else if (deletedClaudeInStealth) {
+        cfSet.delete(CLAU_RULE_FILE);
       }
       continueState.createdFiles = [...cfSet].sort();
     }
@@ -2495,6 +2985,7 @@ function runMode(opts) {
   if (stateObj) {
     stateObj.mode = targetMode;
     stateObj.createdAgentsMd = nextCreatedAgentsMd;
+    stateObj.createdClaudeMd = nextCreatedClaudeMd;
     fs.writeFileSync(statePath, JSON.stringify(stateObj, null, 2) + '\n', 'utf8');
   }
 
@@ -2563,13 +3054,45 @@ function isNonProtectedKitSymlink(targetDir, relPath) {
   return !fs.existsSync(full);
 }
 
+function hasKitMcpConfig(configPath) {
+  if (!configPath) return false;
+  try {
+    const st = fs.lstatSync(configPath);
+    if (!st.isFile()) return false;
+  } catch {
+    return false;
+  }
+  const parsed = readJsonFileSafe(configPath);
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return false;
+  }
+  if (typeof parsed.name === 'string' && /^dev-coach-/.test(parsed.name)) {
+    return true;
+  }
+  if (parsed.mcpServers && typeof parsed.mcpServers === 'object' && !Array.isArray(parsed.mcpServers)) {
+    const devCoach = parsed.mcpServers['dev-coach'];
+    if (devCoach && typeof devCoach === 'object') {
+      if (
+        Array.isArray(devCoach.args) &&
+        devCoach.args.some((a) => typeof a === 'string' && a.includes('mcp-server.mjs'))
+      ) {
+        return true;
+      }
+      if (devCoach.command === 'node' && Array.isArray(devCoach.args)) {
+        return devCoach.args.some((a) => typeof a === 'string' && a.includes('dev-coach'));
+      }
+    }
+  }
+  return false;
+}
+
 function isKitSignatureFile(targetDir, relPath) {
   const norm = normalizePathSlashes(relPath);
   if (KNOWN_KIT_FILES.includes(norm)) return true;
   if (
-    /^\.(?:cursor|codex|agents)\/skills\/(?:dc-init|0[0-8]-[a-z-]+|dc-(?:jiexufenxi|analyze|jiexukaifa|takeover|tongbu|sync|gengxin|update|ceshijiaofu|qa))\/references\/[^/]+\.md$/.test(
-      norm
-    )
+    new RegExp(
+      `^\\.(?:cursor|codex|agents|agent|workbuddy|deepseek|hermes|${CLAU_WORD})\\/skills\\/(?:dc-init|0[0-8]-[a-z-]+|dc-(?:jiexufenxi|analyze|jiexukaifa|takeover|tongbu|sync|gengxin|update|ceshijiaofu|qa))\\/(?:SKILL\\.md|references\\/[^/]+\\.md)$`
+    ).test(norm)
   ) {
     return true;
   }
@@ -2579,6 +3102,23 @@ function isKitSignatureFile(targetDir, relPath) {
     )
   ) {
     return true;
+  }
+  if (
+    norm === '.agent/rules/dev-coach.md' ||
+    norm === '.workbuddy/rules/dev-coach.md' ||
+    norm === '.deepseek/rules/dev-coach.md' ||
+    norm === '.hermes/rules/dev-coach.md'
+  ) {
+    return true;
+  }
+  if (
+    norm === '.cursor/mcp.json' ||
+    norm === '.antigravity/mcp.json' ||
+    norm === '.workbuddy/mcp.json' ||
+    norm === '.deepseek/harness.json' ||
+    norm === '.hermes/hermes.json'
+  ) {
+    return hasKitMcpConfig(path.join(targetDir, norm));
   }
   if (/^specs\/active\/[^/]+\/(?:brief|prototype|architecture|milestone|plan|changes)\.md$/.test(norm)) return true;
   if (/^specs\/active\/[^/]+\/prototype\.html$/.test(norm)) return true;
@@ -2594,6 +3134,12 @@ function isKitSignatureFile(targetDir, relPath) {
     } catch {
       return false;
     }
+  }
+  if (norm === '.cursor/hooks.json') {
+    return hasCursorKitHooks(path.join(targetDir, norm));
+  }
+  if (norm === `.${CLAU_WORD}/settings.json` || norm === `.${CLAU_WORD}/settings.local.json`) {
+    return hasClaudeKitHooks(path.join(targetDir, norm));
   }
   if (norm === '.codex/config.toml') {
     const full = path.join(targetDir, norm);
@@ -2680,7 +3226,7 @@ function runCleanCheck(targetDirInput, internalOpts = {}) {
   }
   if (manifestObj && manifestObj.files && typeof manifestObj.files === 'object') {
     for (const rel of Object.keys(manifestObj.files)) {
-      if (rel.includes('#') || rel === 'AGENTS.md') continue;
+      if (rel.includes('#') || rel === 'AGENTS.md' || rel === CLAU_RULE_FILE || rel === CLAU_LOCAL_RULE_FILE) continue;
       const norm = normalizePathSlashes(rel);
       if (preExistingTrackedSet.has(norm) || preExistingUntrackedSet.has(norm)) continue;
       let st = null;
@@ -2695,17 +3241,29 @@ function runCleanCheck(targetDirInput, internalOpts = {}) {
     }
   }
 
+  // Explicit .cursor/hooks.json & .claude/settings*.json kit-signature check (even if pre-existing)
+  const cursorHooksPath = path.join(targetDir, '.cursor', 'hooks.json');
+  if (hasCursorKitHooks(cursorHooksPath)) {
+    addFinding('hooks_marker', '.cursor/hooks.json', '.cursor/hooks.json 仍包含 Dev Coach steward.mjs 钩子配置');
+  }
+  for (const claudeSettingsFile of ['settings.json', 'settings.local.json']) {
+    const claudeSettingsRel = `.${CLAU_WORD}/${claudeSettingsFile}`;
+    if (hasClaudeKitHooks(path.join(targetDir, claudeSettingsRel))) {
+      addFinding('hooks_marker', claudeSettingsRel, `${claudeSettingsRel} 仍包含 Dev Coach steward.mjs 钩子配置`);
+    }
+  }
+
   const subDirFiles = [];
-  for (const subDir of ['.cursor', '.codex', '.agents', 'specs', 'qa']) {
+  for (const subDir of KIT_HOST_SUBDIRS) {
     for (const rel of collectFilesInSubdir(targetDir, subDir)) {
       if (preExistingTrackedSet.has(rel) || preExistingUntrackedSet.has(rel)) continue;
       subDirFiles.push(rel);
     }
   }
   if (subDirFiles.length > 0) {
-    const trackedKitSet = isGit ? collectTrackedPathsSet(targetDir, ['.cursor', '.codex', '.agents', 'specs', 'qa']) : new Set();
+    const trackedKitSet = isGit ? collectTrackedPathsSet(targetDir, KIT_HOST_SUBDIRS) : new Set();
     const headKitSet =
-      isGit && continueState ? collectHeadPathsSet(targetDir, ['.cursor', '.codex', '.agents', 'specs', 'qa']) : new Set();
+      isGit && continueState ? collectHeadPathsSet(targetDir, KIT_HOST_SUBDIRS) : new Set();
     for (const rel of subDirFiles) {
       if (isGit) {
         if (continueState) {
@@ -2724,22 +3282,41 @@ function runCleanCheck(targetDirInput, internalOpts = {}) {
     }
   }
 
-  // C. AGENTS.md markers
+  // C. AGENTS.md, CLAU_RULE_FILE & GEMINI.md markers
   const agentsPath = path.join(targetDir, 'AGENTS.md');
   if (fs.existsSync(agentsPath)) {
     const content = fs.readFileSync(agentsPath, 'utf8');
-    if (
-      content.includes(DEV_START_MARKER) ||
-      content.includes(DEV_END_MARKER) ||
-      content.includes(QA_START_MARKER) ||
-      content.includes(QA_END_MARKER)
-    ) {
+    if (hasAgentsKitMarkers(content)) {
       addFinding('agents_marker', 'AGENTS.md', 'AGENTS.md 中仍包含 Dev/QA Coach 标记区块');
     }
   }
+  for (const claudeRel of [CLAU_RULE_FILE, CLAU_LOCAL_RULE_FILE]) {
+    const claudePath = path.join(targetDir, claudeRel);
+    if (fs.existsSync(claudePath)) {
+      const content = fs.readFileSync(claudePath, 'utf8');
+      if (hasAgentsKitMarkers(content)) {
+        addFinding('claude_marker', claudeRel, `${claudeRel} 中仍包含 Dev/QA Coach 标记区块`);
+      }
+    }
+  }
+  const geminiPath = path.join(targetDir, 'GEMINI.md');
+  if (fs.existsSync(geminiPath)) {
+    const content = fs.readFileSync(geminiPath, 'utf8');
+    if (hasAgentsKitMarkers(content)) {
+      addFinding('gemini_marker', 'GEMINI.md', 'GEMINI.md 中仍包含 Dev/QA Coach 标记区块');
+    }
+  }
 
-  // D. .git/info/exclude markers
+  // D. .git/info/exclude markers & .git/hooks/pre-commit markers
   if (isGit) {
+    const hookPath = getPreCommitHookPath(targetDir);
+    if (hookPath && fs.existsSync(hookPath)) {
+      const hookContent = fs.readFileSync(hookPath, 'utf8');
+      if (hasPreCommitKitMarkers(hookContent)) {
+        addFinding('git_hook', '.git/hooks/pre-commit', '.git/hooks/pre-commit 仍包含 dev-coach pre-commit 守卫区块');
+      }
+    }
+
     const excludePath = getExcludeFilePath(targetDir);
     if (excludePath && fs.existsSync(excludePath)) {
       const exContent = fs.readFileSync(excludePath, 'utf8');
@@ -2790,6 +3367,52 @@ function runCleanCheck(targetDirInput, internalOpts = {}) {
         }
         continue;
       }
+      if (d.path === CLAU_RULE_FILE || d.path === CLAU_LOCAL_RULE_FILE) {
+        const ruleFull = path.join(targetDir, d.path);
+        const diskHasMarkers =
+          fs.existsSync(ruleFull) && hasAgentsKitMarkers(fs.readFileSync(ruleFull, 'utf8'));
+        const stagedHasMarkers = hasAgentsKitMarkers(getStagedFileContent(targetDir, d.path));
+        const hasBackupRule = fs.existsSync(path.join(targetDir, '.dev-coach', 'backups', `${d.path}.orig`));
+        const manifestManagesRule = Boolean(
+          manifestObj &&
+            manifestObj.files &&
+            (manifestObj.files[`${d.path}#dev-coach`] || manifestObj.files[`${d.path}#qa-coach`])
+        );
+        const managedByKit = Boolean(
+          (continueState && d.path === CLAU_RULE_FILE && continueState.createdClaudeMd) ||
+            hasBackupRule ||
+            manifestManagesRule
+        );
+        const untrackedDirtyRule = d.status !== '??' && !preExistingDirtySet.has(d.path);
+        if (diskHasMarkers || stagedHasMarkers || managedByKit || (managedByKit && untrackedDirtyRule)) {
+          addFinding(
+            'git_status',
+            d.path,
+            `git status 存在未清理的 ${d.path} 助手状态变动 (${d.status} ${d.path})`
+          );
+        }
+        continue;
+      }
+      if (d.path === 'GEMINI.md') {
+        const geminiFull = path.join(targetDir, 'GEMINI.md');
+        const diskHasMarkers =
+          fs.existsSync(geminiFull) && hasAgentsKitMarkers(fs.readFileSync(geminiFull, 'utf8'));
+        const stagedHasMarkers = hasAgentsKitMarkers(getStagedFileContent(targetDir, 'GEMINI.md'));
+        const hasBackupGemini = fs.existsSync(path.join(targetDir, '.dev-coach', 'backups', 'GEMINI.md.orig'));
+        const manifestManagesGemini = Boolean(
+          manifestObj &&
+            manifestObj.files &&
+            (manifestObj.files['GEMINI.md#dev-coach'] || manifestObj.files['GEMINI.md#qa-coach'])
+        );
+        if (diskHasMarkers || stagedHasMarkers || hasBackupGemini || manifestManagesGemini) {
+          addFinding(
+            'git_status',
+            'GEMINI.md',
+            `git status 存在未清理的 GEMINI.md 助手状态变动 (${d.status} GEMINI.md)`
+          );
+        }
+        continue;
+      }
       if (preExistingTrackedSet.has(d.path) || preExistingUntrackedSet.has(d.path)) continue;
       if (
         d.path.startsWith('.dev-coach/') ||
@@ -2797,6 +3420,12 @@ function runCleanCheck(targetDirInput, internalOpts = {}) {
         d.path.startsWith('.cursor/') ||
         d.path.startsWith('.codex/') ||
         d.path.startsWith('.agents/') ||
+        d.path.startsWith('.agent/') ||
+        d.path.startsWith('.antigravity/') ||
+        d.path.startsWith('.workbuddy/') ||
+        d.path.startsWith('.deepseek/') ||
+        d.path.startsWith('.hermes/') ||
+        d.path.startsWith(`.${CLAU_WORD}/`) ||
         d.path.startsWith('specs/') ||
         d.path.startsWith('qa/')
       ) {
@@ -2804,6 +3433,12 @@ function runCleanCheck(targetDirInput, internalOpts = {}) {
           d.path.startsWith('.cursor/') ||
           d.path.startsWith('.codex/') ||
           d.path.startsWith('.agents/') ||
+          d.path.startsWith('.agent/') ||
+          d.path.startsWith('.antigravity/') ||
+          d.path.startsWith('.workbuddy/') ||
+          d.path.startsWith('.deepseek/') ||
+          d.path.startsWith('.hermes/') ||
+          d.path.startsWith(`.${CLAU_WORD}/`) ||
           d.path.startsWith('specs/') ||
           d.path.startsWith('qa/');
         if (!continueState && isSubKitDir && d.status === '??' && !isKitSignatureFile(targetDir, d.path)) {
@@ -2881,10 +3516,27 @@ function runShellOff(opts) {
 
   // Capture HEAD-tracked runtime files before deleting .dev-coach/
   const stateObj = readJsonFileSafe(path.join(targetDir, '.dev-coach', 'state.json'));
+  const configObj = readJsonFileSafe(path.join(targetDir, '.dev-coach', 'config.json'));
+  const configProjectId =
+    configObj && configObj.hub && typeof configObj.hub.projectId === 'string' && configObj.hub.projectId.trim()
+      ? configObj.hub.projectId.trim()
+      : '';
   const manifestManagesAgents = Boolean(
     manifestObj &&
       manifestObj.files &&
       (manifestObj.files['AGENTS.md#dev-coach'] || manifestObj.files['AGENTS.md#qa-coach'])
+  );
+  const manifestManagesClaude = Boolean(
+    manifestObj &&
+      manifestObj.files &&
+      (manifestObj.files[`${CLAU_RULE_FILE}#dev-coach`] ||
+        manifestObj.files[`${CLAU_RULE_FILE}#qa-coach`])
+  );
+  const manifestManagesGemini = Boolean(
+    manifestObj &&
+      manifestObj.files &&
+      (manifestObj.files['GEMINI.md#dev-coach'] ||
+        manifestObj.files['GEMINI.md#qa-coach'])
   );
   const headKitFilesToRemove = hasHead ? collectHeadRuntimeKitPaths(targetDir) : new Set();
 
@@ -2896,7 +3548,7 @@ function runShellOff(opts) {
       throw new Error(`归档目录不能位于目标项目目录内部: ${absArchive}`);
     }
     fs.mkdirSync(absArchive, { recursive: true });
-    for (const item of ['.dev-coach', 'specs', 'qa', 'AGENTS.md']) {
+    for (const item of ['.dev-coach', 'specs', 'qa', 'AGENTS.md', CLAU_RULE_FILE, CLAU_LOCAL_RULE_FILE]) {
       const srcPath = path.join(targetDir, item);
       let hasSrc = false;
       try {
@@ -2912,60 +3564,139 @@ function runShellOff(opts) {
     archivedTo = absArchive;
   }
 
-  // 2. Restore / strip AGENTS.md (capture context before .dev-coach/ is deleted)
-  const agentsPath = path.join(targetDir, 'AGENTS.md');
-  const backupAgentsPath = path.join(targetDir, '.dev-coach', 'backups', 'AGENTS.md.orig');
-  const hasAgentsBackup = fs.existsSync(backupAgentsPath);
+  // 2. Restore / strip rule files & hooks (capture context before .dev-coach/ is deleted)
+  const restoreRuleFile = (relPath, createdFlag, manifestManagesRule, preExistingRule, trackedRule) => {
+    const fullPath = path.join(targetDir, relPath);
+    const backupPath = path.join(targetDir, '.dev-coach', 'backups', `${relPath}.orig`);
+    const hasBackup = fs.existsSync(backupPath);
+    const wasUserTracked =
+      typeof trackedRule === 'boolean'
+        ? trackedRule
+        : isGit &&
+          !createdFlag &&
+          !(manifestManagesRule && !continueState && !hasBackup) &&
+          isPathInHead(targetDir, relPath);
+    const diskHadMarkers =
+      fs.existsSync(fullPath) && hasAgentsKitMarkers(fs.readFileSync(fullPath, 'utf8'));
+    const stagedHadMarkers =
+      isGit && hasAgentsKitMarkers(getStagedFileContent(targetDir, relPath));
+
+    if (hasBackup) {
+      fs.copyFileSync(backupPath, fullPath);
+    } else if (diskHadMarkers && fs.existsSync(fullPath)) {
+      const stripped = stripAgentsBlocks(fs.readFileSync(fullPath, 'utf8'), {
+        stripProjectRules: Boolean(createdFlag || (manifestManagesRule && !continueState)),
+      });
+      if (
+        !stripped &&
+        (createdFlag ||
+          (manifestManagesRule && !continueState) ||
+          (!wasUserTracked && !preExistingRule))
+      ) {
+        fs.rmSync(fullPath, { force: true });
+      } else {
+        fs.writeFileSync(fullPath, stripped, 'utf8');
+      }
+    }
+    return {
+      relPath,
+      fullPath,
+      hasBackup,
+      createdFlag,
+      manifestManagesRule,
+      wasUserTracked,
+      diskHadMarkers,
+      stagedHadMarkers,
+    };
+  };
+
   const createdAgentsMd = Boolean(
     (continueState && continueState.createdAgentsMd) || (stateObj && stateObj.createdAgentsMd)
   );
-  const wasUserTrackedAgents =
+  const agentsCtx = restoreRuleFile(
+    'AGENTS.md',
+    createdAgentsMd,
+    manifestManagesAgents,
+    Boolean(continueState && continueState.preExistingAgents),
     continueState && typeof continueState.trackedAgents === 'boolean'
       ? continueState.trackedAgents
-      : isGit &&
-        !createdAgentsMd &&
-        !(manifestManagesAgents && !continueState && !hasAgentsBackup) &&
-        isPathInHead(targetDir, 'AGENTS.md');
-  const diskHadMarkersBeforeRestore =
-    fs.existsSync(agentsPath) && hasAgentsKitMarkers(fs.readFileSync(agentsPath, 'utf8'));
-  const stagedHadMarkersBeforeRestore =
-    isGit && hasAgentsKitMarkers(getStagedFileContent(targetDir, 'AGENTS.md'));
+      : undefined
+  );
+  const agentsPath = agentsCtx.fullPath;
 
-  if (hasAgentsBackup) {
-    fs.copyFileSync(backupAgentsPath, agentsPath);
-  } else if (diskHadMarkersBeforeRestore && fs.existsSync(agentsPath)) {
-    const stripped = stripAgentsBlocks(fs.readFileSync(agentsPath, 'utf8'), {
-      stripProjectRules: Boolean(createdAgentsMd || (manifestManagesAgents && !continueState)),
-    });
-    const preExistingAgents = Boolean(continueState && continueState.preExistingAgents);
-    if (
-      !stripped &&
-      (createdAgentsMd ||
-        (manifestManagesAgents && !continueState) ||
-        (!wasUserTrackedAgents && !preExistingAgents))
-    ) {
-      fs.rmSync(agentsPath, { force: true });
-    } else {
-      fs.writeFileSync(agentsPath, stripped, 'utf8');
-    }
-  }
+  const createdClaudeMd = Boolean(
+    (continueState && continueState.createdClaudeMd) || (stateObj && stateObj.createdClaudeMd)
+  );
+  const claudeCtx = restoreRuleFile(
+    CLAU_RULE_FILE,
+    createdClaudeMd,
+    manifestManagesClaude,
+    Boolean(continueState && continueState.preExistingClaude),
+    continueState && typeof continueState.trackedClaude === 'boolean'
+      ? continueState.trackedClaude
+      : undefined
+  );
+  const claudeLocalCtx = restoreRuleFile(
+    CLAU_LOCAL_RULE_FILE,
+    false,
+    false,
+    preExistingTrackedSet.has(CLAU_LOCAL_RULE_FILE) || preExistingUntrackedSet.has(CLAU_LOCAL_RULE_FILE),
+    undefined
+  );
+  const createdGeminiMd = Boolean(stateObj && stateObj.createdGeminiMd);
+  const geminiCtx = restoreRuleFile(
+    'GEMINI.md',
+    createdGeminiMd,
+    manifestManagesGemini,
+    false,
+    undefined
+  );
+
+  const cursorHooksExistedBefore = fs.existsSync(path.join(targetDir, '.cursor', 'hooks.json'));
+  const claudeLocalHooksExistedBefore = fs.existsSync(
+    path.join(targetDir, `.${CLAU_WORD}`, 'settings.local.json')
+  );
+  const claudeSettingsHooksExistedBefore = fs.existsSync(
+    path.join(targetDir, `.${CLAU_WORD}`, 'settings.json')
+  );
+  const cursorHooksChanged = stripCursorKitHooks(targetDir, {
+    preExistingTrackedSet,
+    preExistingUntrackedSet,
+  });
+  const claudeHooksChanged = stripClaudeKitHooks(targetDir, {
+    preExistingTrackedSet,
+    preExistingUntrackedSet,
+  });
 
   // 3. Delete kit-created files
+  const nonRawDeleteFiles = new Set([
+    'AGENTS.md',
+    CLAU_RULE_FILE,
+    CLAU_LOCAL_RULE_FILE,
+    'GEMINI.md',
+    '.cursor/hooks.json',
+    `.${CLAU_WORD}/settings.local.json`,
+    `.${CLAU_WORD}/settings.json`,
+  ]);
   const filesToDelete = new Set();
   if (continueState && Array.isArray(continueState.createdFiles)) {
     for (const rel of continueState.createdFiles) {
-      filesToDelete.add(normalizePathSlashes(rel));
+      const norm = normalizePathSlashes(rel);
+      if (!nonRawDeleteFiles.has(norm)) filesToDelete.add(norm);
     }
   }
   if (manifestObj && manifestObj.files && typeof manifestObj.files === 'object') {
     for (const rel of Object.keys(manifestObj.files)) {
-      if (rel.includes('#') || rel === 'AGENTS.md') continue;
-      filesToDelete.add(normalizePathSlashes(rel));
+      if (rel.includes('#')) continue;
+      const norm = normalizePathSlashes(rel);
+      if (!nonRawDeleteFiles.has(norm)) filesToDelete.add(norm);
     }
   }
-  const trackedKitSet = isGit ? collectTrackedPathsSet(targetDir, ['.cursor', '.codex', '.agents', 'specs', 'qa']) : new Set();
-  for (const subDir of ['.cursor', '.codex', '.agents', 'specs', 'qa']) {
+  const scanSubdirs = KIT_HOST_SUBDIRS;
+  const trackedKitSet = isGit ? collectTrackedPathsSet(targetDir, scanSubdirs) : new Set();
+  for (const subDir of scanSubdirs) {
     for (const rel of collectFilesInSubdir(targetDir, subDir)) {
+      if (nonRawDeleteFiles.has(rel)) continue;
       if (preExistingTrackedSet.has(rel) || preExistingUntrackedSet.has(rel)) continue;
       if (continueState) {
         if (!trackedKitSet.has(rel) || isKitSignatureFile(targetDir, rel) || rel.startsWith('qa/reports/')) {
@@ -2981,7 +3712,9 @@ function runShellOff(opts) {
   }
 
   for (const rel of filesToDelete) {
-    if (!rel || rel === 'AGENTS.md' || preExistingTrackedSet.has(rel) || preExistingUntrackedSet.has(rel)) continue;
+    if (!rel || nonRawDeleteFiles.has(rel) || preExistingTrackedSet.has(rel) || preExistingUntrackedSet.has(rel)) {
+      continue;
+    }
     const full = path.join(targetDir, rel);
     if (!isPathInsideDir(full, targetDir)) continue;
     let st = null;
@@ -3009,14 +3742,14 @@ function runShellOff(opts) {
     }
   }
 
-  for (const subDir of ['.cursor', '.codex', '.agents', 'specs', 'qa']) {
+  for (const subDir of scanSubdirs) {
     pruneEmptyDirsBottomUp(targetDir, subDir);
   }
 
   if (hasHead) {
     const headPathsSet = collectHeadPathsSet(targetDir);
     for (const rel of filesToDelete) {
-      if (!rel || rel === 'AGENTS.md' || preExistingTrackedSet.has(rel) || preExistingUntrackedSet.has(rel)) {
+      if (!rel || nonRawDeleteFiles.has(rel) || preExistingTrackedSet.has(rel) || preExistingUntrackedSet.has(rel)) {
         continue;
       }
       const full = path.join(targetDir, rel);
@@ -3033,27 +3766,60 @@ function runShellOff(opts) {
         headKitFilesToRemove.add(rel);
       }
     }
-    if (!fs.existsSync(agentsPath) && headPathsSet.has('AGENTS.md')) {
-      if (
-        createdAgentsMd ||
-        (manifestManagesAgents && !continueState && !hasAgentsBackup) ||
-        !wasUserTrackedAgents ||
-        diskHadMarkersBeforeRestore ||
-        stagedHadMarkersBeforeRestore
-      ) {
-        headKitFilesToRemove.add('AGENTS.md');
+    for (const ctx of [agentsCtx, claudeCtx, geminiCtx]) {
+      if (!fs.existsSync(ctx.fullPath) && headPathsSet.has(ctx.relPath)) {
+        if (
+          ctx.createdFlag ||
+          (ctx.manifestManagesRule && !continueState && !ctx.hasBackup) ||
+          !ctx.wasUserTracked ||
+          ctx.diskHadMarkers ||
+          ctx.stagedHadMarkers
+        ) {
+          headKitFilesToRemove.add(ctx.relPath);
+        }
+      }
+    }
+    if (cursorHooksChanged && cursorHooksExistedBefore && !fs.existsSync(path.join(targetDir, '.cursor', 'hooks.json')) && headPathsSet.has('.cursor/hooks.json')) {
+      headKitFilesToRemove.add('.cursor/hooks.json');
+    }
+    if (claudeHooksChanged) {
+      for (const [existed, rel] of [
+        [claudeLocalHooksExistedBefore, `.${CLAU_WORD}/settings.local.json`],
+        [claudeSettingsHooksExistedBefore, `.${CLAU_WORD}/settings.json`],
+      ]) {
+        if (existed && !fs.existsSync(path.join(targetDir, rel)) && headPathsSet.has(rel)) {
+          headKitFilesToRemove.add(rel);
+        }
       }
     }
 
-    const shouldUpdateAgentsInHead = shouldUpdateHeadAgentsFile(
-      targetDir,
-      agentsPath,
-      hasAgentsBackup || diskHadMarkersBeforeRestore || stagedHadMarkersBeforeRestore || createdAgentsMd
-    );
+    const filesToUpdateInHead = [];
+    for (const ctx of [agentsCtx, claudeCtx, claudeLocalCtx, geminiCtx]) {
+      if (
+        shouldUpdateHeadRuleFile(
+          targetDir,
+          ctx.relPath,
+          ctx.hasBackup || ctx.diskHadMarkers || ctx.stagedHadMarkers || ctx.createdFlag
+        )
+      ) {
+        filesToUpdateInHead.push(ctx.relPath);
+      }
+    }
+    if (cursorHooksChanged && shouldUpdateHeadRuleFile(targetDir, '.cursor/hooks.json', true)) {
+      filesToUpdateInHead.push('.cursor/hooks.json');
+    }
+    if (claudeHooksChanged) {
+      for (const rel of [`.${CLAU_WORD}/settings.local.json`, `.${CLAU_WORD}/settings.json`]) {
+        if (shouldUpdateHeadRuleFile(targetDir, rel, true)) {
+          filesToUpdateInHead.push(rel);
+        }
+      }
+    }
+
     rewriteHeadRemovingKitFiles(
       targetDir,
       headKitFilesToRemove,
-      shouldUpdateAgentsInHead,
+      filesToUpdateInHead,
       'dev-coach: 脱壳清理开发助手托管文件'
     );
   }
@@ -3061,12 +3827,23 @@ function runShellOff(opts) {
   if (isGit) {
     unstageKitFiles(targetDir, preExistingTrackedSet, {
       createdAgentsMd,
-      hasAgentsBackup,
-      wasUserTrackedAgents,
-      hasKitMarkersInAgents: diskHadMarkersBeforeRestore || stagedHadMarkersBeforeRestore,
+      hasAgentsBackup: agentsCtx.hasBackup,
+      wasUserTrackedAgents: agentsCtx.wasUserTracked,
+      hasKitMarkersInAgents: agentsCtx.diskHadMarkers || agentsCtx.stagedHadMarkers,
+      createdClaudeMd,
+      hasClaudeBackup: claudeCtx.hasBackup,
+      wasUserTrackedClaude: claudeCtx.wasUserTracked,
+      hasKitMarkersInClaude: claudeCtx.diskHadMarkers || claudeCtx.stagedHadMarkers,
+      createdGeminiMd,
+      hasGeminiBackup: geminiCtx.hasBackup,
+      wasUserTrackedGemini: geminiCtx.wasUserTracked,
+      hasKitMarkersInGemini: geminiCtx.diskHadMarkers || geminiCtx.stagedHadMarkers,
     });
     cleanStealthExclude(targetDir);
+    stripPreCommitHookBlock(targetDir);
   }
+
+  const hubUnreg = tryUnregisterProject(configProjectId || targetDir);
 
   const checkRes = runCleanCheck(targetDir, {
     preExistingDirtyFiles: continueState && continueState.preExistingDirtyFiles,
@@ -3077,6 +3854,8 @@ function runShellOff(opts) {
     clean: checkRes.clean,
     targetDir,
     archivedTo,
+    hubUnregistered: Boolean(hubUnreg && hubUnreg.removed),
+    hubWarning: hubUnreg && !hubUnreg.ok ? hubUnreg.warning || hubUnreg.error : undefined,
     findings: checkRes.findings,
   };
 }
@@ -3096,17 +3875,18 @@ function readFlagValue(argv, index, flag, allowDashPrefix = false) {
 }
 
 function parseAgentsList(raw) {
+  const supportedLabel = [...SUPPORTED_AGENTS].join(', ');
   const parsed = raw
     .split(',')
     .map((s) => s.trim().toLowerCase())
     .filter(Boolean);
   if (parsed.length === 0) {
-    throw new Error('--agents 不能为空（支持 cursor, codex, agents）');
+    throw new Error(`--agents 不能为空（支持 ${supportedLabel}）`);
   }
   const unique = [...new Set(parsed)];
   for (const a of unique) {
     if (!SUPPORTED_AGENTS.has(a)) {
-      throw new Error(`不支持的 --agents 类型: ${a}（仅支持 cursor, codex, agents）`);
+      throw new Error(`不支持的 --agents 类型: ${a}（仅支持 ${supportedLabel}）`);
     }
   }
   return unique;
@@ -3120,7 +3900,7 @@ function printHelp(subcommand = null) {
   }
   if (subcommand === 'takeover') {
     console.log(
-      '用法: node continue.mjs takeover --source <仓库地址或本地目录> [--target <目录>] [--base-dir <目录>] [--direction <方向>] [--mode stealth|managed] [--agents cursor,codex[,agents]] [--skip-probe] [--json]'
+      '用法: node continue.mjs takeover --source <仓库地址或本地目录> [--target <目录>] [--base-dir <目录>] [--direction <方向>] [--mode stealth|managed] [--agents cursor,codex[,claudecode][,agents]] [--skip-probe] [--no-hub] [--json]'
     );
     console.log('获取/接入项目并创建原始底片快照、独立工作分支、可用规格与白话《接盘交底报告》。');
     return;
@@ -3141,8 +3921,8 @@ function printHelp(subcommand = null) {
     return;
   }
   if (subcommand === 'env-wizard') {
-    console.log('用法: node continue.mjs env-wizard --target <目录> [--json]');
-    console.log('只读排查 .env/.env.example/.gitignore 与依赖/运行时缺口，生成交互式修复步骤向导（密钥统一脱敏为 <REDACTED>）。');
+    console.log('用法: node continue.mjs env-wizard --target <目录> [--probe-host <host>] [--skip-net] [--check-3p] [--json]');
+    console.log('只读排查 .env/.env.example/.gitignore 与依赖/运行时/Day-0 网络端口缺口，生成交互式修复步骤向导（密钥统一脱敏为 <REDACTED>）。');
     return;
   }
 
@@ -3170,6 +3950,10 @@ function parseSubcommandArgs(subcommand, rawArgs) {
     mode: subcommand === 'takeover' ? 'stealth' : '',
     agents: ['cursor', 'codex'],
     skipProbe: false,
+    noHub: false,
+    skipNet: false,
+    check3p: false,
+    probeHost: '',
     archiveDir: '',
     json: false,
   };
@@ -3183,6 +3967,15 @@ function parseSubcommandArgs(subcommand, rawArgs) {
       opts.json = true;
     } else if (arg === '--skip-probe' && subcommand === 'takeover') {
       opts.skipProbe = true;
+    } else if (arg === '--no-hub' && subcommand === 'takeover') {
+      opts.noHub = true;
+    } else if (arg === '--skip-net' && subcommand === 'env-wizard') {
+      opts.skipNet = true;
+    } else if (arg === '--check-3p' && subcommand === 'env-wizard') {
+      opts.check3p = true;
+    } else if (arg === '--probe-host' && subcommand === 'env-wizard') {
+      opts.probeHost = readFlagValue(argv, i, '--probe-host');
+      i += 1;
     } else if (arg === '--source' && (subcommand === 'analyze' || subcommand === 'takeover')) {
       opts.source = readFlagValue(argv, i, '--source');
       i += 1;
@@ -3320,15 +4113,44 @@ function formatHumanResult(subcommand, res) {
     console.log(`- 安全规范：${res.envWizard.secretSafetyRule}`);
     if (!res.envWizard.needed) {
       console.log('✅ 当前未发现阻断性环境、依赖或 .env 配置缺口');
-      return;
+    } else {
+      for (const step of res.envWizard.steps) {
+        console.log(`${step.step}. [${step.kind}] ${step.title} — ${step.detail}`);
+        if (step.command) console.log(`   命令: ${step.command}`);
+        if (Array.isArray(step.keysToFill) && step.keysToFill.length > 0) {
+          console.log(
+            `   变量清单: ${step.keysToFill.map((k) => `${k.key}=${k.suggestedPlaceholder}`).join(', ')}`
+          );
+        }
+      }
     }
-    for (const step of res.envWizard.steps) {
-      console.log(`${step.step}. [${step.kind}] ${step.title} — ${step.detail}`);
-      if (step.command) console.log(`   命令: ${step.command}`);
-      if (Array.isArray(step.keysToFill) && step.keysToFill.length > 0) {
-        console.log(
-          `   变量清单: ${step.keysToFill.map((k) => `${k.key}=${k.suggestedPlaceholder}`).join(', ')}`
-        );
+    if (res.day0 && Array.isArray(res.day0.day0Diagnostics) && res.day0.day0Diagnostics.length > 0) {
+      console.log('- Day-0 运行时诊断：');
+      for (const d of res.day0.day0Diagnostics) {
+        console.log(`  * [${d.status}] ${d.label || d.id}: ${d.detail}`);
+      }
+    }
+    if (res.thirdParty) {
+      console.log('- 第三方服务集成核对清单 (--check-3p)：');
+      if (Array.isArray(res.thirdParty.findings) && res.thirdParty.findings.length > 0) {
+        for (const f of res.thirdParty.findings) {
+          console.log(`  * [${f.severity}] ${f.id} (${f.file}:${f.line}): ${f.title}`);
+          if (f.fix) console.log(`    建议: ${f.fix}`);
+        }
+      } else {
+        console.log('  * ✅ 未发现三方服务回调/验签/OSS 安全阻断');
+      }
+      if (Array.isArray(res.thirdParty.checklist)) {
+        for (const cat of res.thirdParty.checklist) {
+          if (cat.detected) {
+            const providers =
+              Array.isArray(cat.providers) && cat.providers.length > 0 ? ` (${cat.providers.join(', ')})` : '';
+            console.log(`  📋 ${cat.label}${providers}:`);
+            for (const item of cat.items || []) {
+              console.log(`     - ${item}`);
+            }
+          }
+        }
       }
     }
     return;
@@ -3409,11 +4231,19 @@ async function main() {
         throw new Error(`目标目录不存在或不是有效目录: ${opts.target}`);
       }
       const analysis = inspectDirectory(targetDir, targetDir, 'local', path.basename(targetDir), '');
+      const day0 = await inspectDay0Environment(targetDir, {
+        probeHost: opts.probeHost || undefined,
+        skipNet: opts.skipNet || process.env.DEV_COACH_SKIP_NET === '1',
+        timeoutMs: 1500,
+      });
+      const thirdParty = opts.check3p ? buildThirdPartyChecklist(targetDir) : undefined;
       result = {
         ok: true,
         targetDir,
         envGaps: analysis.envGaps,
         envWizard: analysis.envWizard,
+        day0,
+        ...(thirdParty ? { thirdParty } : {}),
       };
     } else if (subcommand === 'clean-check') {
       result = runCleanCheck(opts.target);

@@ -1,9 +1,14 @@
 #!/usr/bin/env node
 import fs from 'node:fs';
 import path from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 
-const PROJECT_ROOT = process.cwd();
-const REPORTS_DIR = path.join(PROJECT_ROOT, 'qa', 'reports');
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+let PROJECT_ROOT = process.cwd();
+let REPORTS_DIR = path.join(PROJECT_ROOT, 'qa', 'reports');
 
 const CONCLUSION_RE =
   /^\s*(?:[-*]\s*)?(?:结论|交付结论)\s*[:：]\s*(?:[✅⚠️❌]\s*)?(建议交付|带条件交付|暂不建议交付)\s*$/m;
@@ -14,16 +19,20 @@ const OPEN_DEFECT_RE = /^\s*-\s*\[\s\]\s*\[(P0|P1|P2)\]\s+(.+)$/i;
 const CLOSED_DEFECT_RE = /^\s*-\s*\[[xX]\]\s*\[(P0|P1|P2)\]\s+(.+)$/i;
 
 function printHelp() {
-  console.log('用法: node .dev-coach/scripts/qa-check.mjs [report-path] [--require-pass] [--json] [--help]');
-  console.log('检查 qa/reports/ 目录结构、交付测试报告完整性、结论一致性及 P0/P1 阻断门禁。');
+  console.log('用法: node .dev-coach/scripts/qa-check.mjs [report-path] [--require-pass] [--security] [--deploy-audit] [--target <dir>] [--json] [--help]');
+  console.log('检查 qa/reports/ 目录结构、交付测试报告完整性、结论一致性、P0/P1 阻断门禁，以及可选应用安全 (--security) 与部署门禁 (--deploy-audit)。');
 }
 
 function parseArgs(argv) {
   let asJson = false;
   let requirePass = false;
+  let security = false;
+  let deployAudit = false;
+  let targetDir = '';
   const positional = [];
 
-  for (const arg of argv) {
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
     if (arg === '--help' || arg === '-h') {
       printHelp();
       process.exit(0);
@@ -31,6 +40,23 @@ function parseArgs(argv) {
       asJson = true;
     } else if (arg === '--require-pass') {
       requirePass = true;
+    } else if (arg === '--security') {
+      security = true;
+    } else if (arg === '--deploy-audit') {
+      deployAudit = true;
+    } else if (arg === '--target') {
+      const next = argv[i + 1];
+      if (!next || next.startsWith('-')) {
+        throw new Error('--target 缺少目标项目目录路径');
+      }
+      targetDir = path.resolve(next);
+      i += 1;
+    } else if (arg.startsWith('--target=')) {
+      const val = arg.slice('--target='.length).trim();
+      if (!val) {
+        throw new Error('--target 缺少目标项目目录路径');
+      }
+      targetDir = path.resolve(val);
     } else if (arg.startsWith('-')) {
       throw new Error(`未知参数: ${arg}（使用 --help 查看用法）`);
     } else {
@@ -45,8 +71,60 @@ function parseArgs(argv) {
   return {
     asJson,
     requirePass,
+    security,
+    deployAudit,
+    targetDir,
     reportArg: positional[0] || '',
   };
+}
+
+function resolveGateScript(toolName, fallbackRelParts = null) {
+  const siblingPath = path.join(__dirname, toolName);
+  if (fs.existsSync(siblingPath) && fs.statSync(siblingPath).isFile()) {
+    return siblingPath;
+  }
+  if (Array.isArray(fallbackRelParts) && fallbackRelParts.length > 0) {
+    const fallbackPath = path.resolve(__dirname, ...fallbackRelParts);
+    if (fs.existsSync(fallbackPath) && fs.statSync(fallbackPath).isFile()) {
+      return fallbackPath;
+    }
+  }
+  return null;
+}
+
+function runDelegatedGate(toolName, fallbackRelParts, targetRoot) {
+  const scriptPath = resolveGateScript(toolName, fallbackRelParts);
+  if (!scriptPath) {
+    return {
+      ok: false,
+      p0Count: 1,
+      error: `未找到门禁脚本 ${toolName}`,
+      findings: [],
+    };
+  }
+  try {
+    const out = execFileSync(process.execPath, [scriptPath, '--target', targetRoot, '--json'], {
+      cwd: targetRoot,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    return JSON.parse(out);
+  } catch (err) {
+    const stdout = err && err.stdout ? String(err.stdout).trim() : '';
+    if (stdout) {
+      try {
+        return JSON.parse(stdout);
+      } catch {
+        // fall through
+      }
+    }
+    return {
+      ok: false,
+      p0Count: 1,
+      error: (err && err.stderr ? String(err.stderr).trim() : '') || (err && err.message) || `${toolName} 执行失败`,
+      findings: [],
+    };
+  }
 }
 
 function findLatestReport() {
@@ -186,6 +264,15 @@ function main() {
     process.exit(1);
   }
 
+  if (opts.targetDir) {
+    if (!fs.existsSync(opts.targetDir) || !fs.statSync(opts.targetDir).isDirectory()) {
+      console.error(`❌ 目标项目目录不存在或不是有效目录: ${opts.targetDir}`);
+      process.exit(1);
+    }
+    PROJECT_ROOT = opts.targetDir;
+    REPORTS_DIR = path.join(PROJECT_ROOT, 'qa', 'reports');
+  }
+
   const skeletonErrors = [];
   if (!fs.existsSync(REPORTS_DIR)) {
     skeletonErrors.push('缺少 qa/reports/ 目录');
@@ -209,6 +296,13 @@ function main() {
   const reportRelPath = reportPath ? path.relative(PROJECT_ROOT, reportPath).replace(/\\/g, '/') : null;
   const inspection = hasReport ? inspectReport(reportPath) : null;
 
+  const securityResult = opts.security
+    ? runDelegatedGate('security-gate.mjs', null, PROJECT_ROOT)
+    : null;
+  const deployAuditResult = opts.deployAudit
+    ? runDelegatedGate('deploy-gate.mjs', ['..', '..', 'kit', 'tools', 'deploy-gate.mjs'], PROJECT_ROOT)
+    : null;
+
   const passErrors = [];
   if (opts.requirePass) {
     if (!hasReport && skeletonErrors.length === 0) {
@@ -223,6 +317,26 @@ function main() {
       if (inspection.openDefects.P1 > 0) {
         passErrors.push(`门禁拦截：仍有 ${inspection.openDefects.P1} 个未关闭 P1 严重缺陷`);
       }
+    }
+    if (securityResult && (securityResult.p0Count > 0 || !securityResult.ok)) {
+      const p0s = Number.isFinite(securityResult.p0Count) ? securityResult.p0Count : 1;
+      passErrors.push(`安全门禁拦截 (security-gate)：检出 ${p0s} 个 P0 高危漏洞`);
+    }
+    if (deployAuditResult && (deployAuditResult.p0Count > 0 || !deployAuditResult.ok)) {
+      const trapLabel = deployAuditResult.storageTrap ? ` [${deployAuditResult.storageTrap}]` : '';
+      const p0s = Number.isFinite(deployAuditResult.p0Count) ? deployAuditResult.p0Count : 1;
+      passErrors.push(`部署门禁拦截 (deploy-gate)${trapLabel}：检出 ${p0s} 个 P0 上线阻断项`);
+    }
+  }
+
+  if (inspection && inspection.conclusion === '建议交付') {
+    if (securityResult && securityResult.p0Count > 0) {
+      inspection.errors.push(`结论冲突：security-gate 检出 ${securityResult.p0Count} 个 P0 安全缺陷，不得标记为“建议交付”`);
+      inspection.valid = false;
+    }
+    if (deployAuditResult && deployAuditResult.p0Count > 0) {
+      inspection.errors.push(`结论冲突：deploy-gate 检出 ${deployAuditResult.p0Count} 个 P0 部署陷阱，不得标记为“建议交付”`);
+      inspection.valid = false;
     }
   }
 
@@ -239,6 +353,8 @@ function main() {
     skeletonErrors,
     report: inspection,
     passErrors,
+    ...(securityResult ? { security: securityResult } : {}),
+    ...(deployAuditResult ? { deployAudit: deployAuditResult } : {}),
   };
 
   if (opts.asJson) {
@@ -275,6 +391,18 @@ function main() {
 
   for (const err of passErrors) {
     console.log(`    ! ${err}`);
+  }
+  if (securityResult) {
+    const secIcon = securityResult.ok ? '✅' : '❌';
+    console.log(
+      `${secIcon} security-gate: P0=${securityResult.p0Count || 0}, P1=${securityResult.p1Count || 0}`
+    );
+  }
+  if (deployAuditResult) {
+    const depIcon = deployAuditResult.ok ? '✅' : '❌';
+    console.log(
+      `${depIcon} deploy-gate: P0=${deployAuditResult.p0Count || 0}, P1=${deployAuditResult.p1Count || 0}${deployAuditResult.storageTrap ? ` (${deployAuditResult.storageTrap})` : ''}`
+    );
   }
 
   process.exit(ok ? 0 : 1);

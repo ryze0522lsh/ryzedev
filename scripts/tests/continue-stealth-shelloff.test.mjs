@@ -1178,4 +1178,238 @@ describe('Continue: Stealth, Mode Switching & Shell-off Suite', { concurrency: 3
       assert.equal(parseJsonStrict(verifyClean.stdout).clean, true);
     });
   });
+
+  it('v2-clean-check: strictly read-only and detects v2 runtime paths, .cursor/hooks.json & CLAUDE.md markers', async () => {
+    await withTempDir('dck-cont-v2-cc-', async (tmp) => {
+      const continueScript = getContinueScript();
+      const proj = await createGitRepoAsync(
+        path.join(tmp, 'proj-v2-cc'),
+        {
+          'src/index.js': 'export const ok = true;\n',
+          'CLAUDE.md': '# Team Rule\n<!-- dev-coach:start -->\nkit\n<!-- dev-coach:end -->\n',
+        },
+        {
+          excludeLines: [
+            '# dev-coach-stealth:start',
+            '.dev-coach/',
+            '# dev-coach-stealth:end',
+            '.dev-coach/steward-inbox.json',
+            '.dev-coach/steward-inbox.md',
+            '.dev-coach/steward-state.json',
+            '.dev-coach/handoffs/',
+            '.dev-coach/db-snapshots/',
+            '.dev-coach/version-lock-summary.json',
+          ],
+          untrackedFiles: {
+            '.dev-coach/steward-inbox.json': '{"schemaVersion":2,"pending":[]}\n',
+            '.dev-coach/steward-inbox.md': '# Steward Inbox\n',
+            '.dev-coach/steward-state.json': '{"schemaVersion":2}\n',
+            '.dev-coach/handoffs/m1-2026.md': '# Handoff\n',
+            '.dev-coach/db-snapshots/app.sqlite.bak': 'SQLite format 3\0',
+            '.dev-coach/version-lock-summary.json': '{"schemaVersion":1}\n',
+            '.cursor/hooks.json': JSON.stringify(
+              {
+                version: 1,
+                hooks: {
+                  beforeShellExecution: [{ command: 'node .dev-coach/scripts/steward.mjs emit --agent cursor' }],
+                },
+              },
+              null,
+              2
+            ),
+          },
+        }
+      );
+
+      const snapshotHashes = snapshotTree(proj, new Set(['.git']));
+      const mtimeBefore = new Map();
+      for (const rel of snapshotHashes.keys()) {
+        mtimeBefore.set(rel, fs.statSync(path.join(proj, rel)).mtimeMs);
+      }
+
+      const ccRes = await runNodeAsync(continueScript, ['clean-check', '--target', proj, '--json'], {
+        cwd: KIT_SOURCE_ROOT,
+        expectFailure: true,
+      });
+      assert.equal(ccRes.status, 1);
+      const cc = parseJsonStrict(ccRes.stdout, 'v2 clean-check');
+      assert.equal(cc.ok, false);
+      assert.equal(cc.clean, false);
+
+      const findingsStr = JSON.stringify(cc.findings);
+      for (const expected of [
+        '.dev-coach/steward-inbox.json',
+        '.dev-coach/steward-inbox.md',
+        '.dev-coach/steward-state.json',
+        '.dev-coach/handoffs/',
+        '.dev-coach/db-snapshots/',
+        '.dev-coach/version-lock-summary.json',
+        '.cursor/hooks.json',
+        'CLAUDE.md',
+      ]) {
+        assert.ok(findingsStr.includes(expected), `clean-check findings must include ${expected}, got: ${findingsStr}`);
+      }
+
+      // Strictly read-only: hashes & mtimes unchanged
+      assertSnapshotsEqual(snapshotHashes, snapshotTree(proj, new Set(['.git'])), 'v2 clean-check read-only');
+      for (const [rel, prevMtime] of mtimeBefore.entries()) {
+        assert.equal(fs.statSync(path.join(proj, rel)).mtimeMs, prevMtime, `clean-check modified mtime of ${rel}`);
+      }
+    });
+  });
+
+  it('v2-shell-off: cleans v2 artifacts, restores/strips CLAUDE.md, strips .cursor/hooks.json & unregisters Hub registry', async () => {
+    await withTempDir('dck-cont-v2-so-', async (tmp) => {
+      const continueScript = getContinueScript();
+      const bootstrapScript = path.join(KIT_SOURCE_ROOT, 'scripts', 'bootstrap.mjs');
+      const hubDir = path.join(tmp, 'isolated-hub');
+      const hubEnv = { DEV_COACH_HUB_DIR: hubDir };
+
+      // Case A: pre-existing tracked CLAUDE.md + bootstrap cursor,codex,claudecode -> Hub registered -> shell-off restores & unregisters
+      const projA = await createGitRepoAsync(path.join(tmp, 'proj-v2-a'), {
+        'CLAUDE.md': '# Team Claude Rules\nDo not delete.\n',
+        'src/app.js': 'export const a = 1;\n',
+      });
+      const origClaudeHash = sha256File(path.join(projA, 'CLAUDE.md'));
+
+      await runNodeAsync(
+        bootstrapScript,
+        ['--target', projA, '--agents', 'cursor,codex,claudecode'],
+        { cwd: KIT_SOURCE_ROOT, env: hubEnv }
+      );
+      assert.ok(fs.existsSync(path.join(projA, '.dev-coach/backups/CLAUDE.md.orig')));
+      assert.ok(fs.readFileSync(path.join(projA, 'CLAUDE.md'), 'utf8').includes('<!-- dev-coach:start -->'));
+      assert.ok(fs.existsSync(path.join(projA, '.cursor/hooks.json')));
+
+      const regBefore = JSON.parse(fs.readFileSync(path.join(hubDir, 'registry.json'), 'utf8'));
+      assert.equal(regBefore.projects.length, 1, 'bootstrap should register project in isolated Hub registry.json');
+
+      // Write v2 runtime artifacts before shell-off
+      writeTreeFiles(projA, {
+        '.dev-coach/steward-inbox.json': '{"schemaVersion":2,"pending":[]}\n',
+        '.dev-coach/steward-inbox.md': '# Inbox\n',
+        '.dev-coach/steward-state.json': '{"schemaVersion":2}\n',
+        '.dev-coach/handoffs/m1-handoff.md': '# Handoff\n',
+        '.dev-coach/db-snapshots/app.sqlite.bak': 'SQLite format 3\0',
+        '.dev-coach/version-lock-summary.json': '{"schemaVersion":1}\n',
+      });
+
+      const soResA = await runNodeAsync(continueScript, ['shell-off', '--target', projA, '--json'], {
+        cwd: KIT_SOURCE_ROOT,
+        env: hubEnv,
+      });
+      const soA = parseJsonStrict(soResA.stdout, 'v2 shell-off A');
+      assert.equal(soA.ok, true);
+      assert.equal(soA.clean, true);
+      assert.equal(soA.hubUnregistered, true);
+
+      assert.equal(sha256File(path.join(projA, 'CLAUDE.md')), origClaudeHash, 'CLAUDE.md backup must be restored byte-for-byte');
+      assert.equal(fs.existsSync(path.join(projA, '.cursor/hooks.json')), false, 'kit-created .cursor/hooks.json must be removed');
+      assert.equal(fs.existsSync(path.join(projA, '.dev-coach')), false, '.dev-coach/ and all v2 artifacts must be removed');
+
+      const regAfter = JSON.parse(fs.readFileSync(path.join(hubDir, 'registry.json'), 'utf8'));
+      assert.equal(regAfter.projects.length, 0, 'shell-off must unregister project from Hub registry.json');
+
+      const ccAfterA = parseJsonStrict(
+        (await runNodeAsync(continueScript, ['clean-check', '--target', projA, '--json'], { cwd: KIT_SOURCE_ROOT, env: hubEnv })).stdout,
+        'v2 clean-check A'
+      );
+      assert.equal(ccAfterA.clean, true);
+
+      // Case B: untracked CLAUDE.md with kit markers (no backup) + mixed user/kit .cursor/hooks.json -> strips markers & kit hooks only
+      const projB = await createGitRepoAsync(
+        path.join(tmp, 'proj-v2-b'),
+        { 'src/app.js': 'export const b = 2;\n' },
+        {
+          untrackedFiles: {
+            'CLAUDE.md': '# Local Notes\nKeep me.\n\n<!-- dev-coach:start -->\nkit rule\n<!-- dev-coach:end -->\n',
+            '.cursor/hooks.json': JSON.stringify(
+              {
+                version: 1,
+                hooks: {
+                  stop: [
+                    { command: 'echo user-stop-hook' },
+                    { command: 'node .dev-coach/scripts/steward.mjs hook --agent cursor' },
+                  ],
+                },
+              },
+              null,
+              2
+            ),
+          },
+        }
+      );
+
+      const soResB = await runNodeAsync(continueScript, ['shell-off', '--target', projB, '--json'], {
+        cwd: KIT_SOURCE_ROOT,
+        env: hubEnv,
+      });
+      const soB = parseJsonStrict(soResB.stdout, 'v2 shell-off B');
+      assert.equal(soB.ok, true);
+      assert.equal(soB.clean, true);
+
+      const claudeAfterB = fs.readFileSync(path.join(projB, 'CLAUDE.md'), 'utf8');
+      assert.ok(claudeAfterB.includes('# Local Notes') && claudeAfterB.includes('Keep me.'));
+      assert.ok(!claudeAfterB.includes('<!-- dev-coach:start -->') && !claudeAfterB.includes('<!-- dev-coach:end -->'));
+
+      const hooksAfterB = JSON.parse(fs.readFileSync(path.join(projB, '.cursor/hooks.json'), 'utf8'));
+      assert.equal(hooksAfterB.hooks.stop.length, 1);
+      assert.equal(hooksAfterB.hooks.stop[0].command, 'echo user-stop-hook');
+
+      const ccAfterB = parseJsonStrict(
+        (await runNodeAsync(continueScript, ['clean-check', '--target', projB, '--json'], { cwd: KIT_SOURCE_ROOT, env: hubEnv })).stdout,
+        'v2 clean-check B'
+      );
+      assert.equal(ccAfterB.clean, true);
+    });
+  });
+
+  it('G2-REG: continue.mjs env-wizard prints Day-0 labels without undefined and --check-3p returns scrubbed 3P checklist in JSON & human', async () => {
+    await withTempDir('dck-env-wizard-3p-', async (tmp) => {
+      const continueScript = getContinueScript();
+      const proj = path.join(tmp, 'env3p-app');
+      const akRaw = `LTAI5t${'K'.repeat(16)}`;
+      const stripeRaw = `sk_test_${'M'.repeat(24)}`;
+      writeTreeFiles(proj, {
+        'package.json': JSON.stringify({ name: 'env3p-app', version: '1.0.0', dependencies: { stripe: '^14.0.0' } }),
+        '.env': `NEXT_PUBLIC_OSS_ACCESS_KEY_SECRET=${akRaw}\nSTRIPE_SECRET_KEY=${stripeRaw}\n`,
+        'src/api/webhooks/stripe.js': [
+          'export async function handleWebhook(req, res) {',
+          '  const payload = JSON.parse(req.body);',
+          '  return res.json({ ok: Boolean(payload) });',
+          '}',
+        ].join('\n'),
+      });
+
+      const humanOut = await runContinue(
+        continueScript,
+        ['env-wizard', '--target', proj, '--check-3p', '--skip-net'],
+        KIT_SOURCE_ROOT
+      );
+      assert.equal(humanOut.includes('undefined'), false, 'env-wizard human output must not print undefined');
+      assert.equal(humanOut.includes(akRaw), false, 'raw AK must be scrubbed in env-wizard human output');
+      assert.equal(humanOut.includes(stripeRaw), false, 'raw Stripe secret must be scrubbed in env-wizard human output');
+      assert.ok(humanOut.includes('Day-0'));
+      assert.ok(humanOut.includes('Node.js'));
+      assert.ok(humanOut.includes('3P-STORAGE-FRONTEND-AKSK'));
+      assert.ok(humanOut.includes('3P-WEBHOOK-SIG'));
+
+      const jsonOut = await runContinue(
+        continueScript,
+        ['env-wizard', '--target', proj, '--check-3p', '--skip-net', '--json'],
+        KIT_SOURCE_ROOT
+      );
+      assert.equal(jsonOut.includes(akRaw), false);
+      assert.equal(jsonOut.includes(stripeRaw), false);
+      const parsed = parseJsonStrict(jsonOut, 'continue env-wizard --check-3p --json');
+      assert.equal(parsed.ok, true);
+      assert.ok(parsed.day0 && Array.isArray(parsed.day0.day0Diagnostics) && parsed.day0.day0Diagnostics.length >= 6);
+      assert.ok(parsed.thirdParty && parsed.thirdParty.hasThirdPartyIntegrations === true);
+      const findingIds = parsed.thirdParty.findings.map((f) => f.id);
+      assert.ok(findingIds.includes('3P-STORAGE-FRONTEND-AKSK'));
+      assert.ok(findingIds.includes('3P-WEBHOOK-SIG'));
+      assert.ok(findingIds.includes('3P-WEBHOOK-IDEMPOTENCY'));
+      assert.ok(jsonOut.includes('<REDACTED>'));
+    });
+  });
 });

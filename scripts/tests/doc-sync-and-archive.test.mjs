@@ -333,7 +333,7 @@ describe('Doc-Sync, Legacy Archive & P2 F08/F09/F10', { concurrency: 3 }, () => 
         'specs/current/商品详情.md'
       );
       assert.ok(cnScanRes.truthSources.some((t) => t.relPath === '数据库说明/init.sql' && t.kind === 'schema'));
-      assert.ok(cnScanRes.conflictRules.some((r) => r.path === skippedMetaDoc && r.kind === 'legacy-rule'));
+      assert.ok(!cnScanRes.conflictRules.some((r) => r.path === skippedMetaDoc && r.kind === 'legacy-rule'));
       assert.equal(cnScanRes.docDirs.length, 3);
       assert.ok(cnScanRes.docDirs.some((d) => d.path === '网站说明' && d.fileCount === 1 && d.mdCount === 1));
       assert.ok(cnScanRes.docDirs.some((d) => d.path === '数据库说明' && d.fileCount === 2 && d.mdCount === 1));
