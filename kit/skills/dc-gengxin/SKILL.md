@@ -5,11 +5,11 @@ description: 一键检查并从 GitHub 源仓库更新已安装的 Dev/QA Coach 
 
 # dc-gengxin：从 GitHub 一键更新开发与交付测试助手
 
-> 定位：当 Dev Coach 在 GitHub 发布新版本或新功能后，让用户在**任意已安装本套件的项目**中用一句话或触发 `dc-gengxin` / `dc-update` 指令安全同步最新版规则、技能与本地工具，同时严密保护项目业务代码、规格文档、初始化配置、指令风格选择与既有托管模式。
+> 定位：当 Dev Coach 在 GitHub 发布新版本或新功能后，优先通过全局命令 `dev-coach update` 一次性更新全局引擎（`~/.dev-coach-engine/`）、全局手动入口、自动同步并瘦身已注册项目（旧 `full` → `global` 清理未改动的 `.dev-coach/scripts/`）并重启 Hub/桌宠；独立 `full` 模式项目仍可使用 `update.mjs` 单项目同步。
 
 ## 4 条不可违背的红线
 
-1. **必须使用 `.dev-coach/scripts/update.mjs`**：不得在目标项目内私自创建 `.dev-coach-tmp` 或手工覆盖文件；`update.mjs` 会在系统临时目录隔离拉取并自动清理。
+1. **必须使用 `dev-coach update` 或 `update.mjs`**：不得在目标项目内私自创建 `.dev-coach-tmp` 或手工覆盖文件；更新器会在系统临时目录隔离拉取并自动清理。
 2. **绝不覆盖业务代码与项目资产**：更新只同步套件自身的规则、技能、命令与 `.dev-coach/scripts/` 工具，绝不改动业务源码、`specs/`、`qa/reports/`、`.dev-coach/config.json`、`.dev-coach/milestone-progress.json` 与既有宿主核心配置文件。
 3. **保持 `stealth` / `managed` 托管模式与既有指令风格不变**：若当前处于接续开发隐身托管（`stealth`），更新后必须继续保持 `.git/info/exclude` 隐身且不污染原仓库 `.gitignore` 和原 `AGENTS.md`；已选定的 `commandStyle`（`pinyin`/`en`/`both`）也会原样保留。
 4. **更新后必须验证体检**：必须确认 `node .dev-coach/scripts/doctor.mjs` 退出码为 `0`，并用大白话告知结果。
@@ -20,6 +20,8 @@ description: 一键检查并从 GitHub 源仓库更新已安装的 Dev/QA Coach 
 
 ### 第 1 步：判断用户意图（只检查 vs 立即更新）
 
+- **全局优先推荐**：全局安装过的环境直接运行 `dev-coach update --json`（只检查加 `--check`），会同步更新 `~/.dev-coach-engine/`、全局手动入口、所有已注册项目（自动将旧 `full` 项目瘦身为 `global`）并重启 Hub 守护进程。
+- 若当前为独立单项目 `full` 模式且未安装全局 CLI，按下面命令执行：
 - 如果用户明确只问“**有没有新版本 / 检查一下更新**”：
   运行：
   ```bash

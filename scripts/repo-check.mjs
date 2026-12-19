@@ -109,6 +109,7 @@ const REQUIRED_FILES = [
   'scripts/tests/multi-host-export-and-skills.test.mjs',
   'scripts/tests/mcp-server-and-gates.test.mjs',
   'scripts/tests/focus-guard.test.mjs',
+  'scripts/tests/global-setup-and-pet.test.mjs',
   'scripts/eval-skills.mjs',
   'kit/adapters/codex-config.toml',
   ...SUBAGENT_ROLES.map((r) => `kit/agents/cursor/${r.name}.md`),
@@ -187,6 +188,8 @@ const REQUIRED_FILES = [
   ...MANUAL_QA_SKILLS.map((s) => `qa-kit/skills/${s}/agents/openai.yaml`),
   'clients/pet-shell/bridge.mjs',
   'clients/pet-shell/index.html',
+  'clients/pet-shell/launcher.mjs',
+  'clients/pet-shell/linux-gtk-pet.py',
   'clients/pet-shell/README.md',
   'clients/pet-shell/src-tauri/tauri.conf.json',
 ];
@@ -221,6 +224,7 @@ const CLI_TARGETS = [
   'qa-kit/tools/security-gate.mjs',
   'qa-kit/tools/visual-audit.mjs',
   'clients/pet-shell/bridge.mjs',
+  'clients/pet-shell/launcher.mjs',
   'scripts/eval-skills.mjs',
   'scripts/test-runner.mjs',
 ];

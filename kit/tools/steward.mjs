@@ -24,6 +24,8 @@ import {
   tryUpdatePetState,
   tryAppendHubEvent,
 } from './lib/hub-registry.mjs';
+import { resolveEngineRoot } from './lib/engine-paths.mjs';
+import { triggerHubAutostartDetached } from './lib/global-runtime.mjs';
 import {
   scrubObject,
   scrubText,
@@ -843,6 +845,14 @@ async function processAndEmitEvent(targetDir, rawEvent, { preToolIntercept = fal
     },
   });
   if (!hubSynced) {
+    try {
+      triggerHubAutostartDetached({
+        engineRoot: resolveEngineRoot(canon.projectRoot),
+        hubDir: resolveHubDir(),
+      });
+    } catch {
+      // best-effort detached wake only
+    }
     tryAppendHubEvent(
       canon.projectId,
       {

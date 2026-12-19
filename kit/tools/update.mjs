@@ -13,7 +13,19 @@ import {
   CLINE_WORD,
   COPILOT_RULE_NAME,
 } from './lib/constants.mjs';
-import { resolveToolPath } from './lib/engine-paths.mjs';
+import {
+  readGlobalEngineMeta,
+  resolveDefaultGlobalEngineDir,
+  resolveToolPath,
+  syncGlobalEngine,
+} from './lib/engine-paths.mjs';
+import {
+  ensureHubDaemonRunning,
+  installGlobalCliShim,
+  installGlobalEntrypoints,
+  readGlobalState,
+  stopHubDaemon,
+} from './lib/global-runtime.mjs';
 import {
   normalizePathSlashes as normalizeRel,
   isKitSourceRepo as isKitSourceRepoBase,
@@ -28,7 +40,7 @@ import {
   pruneEmptyDirsUpTo,
   isReadonlyGitError,
 } from './lib/fs-git.mjs';
-import { tryRegisterProject } from './lib/hub-registry.mjs';
+import { checkLiveHub, readRegistry, resolveHubDir, tryRegisterProject } from './lib/hub-registry.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -84,6 +96,13 @@ function printHelp() {
   console.log(`  --agents <列表>        指定适配端（${[...SUPPORTED_AGENTS].join(', ')}，默认沿用项目当前配置）`);
   console.log('  --target <目录>        指定待更新的目标项目目录（默认为当前工作目录）');
   console.log('  --no-hub               跳过向全局 ~/.dev-coach-hub/ 注册当前项目');
+  console.log('  --global               执行全局引擎 + 入口 + 已注册项目统一更新');
+  console.log('  --engine-mode <模式>   覆盖目标项目引擎模式（global | full）');
+  console.log('  --slim-to-global       将旧 full 项目瘦身为 global 并清理未修改的 .dev-coach/scripts/');
+  console.log('  --engine-root <目录>   指定全局引擎目录（默认 ~/.dev-coach-engine）');
+  console.log('  --sync-projects        全局更新时同步全部已注册项目（默认开启）');
+  console.log('  --no-sync-projects     全局更新时仅更新引擎与全局入口，不同步项目');
+  console.log('  --no-restart           全局更新后不重启 Hub 守护进程');
   console.log('  --force                即使提交哈希一致也强制重新同步并修复受管文件');
   console.log('  --json                 输出单行或多行合法 JSON 结果');
   console.log('  --help, -h             显示帮助并退出');
@@ -127,6 +146,12 @@ function parseArgs(rawArgs) {
     noHub: false,
     force: false,
     json: false,
+    global: false,
+    engineModeOverride: '',
+    slimToGlobal: false,
+    engineRoot: '',
+    syncProjects: true,
+    noRestart: false,
   };
   let actionSetByPositional = false;
 
@@ -140,6 +165,27 @@ function parseArgs(rawArgs) {
       opts.action = 'check';
     } else if (arg === '--no-hub') {
       opts.noHub = true;
+    } else if (arg === '--global') {
+      opts.global = true;
+    } else if (arg === '--slim-to-global') {
+      opts.slimToGlobal = true;
+      opts.engineModeOverride = 'global';
+    } else if (arg === '--engine-mode') {
+      const m = readFlagValue(argv, i, '--engine-mode').trim().toLowerCase();
+      if (m !== 'global' && m !== 'full') {
+        throw new Error(`不支持的 --engine-mode: ${m}（仅支持 global, full）`);
+      }
+      opts.engineModeOverride = m;
+      i += 1;
+    } else if (arg === '--engine-root') {
+      opts.engineRoot = path.resolve(readFlagValue(argv, i, '--engine-root'));
+      i += 1;
+    } else if (arg === '--sync-projects') {
+      opts.syncProjects = true;
+    } else if (arg === '--no-sync-projects') {
+      opts.syncProjects = false;
+    } else if (arg === '--no-restart') {
+      opts.noRestart = true;
     } else if (arg === '--force') {
       opts.force = true;
     } else if (arg === '--json') {
@@ -225,11 +271,11 @@ function inspectRemote(sourceRepo, branch) {
   };
 }
 
-function isCleanableManagedPath(relPath, protectedPaths, engineMode = 'full') {
+function isCleanableManagedPath(relPath, protectedPaths, engineMode = 'full', allowScriptsCleanup = false) {
   if (!relPath || relPath.includes('#') || protectedPaths.has(relPath)) {
     return false;
   }
-  if (relPath.startsWith('.dev-coach/scripts/') && engineMode !== 'full') {
+  if (relPath.startsWith('.dev-coach/scripts/') && engineMode !== 'full' && !allowScriptsCleanup) {
     return false;
   }
   return MANAGED_CLEANUP_PREFIXES.some((prefix) =>
@@ -477,11 +523,20 @@ async function runUpdate(opts) {
     (state && typeof state.sourceBranch === 'string' && state.sourceBranch.trim()) ||
     '';
   const mode = resolveMode(state, continueState);
-  const engineMode = state && state.engineMode === 'global' ? 'global' : 'full';
+  const previousEngineMode = state && state.engineMode === 'global' ? 'global' : 'full';
+  const engineMode = opts.engineModeOverride
+    ? opts.engineModeOverride
+    : opts.slimToGlobal
+      ? 'global'
+      : previousEngineMode;
+  const slimmingToGlobal = previousEngineMode === 'full' && engineMode === 'global';
   const engineRoot =
-    state && typeof state.engineRoot === 'string' && state.engineRoot.trim()
+    opts.engineRoot ||
+    (state && typeof state.engineRoot === 'string' && state.engineRoot.trim()
       ? state.engineRoot.trim()
-      : undefined;
+      : engineMode === 'global'
+        ? resolveDefaultGlobalEngineDir()
+        : undefined);
   const adapters = resolveAdapters(opts.agents, state);
   const configObj = readJsonSafe(path.join(targetDir, '.dev-coach', 'config.json'));
   const validCommandStyles = new Set(['pinyin', 'en', 'both']);
@@ -503,9 +558,26 @@ async function runUpdate(opts) {
   const previousCommit =
     (state && typeof state.sourceCommit === 'string' && state.sourceCommit.trim()) || null;
 
-  const { remoteCommit, resolvedBranch } = inspectRemote(sourceRepo, branch);
+  const looksLikeLocalDir =
+    sourceRepo &&
+    !/^(?:https?:\/\/|ssh:\/\/|git@|file:\/\/)/i.test(sourceRepo) &&
+    fs.existsSync(path.resolve(sourceRepo));
+  let remoteCommit = null;
+  let resolvedBranch = null;
+  if (looksLikeLocalDir && !fs.existsSync(path.join(path.resolve(sourceRepo), '.git'))) {
+    const pkg = readJsonSafe(path.join(path.resolve(sourceRepo), 'package.json'));
+    remoteCommit = previousCommit || `local-${(pkg && pkg.version) || 'dev'}`;
+    resolvedBranch = branch || null;
+  } else {
+    const inspected = inspectRemote(sourceRepo, branch);
+    remoteCommit = inspected.remoteCommit;
+    resolvedBranch = inspected.resolvedBranch;
+  }
   const effectiveBranch = branch || resolvedBranch || null;
-  const hasUpdate = !previousCommit || previousCommit.toLowerCase() !== remoteCommit.toLowerCase();
+  const hasUpdate =
+    slimmingToGlobal ||
+    !previousCommit ||
+    previousCommit.toLowerCase() !== remoteCommit.toLowerCase();
 
   if (opts.checkOnly) {
     return {
@@ -568,16 +640,19 @@ async function runUpdate(opts) {
       ? { ...oldManifestObj.files }
       : {};
 
-  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'dev-coach-update-'));
-  const cloneDir = path.join(tmpRoot, 'kit-repo');
+  const isPlainLocalSource = looksLikeLocalDir && !fs.existsSync(path.join(path.resolve(sourceRepo), '.git'));
+  const tmpRoot = isPlainLocalSource ? null : fs.mkdtempSync(path.join(os.tmpdir(), 'dev-coach-update-'));
+  const cloneDir = isPlainLocalSource ? path.resolve(sourceRepo) : path.join(tmpRoot, 'kit-repo');
 
   try {
-    const cloneArgs = ['clone', '--depth', '1'];
-    if (effectiveBranch) {
-      cloneArgs.push('--branch', effectiveBranch);
+    if (!isPlainLocalSource) {
+      const cloneArgs = ['clone', '--depth', '1'];
+      if (effectiveBranch) {
+        cloneArgs.push('--branch', effectiveBranch);
+      }
+      cloneArgs.push(sourceRepo, cloneDir);
+      runGit(tmpRoot, cloneArgs, { timeout: 60000 });
     }
-    cloneArgs.push(sourceRepo, cloneDir);
-    runGit(tmpRoot, cloneArgs, { timeout: 60000 });
 
     if (!isKitSourceRepo(cloneDir)) {
       throw new Error(`远端仓库不是有效的 dev-coach-kit 套件仓库（${sourceRepo}），已中止更新且未修改本地文件。`);
@@ -585,14 +660,18 @@ async function runUpdate(opts) {
 
     const pkg = readJsonSafe(path.join(cloneDir, 'package.json'));
     const newVersion = (pkg && typeof pkg.version === 'string' && pkg.version.trim()) || previousVersion;
-    const newCommit = runGit(cloneDir, ['rev-parse', 'HEAD']).trim().toLowerCase();
-    const latestCommitMessage = runGit(cloneDir, ['log', '-1', '--pretty=%s']).trim();
+    const newCommit = isPlainLocalSource ? remoteCommit : runGit(cloneDir, ['rev-parse', 'HEAD']).trim().toLowerCase();
+    const latestCommitMessage = isPlainLocalSource
+      ? `local sync (${path.basename(cloneDir)})`
+      : runGit(cloneDir, ['log', '-1', '--pretty=%s']).trim();
     let actualBranch = effectiveBranch;
-    try {
-      const sym = runGit(cloneDir, ['symbolic-ref', '--short', 'HEAD']).trim();
-      if (sym) actualBranch = sym;
-    } catch {
-      // keep effectiveBranch when detached
+    if (!isPlainLocalSource) {
+      try {
+        const sym = runGit(cloneDir, ['symbolic-ref', '--short', 'HEAD']).trim();
+        if (sym) actualBranch = sym;
+      } catch {
+        // keep effectiveBranch when detached
+      }
     }
 
     const bootstrapUrl = pathToFileURL(path.join(cloneDir, 'scripts', 'bootstrap.mjs')).href;
@@ -677,7 +756,7 @@ async function runUpdate(opts) {
     const preservedCustomFiles = [];
     for (const [rel, oldHash] of Object.entries(oldFiles)) {
       if (Object.prototype.hasOwnProperty.call(newFiles, rel)) continue;
-      if (!isCleanableManagedPath(rel, protectedPaths, engineMode)) continue;
+      if (!isCleanableManagedPath(rel, protectedPaths, engineMode, slimmingToGlobal)) continue;
       const diskPath = path.join(targetDir, rel);
       if (!fs.existsSync(diskPath)) continue;
       const diskHash = sha256Buffer(fs.readFileSync(diskPath));
@@ -687,6 +766,23 @@ async function runUpdate(opts) {
         removed.push(rel);
       } else {
         preservedCustomFiles.push(rel);
+      }
+    }
+
+    if (slimmingToGlobal) {
+      const scriptsRoot = path.join(targetDir, '.dev-coach', 'scripts');
+      if (fs.existsSync(scriptsRoot)) {
+        for (const sub of ['adapters', 'lib', 'pet-widget', '']) {
+          const dir = sub ? path.join(scriptsRoot, sub) : scriptsRoot;
+          if (!fs.existsSync(dir)) continue;
+          try {
+            if (fs.readdirSync(dir).length === 0) {
+              fs.rmdirSync(dir);
+            }
+          } catch {
+            // ignore non-empty or permission errors
+          }
+        }
       }
     }
 
@@ -722,6 +818,8 @@ async function runUpdate(opts) {
       targetDir,
       mode,
       engineMode,
+      previousEngineMode,
+      slimmedFromFull: slimmingToGlobal,
       ...(effectiveEngineRoot ? { engineRoot: effectiveEngineRoot } : {}),
       commandStyle,
       adapters,
@@ -747,7 +845,214 @@ async function runUpdate(opts) {
       ...(diag.doctorPassed ? {} : { error: `更新后体检未通过：\n${diag.doctorError}` }),
     };
   } finally {
-    rmDirRobust(tmpRoot);
+    if (tmpRoot) {
+      rmDirRobust(tmpRoot);
+    }
+  }
+}
+
+export async function runGlobalUpdate(opts = {}) {
+  const engineRoot = opts.engineRoot
+    ? path.resolve(opts.engineRoot)
+    : resolveDefaultGlobalEngineDir();
+  const hubDir = opts.hubDir ? path.resolve(opts.hubDir) : resolveHubDir();
+  const engineMeta = readGlobalEngineMeta(engineRoot) || {};
+  const globalState = readGlobalState(engineRoot) || {};
+
+  const sourceRepo =
+    (opts.source && opts.source.trim()) ||
+    (engineMeta.sourceRepo && String(engineMeta.sourceRepo).trim()) ||
+    (globalState.sourceRepo && String(globalState.sourceRepo).trim()) ||
+    (engineMeta.sourceRoot && fs.existsSync(engineMeta.sourceRoot) ? engineMeta.sourceRoot : '') ||
+    KIT_ROOT_CANDIDATE;
+  const branch =
+    (opts.branch && opts.branch.trim()) ||
+    (engineMeta.sourceBranch && String(engineMeta.sourceBranch).trim()) ||
+    (globalState.sourceBranch && String(globalState.sourceBranch).trim()) ||
+    '';
+  const previousVersion = engineMeta.version || 'unknown';
+  const previousCommit = engineMeta.sourceCommit || globalState.sourceCommit || null;
+
+  const isLocalSource =
+    !/^(?:https?:\/\/|ssh:\/\/|git@|file:\/\/)/i.test(sourceRepo) &&
+    fs.existsSync(path.resolve(sourceRepo));
+  let remoteCommit = null;
+  let resolvedBranch = branch || null;
+  if (isLocalSource) {
+    const absLocal = path.resolve(sourceRepo);
+    if (fs.existsSync(path.join(absLocal, '.git'))) {
+      try {
+        remoteCommit = runGit(absLocal, ['rev-parse', 'HEAD']).trim().toLowerCase();
+      } catch {
+        remoteCommit = null;
+      }
+    }
+  } else {
+    const inspected = inspectRemote(sourceRepo, branch);
+    remoteCommit = inspected.remoteCommit;
+    resolvedBranch = branch || inspected.resolvedBranch || null;
+  }
+
+  const hasUpdate = Boolean(
+    !remoteCommit ||
+    !previousCommit ||
+    previousCommit.toLowerCase() !== remoteCommit.toLowerCase()
+  );
+
+  if (opts.checkOnly) {
+    return {
+      ok: true,
+      action: 'check',
+      scope: 'global',
+      engineRoot,
+      sourceRepo,
+      sourceBranch: resolvedBranch,
+      previousVersion,
+      previousCommit,
+      remoteCommit,
+      hasUpdate,
+      updated: false,
+    };
+  }
+
+  const needsClone = !isLocalSource;
+  const tmpRoot = needsClone ? fs.mkdtempSync(path.join(os.tmpdir(), 'dev-coach-global-update-')) : null;
+  const activeKitRoot = needsClone ? path.join(tmpRoot, 'kit-repo') : path.resolve(sourceRepo);
+
+  try {
+    if (needsClone) {
+      const cloneArgs = ['clone', '--depth', '1'];
+      if (resolvedBranch) cloneArgs.push('--branch', resolvedBranch);
+      cloneArgs.push(sourceRepo, activeKitRoot);
+      runGit(tmpRoot, cloneArgs, { timeout: 60000 });
+    }
+    if (!isKitSourceRepo(activeKitRoot)) {
+      throw new Error(`源目录不是有效的 dev-coach-kit 仓库: ${sourceRepo}`);
+    }
+
+    const pkg = readJsonSafe(path.join(activeKitRoot, 'package.json'));
+    const newVersion = (pkg && typeof pkg.version === 'string' && pkg.version.trim()) || previousVersion;
+    const newCommit = remoteCommit || null;
+
+    syncGlobalEngine(activeKitRoot, engineRoot, {
+      sourceRepo,
+      sourceBranch: resolvedBranch,
+      sourceCommit: newCommit,
+    });
+
+    const hosts = Array.isArray(opts.agents) && opts.agents.length > 0
+      ? opts.agents
+      : Array.isArray(globalState.hosts) && globalState.hosts.length > 0
+        ? globalState.hosts
+        : null;
+    const commandStyle = globalState.commandStyle || 'both';
+    const entrypoints = installGlobalEntrypoints({
+      engineRoot,
+      hosts,
+      commandStyle,
+      sourceRepo,
+      sourceBranch: resolvedBranch,
+      sourceCommit: newCommit,
+    });
+    const cliShim = installGlobalCliShim({
+      engineRoot,
+      skipSystemIntegration: Boolean(opts.skipSystemIntegration),
+    });
+
+    const syncedProjects = [];
+    if (opts.syncProjects !== false && !opts.noHub) {
+      const registry = readRegistry(hubDir);
+      const projects = Array.isArray(registry.projects) ? registry.projects : [];
+      for (const proj of projects) {
+        const projPath = proj && proj.canonicalPath;
+        if (!projPath || !fs.existsSync(projPath)) continue;
+        if (isKitSourceRepo(projPath)) continue;
+        const projState = readJsonSafe(path.join(projPath, '.dev-coach', 'state.json'));
+        if (!projState) continue;
+        const prevMode = projState.engineMode === 'global' ? 'global' : 'full';
+        try {
+          const res = await runUpdate({
+            action: 'apply',
+            checkOnly: false,
+            source: activeKitRoot,
+            branch: resolvedBranch || '',
+            agents: null,
+            target: projPath,
+            noHub: Boolean(opts.noHub),
+            force: true,
+            json: true,
+            engineModeOverride: 'global',
+            slimToGlobal: prevMode === 'full',
+            engineRoot,
+          });
+          syncedProjects.push({
+            projectId: proj.projectId,
+            name: proj.name,
+            canonicalPath: projPath,
+            ok: Boolean(res.ok),
+            slimmedFromFull: Boolean(res.slimmedFromFull),
+            removedScriptsCount: Array.isArray(res.removed)
+              ? res.removed.filter((r) => r.startsWith('.dev-coach/scripts/')).length
+              : 0,
+            error: res.ok ? null : res.error || 'update failed',
+          });
+        } catch (err) {
+          syncedProjects.push({
+            projectId: proj.projectId,
+            name: proj.name,
+            canonicalPath: projPath,
+            ok: false,
+            slimmedFromFull: false,
+            removedScriptsCount: 0,
+            error: err.message,
+          });
+        }
+      }
+    }
+
+    let hubRestarted = false;
+    let hubStatus = null;
+    if (!opts.noRestart && !opts.noHub) {
+      const liveBefore = await checkLiveHub(hubDir, 500);
+      if (liveBefore.alive) {
+        const port = (liveBefore.hubJson && liveBefore.hubJson.port) || 4174;
+        await stopHubDaemon({ hubDir });
+        hubStatus = await ensureHubDaemonRunning({ engineRoot, hubDir, port });
+        hubRestarted = Boolean(hubStatus && hubStatus.ok);
+      }
+    }
+
+    return {
+      ok: syncedProjects.every((p) => p.ok),
+      action: 'apply',
+      scope: 'global',
+      engineRoot,
+      sourceRepo,
+      sourceBranch: resolvedBranch,
+      previousVersion,
+      newVersion,
+      previousCommit,
+      newCommit,
+      hasUpdate,
+      updated: true,
+      entrypoints: {
+        hosts: entrypoints.hosts,
+        commandStyle: entrypoints.commandStyle,
+        writtenCount: entrypoints.written.length,
+        removedCount: entrypoints.removed.length,
+      },
+      cliShim: {
+        systemShimPath: cliShim.systemShimPath,
+        pathUpdateStatus: cliShim.pathUpdateStatus,
+      },
+      syncedProjects,
+      hubRestarted,
+      hubStatus,
+    };
+  } finally {
+    if (tmpRoot) {
+      rmDirRobust(tmpRoot);
+    }
   }
 }
 
@@ -814,9 +1119,22 @@ async function main() {
   let opts;
   try {
     opts = parseArgs(rawArgs);
-    const result = await runUpdate(opts);
+    const result = opts.global ? await runGlobalUpdate(opts) : await runUpdate(opts);
     if (opts.json) {
       console.log(JSON.stringify(result, null, 2));
+    } else if (result.scope === 'global') {
+      console.log('=== Dev Coach 全局更新完成 ===');
+      console.log(`- 引擎目录：${result.engineRoot}`);
+      console.log(`- 版本：v${result.previousVersion} -> v${result.newVersion}`);
+      if (Array.isArray(result.syncedProjects)) {
+        console.log(`- 已同步项目：${result.syncedProjects.length} 个`);
+        for (const p of result.syncedProjects) {
+          console.log(`  · ${p.name} (${p.ok ? 'OK' : 'FAIL'}${p.slimmedFromFull ? `, 已瘦身清理 ${p.removedScriptsCount} 个脚本` : ''})`);
+        }
+      }
+      if (result.hubRestarted) {
+        console.log(`- Hub 已重启：${result.hubStatus && result.hubStatus.url ? result.hubStatus.url : '4174'}`);
+      }
     } else {
       formatHumanResult(result);
     }
@@ -831,4 +1149,9 @@ async function main() {
   }
 }
 
-main();
+const isDirectRun =
+  process.argv[1] &&
+  path.resolve(process.argv[1]) === path.resolve(__filename);
+if (isDirectRun) {
+  main();
+}

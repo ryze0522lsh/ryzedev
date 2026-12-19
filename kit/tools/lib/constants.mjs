@@ -296,6 +296,7 @@ export const REQUIRED_TOOL_LIB_FILES = [
   'secret-scrub.mjs',
   'steward-engine.mjs',
   'engine-paths.mjs',
+  'global-runtime.mjs',
   'host-render.mjs',
   'secret-scan.mjs',
   'focus-guard.mjs',

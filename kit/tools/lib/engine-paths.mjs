@@ -13,6 +13,8 @@ export const REPO_ROOT = path.resolve(__dirname, '..', '..', '..');
 
 export const GLOBAL_ENGINE_ASSETS = Object.freeze([
   'package.json',
+  'scripts',
+  'clients/pet-shell',
   'kit/tools',
   'kit/skills',
   'kit/rules',
@@ -204,7 +206,8 @@ export function isGlobalEngineMode(projectRoot, explicitMode) {
 }
 
 export function resolveToolPath(projectRoot, toolRelName, engineRoot) {
-  const rel = String(toolRelName || '').trim().replace(/^[./\\]+/, '');
+  const rawRel = String(toolRelName || '').trim().replace(/^[./\\]+/, '');
+  const rel = rawRel && !path.extname(rawRel) ? `${rawRel}.mjs` : rawRel;
   if (!rel) {
     throw new Error('resolveToolPath 需要非空的 toolRelName');
   }
@@ -243,6 +246,15 @@ export function resolveToolPath(projectRoot, toolRelName, engineRoot) {
   }
 
   return fallbackKitTool;
+}
+
+export function readGlobalEngineMeta(engineRoot = resolveDefaultGlobalEngineDir()) {
+  const resolvedEngine = path.resolve(
+    typeof engineRoot === 'string' && engineRoot.trim()
+      ? engineRoot.trim()
+      : resolveDefaultGlobalEngineDir()
+  );
+  return readJsonSafe(path.join(resolvedEngine, '.engine-meta.json'));
 }
 
 export function syncGlobalEngine(sourceRoot = REPO_ROOT, engineRoot = resolveDefaultGlobalEngineDir(), options = {}) {
@@ -299,11 +311,17 @@ export function syncGlobalEngine(sourceRoot = REPO_ROOT, engineRoot = resolveDef
             ? pkg.version.trim()
             : '0.0.0';
         const syncedAt = new Date().toISOString();
+        const existingMeta = readJsonSafe(path.join(resolvedEngine, '.engine-meta.json')) || {};
+        const pickMetaStr = (val, fallback = null) =>
+          typeof val === 'string' && val.trim() ? val.trim() : fallback;
         const meta = {
           schemaVersion: 1,
           version,
           syncedAt,
           sourceRoot: resolvedSource,
+          sourceRepo: pickMetaStr(options.sourceRepo, pickMetaStr(existingMeta.sourceRepo, null)),
+          sourceBranch: pickMetaStr(options.sourceBranch, pickMetaStr(existingMeta.sourceBranch, null)),
+          sourceCommit: pickMetaStr(options.sourceCommit, pickMetaStr(existingMeta.sourceCommit, null)),
         };
         fs.writeFileSync(
           path.join(stagingDir, '.engine-meta.json'),
@@ -311,6 +329,10 @@ export function syncGlobalEngine(sourceRoot = REPO_ROOT, engineRoot = resolveDef
           'utf8'
         );
 
+        const existingGlobalStatePath = path.join(resolvedEngine, 'global-state.json');
+        if (fs.existsSync(existingGlobalStatePath)) {
+          fs.copyFileSync(existingGlobalStatePath, path.join(stagingDir, 'global-state.json'));
+        }
         const hadExisting = fs.existsSync(resolvedEngine);
         if (hadExisting) {
           renameWithRetry(resolvedEngine, backupDir);

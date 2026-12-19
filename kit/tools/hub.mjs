@@ -1838,6 +1838,20 @@ async function startHub() {
         return;
       }
 
+      if (req.method === 'GET' && urlPath === '/pet-shell') {
+        const shellPath = path.resolve(__dirname, '..', '..', 'clients', 'pet-shell', 'index.html');
+        const html = fs.existsSync(shellPath)
+          ? fs.readFileSync(shellPath, 'utf8')
+          : PET_WIDGET_FALLBACK_HTML;
+        res.writeHead(200, {
+          'Content-Type': 'text/html; charset=utf-8',
+          'Cache-Control': 'no-store',
+          'X-Content-Type-Options': 'nosniff',
+        });
+        res.end(html);
+        return;
+      }
+
       if (req.method === 'GET' && (urlPath === '/api/hub/summary' || urlPath === '/api/cost/summary')) {
         const engine = await loadOptionalStewardEngine();
         const monthParam = parsedUrl.searchParams.get('month');

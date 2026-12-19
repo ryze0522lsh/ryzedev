@@ -13,10 +13,13 @@
 请从 <你的GitHub仓库地址> 拉取开发助手，严格按照仓库里的 BOOTSTRAP.md 在当前项目空间自动部署并完成体检，部署完成后直接带我开始下一步。
 ```
 
-> **或直接用零依赖一键安装 CLI（支持 `dev-coach` / `npx`）**：
+> **或直接用零依赖一键安装 CLI（支持 `dev-coach` 全局优先工作流）**：
 > ```bash
-> node scripts/install.mjs --target <你的项目目录> --agents cursor,codex   # 也可传 antigravity|workbuddy|deepseekharness|hermes|claudecode|agents
-> node scripts/install.mjs --target <你的项目目录> --agents antigravity --engine-mode global --install-git-hook   # 全局共享引擎 + MCP + Git pre-commit 硬门禁
+> node scripts/install.mjs setup                                # 一次装好全局引擎 ~/.dev-coach-engine、手动入口、自启、Hub(4174) 与桌面桌宠
+> dev-coach init --target <你的项目目录>                        # 任意项目按需轻量接入（默认 global 模式，不复制脚本）
+> dev-coach update                                              # 一键更新全局引擎、入口、已注册项目（旧 full 自动瘦身）并重启 Hub
+> dev-coach pet start|stop|status                               # 启停跨平台桌面悬浮桌宠（Ubuntu GTK3+WebKit2 / Windows 置顶小窗）
+> node scripts/install.mjs --target <你的项目目录> --agents cursor,codex   # 兼容直装（支持 antigravity|workbuddy|deepseekharness|hermes|claudecode|agents）
 > ```
 > 安装器会在系统临时目录拉取源仓库并委托 `scripts/bootstrap.mjs` 部署，同时支持 `--mode stealth`、`--style pinyin|en|both`、`--engine-mode global|full`（`--lightweight` / `--full-copy`）、`--install-git-hook`、`--export <outDir>`（多宿主独立插件包导出）、`--no-hub` 与 `--dry-run`，不在目标项目残留临时目录，安装结束自动执行 `doctor.mjs` 自检。
 
@@ -152,8 +155,8 @@
 | `specs/` | **唯一权威规格中心**（`project.md`、`glossary.md` 轻量术语表、`adr.md` 简明架构决策记录、`backlog.md`、`current/` 含 3~8 份核心模块白话文档与 `legacy-docs-index.md`、`active/`、`archive/`） |
 | `qa/verify-<app>.md` & `qa/reports/` | 项目可复用本地启动/点测/留证剧本（`qa/verify-<app>.md`），以及交付整体测试报告（`YYYY-MM-DD-release-test.md`）与缺陷单（`YYYY-MM-DD-defects.md`）存档目录 |
 | `.dev-coach/legacy-archive/<时间戳>/` | 旧项目打包收起的旧文档、冲突旧规则与确认零引用退役目录 + `manifest.json`（含原路径与 SHA-256，支持 `legacy-archive.mjs restore` 一键原路径无损还原；自动加入 `.git/info/exclude` 与 `checkpoint.mjs`/`continue.mjs` 排除列表，仅本机留底不污染业务提交） |
-| `.dev-coach/scripts/`（或全局引擎 `~/.dev-coach-engine/`） | 零依赖本地工具箱（共 25 个 CLI 工具 + 14 个 `lib/*.mjs` + 15 个 `adapters/*.mjs` + `pet-widget/widget.mjs`）：`full` 模式复制到 `.dev-coach/scripts/`，`--engine-mode global` 模式共享 `DEV_COACH_ENGINE_DIR` / `~/.dev-coach-engine/` 并仅在项目保留轻量状态与 `mcp-server.mjs` 接线，新增零依赖 stdio MCP Server（`mcp-server.mjs`）、多宿主插件导出（`export-plugin.mjs`）与 Git `pre-commit` 硬门禁（`git-hook.mjs`） |
-| `clients/pet-shell/` | **可选 `P1` 桌面悬浮桌宠客户端**（`bridge.mjs`、`index.html`、`README.md`、`src-tauri/tauri.conf.json`）：完全隔离于核心 `kit/`/`qa-kit/`/`scripts/` 与根 `package.json`，纯 HTTP REST + SSE 消费 `127.0.0.1:4174` Hub（未启动时无缝降级至浏览器 `pet-widget` 与本地 `steward-inbox.json`） |
+| `.dev-coach/scripts/`（或全局引擎 `~/.dev-coach-engine/`） | 零依赖本地工具箱（共 25 个 CLI 工具 + 16 个 `lib/*.mjs` 含 `global-runtime.mjs` + 15 个 `adapters/*.mjs` + `pet-widget/widget.mjs`）：`full` 模式复制到 `.dev-coach/scripts/`，`global` 模式（`dev-coach init` 默认）共享 `~/.dev-coach-engine/` 并仅在项目保留轻量状态与薄接线；通过 `dev-coach update` 可一键更新全局引擎并自动将旧 `full` 项目瘦身为 `global` |
+| `clients/pet-shell/` | **跨平台零编译桌面悬浮桌宠客户端**（`bridge.mjs`、`index.html`、`launcher.mjs`、`linux-gtk-pet.py`、`README.md`、`src-tauri/tauri.conf.json`）：Ubuntu 使用系统 GTK3+WebKit2 透明无边框置顶窗口，Windows 使用 Edge/Chrome `--app` + Win32 置顶小窗，均直连 `127.0.0.1:4174/pet-shell`（可折叠为迷你桌宠球并一键打开总看板） |
 | `.dev-coach/config.json`、`milestone-progress.json` & `milestones/<slug>.json` | `/dc-init` 持久化配置（含 `commandStyle`）与按里程碑 `<slug>` 隔离的任务/子分身实时进度状态文件（均已排除出 Git 检查点） |
 | `.dev-coach/reports/takeover-report.md` | 接续接管后生成的白话《接盘交底报告》 |
 | 业务源码 / 配置 / 真相源 / `outputs/` / `.runtime/` | **原位保护不动**：正在运行的源码、配置、SQL/OpenAPI/依赖清单等真相源、被代码硬编码引用文件及运行产物目录原位保留并在 `README.md` 与 `AGENTS.md` 标明边界 |

@@ -18,7 +18,9 @@ An isolated, zero-dependency presentation client for the Dev Coach Shared Hub (`
 ## Files
 
 - `bridge.mjs`: Pure Node.js `>=18` (`node:*` built-ins only) `PetShellBridge` class and CLI.
-- `index.html`: Zero-dependency compact frosted-glass overlay UI (5 pet mood SVGs, project switcher, capacity HUD, <=3 steward action buttons, SSE live updates, and optional `window.__TAURI__` invoke hook falling back to `fetch`).
+- `index.html`: Zero-dependency compact frosted-glass overlay UI (5 pet mood SVGs, collapsible mini orb toggle, open-board button, project switcher, capacity HUD, <=3 steward action buttons, SSE live updates, GTK `dcShell` drag/resize/open-board bridge, and optional `window.__TAURI__` invoke hook falling back to `fetch`).
+- `launcher.mjs`: Cross-platform zero-compile desktop pet launcher (`start|stop|restart|status|open`, auto-starts Hub daemon, selects Linux GTK3+WebKit2, Windows Edge/Chrome `--app` + Win32 topmost helper, or browser fallback).
+- `linux-gtk-pet.py`: Zero-dependency native Linux GTK3 + WebKit2 frameless transparent always-on-top window host for `GET /pet-shell`.
 - `src-tauri/tauri.conf.json`: Tauri v2 desktop wrapper manifest (`transparent`, `alwaysOnTop`, `decorations: false`, `skipTaskbar: false`, `frontendDist: "../"`, `identifier: "dev.coach.petshell"`).
 
 ## Offline Local Verification

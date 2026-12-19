@@ -41,6 +41,7 @@ export const DOMAIN_TEST_FILES = [
   'scripts/tests/multi-host-export-and-skills.test.mjs',
   'scripts/tests/mcp-server-and-gates.test.mjs',
   'scripts/tests/focus-guard.test.mjs',
+  'scripts/tests/global-setup-and-pet.test.mjs',
 ];
 
 export const SUITE_FILES = {

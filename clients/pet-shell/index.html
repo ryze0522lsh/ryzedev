@@ -308,17 +308,78 @@
     .compact .collapsible {
       display: none;
     }
+
+    .mini-orb {
+      display: none;
+      width: 72px;
+      height: 72px;
+      margin: 8px auto;
+      border-radius: 50%;
+      background: var(--glass-bg);
+      backdrop-filter: blur(18px);
+      -webkit-backdrop-filter: blur(18px);
+      border: 2px solid var(--accent-blue);
+      box-shadow: 0 10px 26px rgba(2, 6, 23, 0.52);
+      align-items: center;
+      justify-content: center;
+      position: relative;
+      cursor: pointer;
+    }
+
+    .mini-orb.state-sleeping { border-color: #64748b; }
+    .mini-orb.state-guarding { border-color: var(--accent-blue); box-shadow: 0 0 0 4px rgba(56, 189, 248, 0.22), 0 10px 26px rgba(2, 6, 23, 0.5); }
+    .mini-orb.state-warning { border-color: var(--accent-amber); box-shadow: 0 0 0 4px rgba(251, 191, 36, 0.24), 0 10px 26px rgba(2, 6, 23, 0.5); }
+    .mini-orb.state-blocked { border-color: var(--accent-red); box-shadow: 0 0 0 4px rgba(248, 113, 113, 0.28), 0 10px 26px rgba(2, 6, 23, 0.5); }
+    .mini-orb.state-celebrating { border-color: var(--accent-green); box-shadow: 0 0 0 4px rgba(74, 222, 128, 0.24), 0 10px 26px rgba(2, 6, 23, 0.5); }
+
+    .mini-badge {
+      position: absolute;
+      top: -2px;
+      right: -2px;
+      min-width: 18px;
+      height: 18px;
+      padding: 0 5px;
+      border-radius: 999px;
+      background: var(--accent-red);
+      color: #fff;
+      font-size: 10px;
+      font-weight: 700;
+      display: none;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .mini-badge.visible { display: flex; }
+
+    body.mini-mode .shell-wrap {
+      padding: 4px;
+      max-width: 96px;
+    }
+
+    body.mini-mode .glass-card {
+      display: none;
+    }
+
+    body.mini-mode .mini-orb {
+      display: flex;
+    }
   </style>
 </head>
 <body>
   <div class="shell-wrap">
+    <div class="mini-orb state-sleeping" id="miniOrb" title="点击展开桌宠卡片">
+      <div id="miniOrbAvatar"></div>
+      <span class="mini-badge" id="miniOrbBadge">0</span>
+    </div>
     <div class="glass-card" id="petShellCard">
-      <div class="drag-bar" data-tauri-drag-region>
+      <div class="drag-bar" id="dragBar" data-tauri-drag-region>
         <div class="conn-pill">
           <span class="conn-dot offline" id="connDot"></span>
           <span id="connLabel">Offline · 127.0.0.1:4174</span>
         </div>
         <div class="bar-actions">
+          <button type="button" class="icon-btn" id="openBoardBtn" title="打开总看板">看板↗</button>
+          <button type="button" class="icon-btn" id="toggleMiniBtn" title="收起为迷你桌宠球">—</button>
           <button type="button" class="icon-btn" id="toggleCompactBtn" title="Toggle compact view">Compact</button>
           <button type="button" class="icon-btn" id="refreshBtn" title="Refresh state">Sync</button>
         </div>
@@ -476,6 +537,21 @@
         avatarEl.className = 'pet-avatar state-' + esc(mood);
         avatarEl.innerHTML = buildMascotSvg(mood);
 
+        var miniOrb = document.getElementById('miniOrb');
+        var miniOrbAvatar = document.getElementById('miniOrbAvatar');
+        var miniOrbBadge = document.getElementById('miniOrbBadge');
+        var unreadCount = Array.isArray(state.pendingGuidance) ? state.pendingGuidance.length : 0;
+        if (miniOrb) {
+          miniOrb.className = 'mini-orb state-' + esc(mood);
+        }
+        if (miniOrbAvatar) {
+          miniOrbAvatar.innerHTML = buildMascotSvg(mood);
+        }
+        if (miniOrbBadge) {
+          miniOrbBadge.textContent = String(unreadCount);
+          miniOrbBadge.className = 'mini-badge' + (unreadCount > 0 ? ' visible' : '');
+        }
+
         document.getElementById('petPersona').textContent = persona;
         var moodBadge = document.getElementById('petMoodBadge');
         moodBadge.className = 'mood-badge state-' + esc(mood);
@@ -584,8 +660,69 @@
         }
       }
 
+      function notifyNativeShell(payload) {
+        try {
+          if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.dcShell) {
+            window.webkit.messageHandlers.dcShell.postMessage(payload);
+            return true;
+          }
+        } catch (_err) {
+          // ignore native bridge error
+        }
+        return false;
+      }
+
+      function setMiniMode(enabled) {
+        document.body.classList.toggle('mini-mode', Boolean(enabled));
+        var w = enabled ? 110 : 360;
+        var h = enabled ? 110 : 480;
+        if (!notifyNativeShell({ action: 'resize', width: w, height: h })) {
+          try {
+            window.location.hash = '#dc-resize=' + w + 'x' + h;
+          } catch (_err) {
+            // ignore
+          }
+        }
+      }
+
       document.getElementById('toggleCompactBtn').addEventListener('click', function () {
         document.getElementById('petShellCard').classList.toggle('compact');
+      });
+
+      document.getElementById('toggleMiniBtn').addEventListener('click', function () {
+        setMiniMode(true);
+      });
+
+      var miniOrbEl = document.getElementById('miniOrb');
+      var orbDragMoved = false;
+      var orbStartX = 0;
+      var orbStartY = 0;
+      miniOrbEl.addEventListener('mousedown', function (ev) {
+        orbDragMoved = false;
+        orbStartX = ev.screenX;
+        orbStartY = ev.screenY;
+        if (ev.button === 0 && ev.altKey) {
+          notifyNativeShell({ action: 'drag' });
+        }
+      });
+      miniOrbEl.addEventListener('click', function (ev) {
+        if (Math.abs(ev.screenX - orbStartX) > 6 || Math.abs(ev.screenY - orbStartY) > 6 || orbDragMoved) {
+          return;
+        }
+        setMiniMode(false);
+      });
+
+      document.getElementById('openBoardBtn').addEventListener('click', function () {
+        var boardUrl = HUB_URL + '/';
+        if (!notifyNativeShell({ action: 'open-board', url: boardUrl })) {
+          window.open(boardUrl, '_blank', 'noopener');
+        }
+      });
+
+      document.getElementById('dragBar').addEventListener('mousedown', function (ev) {
+        if (ev.button !== 0) return;
+        if (ev.target && typeof ev.target.closest === 'function' && ev.target.closest('button,select,a')) return;
+        notifyNativeShell({ action: 'drag' });
       });
 
       document.getElementById('refreshBtn').addEventListener('click', function () {

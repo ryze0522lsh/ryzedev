@@ -7,11 +7,12 @@ description: 首次一键环境体检、全自动探测配置、单卡默认方�
 
 > 定位：在项目部署开发助手后，通过统一入口 `dc-init` **先全自动静默探测一切，再只用 1 张默认方案预览确认卡让用户拍板 1~2 项关键决定**，确认后一口气完成配置持久化、端裁剪、规范重塑与安全归档，并给出清晰边界引导。
 
-> **反跳过红线**：**严禁因已存在 `AGENTS.md`、`README.md` 或 `config.json` 含 `initialized: true` 而跳过本技能！** 只要触发 `dc-init`（注意区分宿主自带工程初始化，勿误用宿主内置初始化），就必须走完体检、单卡预览与项目盘查。
+> **反跳过红线**：**严禁因已有 `AGENTS.md`、`README.md` 或 `initialized: true` 而跳过本技能！** 触发 `dc-init`（区分宿主自带工程初始化）须走完体检、单卡预览与盘查。
 
 ## Phase 1：全自动静默探测（零拷问，严禁脑补）
 
-1. **执行体检与配置读取**：运行 `node .dev-coach/scripts/doctor.mjs --json` 与 `node .dev-coach/scripts/progress.mjs get-config --json`；若套件文件缺失或异常，先提示运行 `update.mjs --force` 或重跑部署。
+0. **未接入兜底**：无 `.dev-coach/state.json` 时先跑 `dev-coach init --target . --agents <当前宿主>` 轻量接入，再继续。
+1. **体检与配置**：跑 `node .dev-coach/scripts/doctor.mjs --json` 与 `node .dev-coach/scripts/progress.mjs get-config --json`；异常时提示 `dev-coach update` 或重跑部署。
 2. **静默推导默认方案**（判定信号见 `references/preview-and-reshape-templates.md` §1）：
    - **宿主 / `--agents`**：按当前运行宿主上下文与 `.dev-coach/state.json.adapters` 自动识别（单一宿主默认仅保留当前端）。
    - **类型与形态**：识别 `new`/`existing`、`ui`/`non-ui`、真实技术栈与运行/测试命令；**默认保持英文代码目录 `--layout-style en`**。
@@ -48,7 +49,7 @@ description: 首次一键环境体检、全自动探测配置、单卡默认方�
 
 ## Phase 4：四项入口边界引导与自然开工
 
-展示精简完成卡（含看板 `node .dev-coach/scripts/board.mjs` 提示）与**四项入口边界速查**，立即推进下一步：
+展示精简完成卡（含总看板 `http://127.0.0.1:4174/` 与桌宠 `dev-coach pet` 提示）与**四项入口边界速查**，推进下一步：
 
 | 入口 / 技能 | 核心定位与写权限边界 | 什么时候用它 |
 | :--- | :--- | :--- |

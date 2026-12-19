@@ -428,6 +428,13 @@ export function buildHostCheatSheet(hostProfileOrId, _skillName = '', options = 
   return lines.join('\n');
 }
 
+export function rewriteGlobalToolCommands(text) {
+  return String(text || '').replace(
+    /node\s+\.dev-coach\/scripts\/([A-Za-z0-9._-]+?)(?:\.mjs)?(?=\s|$|[`'")\]};,])/g,
+    'dev-coach run $1'
+  );
+}
+
 export function renderSkillForHost(rawSkillMd, options = {}) {
   const {
     hostId = 'agents',
@@ -472,6 +479,10 @@ export function renderSkillForHost(rawSkillMd, options = {}) {
     includeCheatSheet === true ||
     (includeCheatSheet !== false && CHEAT_SHEET_SKILL_SET.has(effectiveSkillName));
 
+  if (engineMode === 'global') {
+    text = rewriteGlobalToolCommands(text);
+  }
+
   if (!shouldInject) {
     return text;
   }
@@ -494,6 +505,7 @@ export function renderCommandForHost(rawCommandMd, options = {}) {
     pair = null,
     variant = null,
     skillsRelDir = null,
+    engineMode = 'full',
   } = options;
   const profile = getHostCapabilityProfile(hostId);
   let text = String(rawCommandMd || '');
@@ -516,6 +528,10 @@ export function renderCommandForHost(rawCommandMd, options = {}) {
   const targetSkillsDir = skillsRelDir || profile.paths.skillsDir;
   if (targetSkillsDir && targetSkillsDir !== '.cursor/skills') {
     text = text.replace(/\.cursor\/skills\//g, `${targetSkillsDir}/`);
+  }
+
+  if (engineMode === 'global') {
+    text = rewriteGlobalToolCommands(text);
   }
 
   return text;
