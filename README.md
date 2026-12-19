@@ -5,6 +5,36 @@
 
 ---
 
+## 3 分钟快速上手（全局装一次，项目按需接入）
+
+> **前提条件**：本机已安装 **Node.js `>= 18`** 和 **Git**（零第三方依赖，无需 `npm install` 或 `node_modules`）。
+
+1. **第 1 步：全局安装一次（项目外，只需执行一次）**
+   ```bash
+   git clone --depth 1 https://github.com/ryze0522lsh/ryzedev.git ~/.dev-coach-src
+   node ~/.dev-coach-src/scripts/install.mjs setup
+   ```
+   > Windows PowerShell 可将 `~/.dev-coach-src` 换成 `$HOME\.dev-coach-src`；安装完成后临时克隆目录可删可留。  
+   > 这一条 `setup` 会自动完成：① 安装全局引擎到 `~/.dev-coach-engine/`；② 安装全局 `dev-coach` 命令（Windows 自动加入用户 `PATH`，Linux/macOS 写入 `~/.local/bin/dev-coach`）；③ 自动探测已装 AI 工具并**仅写入手动入口技能**（`dc-init`、`dc-jiexufenxi`、`dc-jiexukaifa`、`dc-gengxin`，未接入项目零打扰）；④ 配置登录自启；⑤ 拉起总看板 Hub（`http://127.0.0.1:4174/`）和桌面悬浮桌宠（Ubuntu GTK3+WebKit2 透明置顶窗 / Windows 置顶小窗）。新开终端运行 `dev-coach status` 可查看在线状态。
+
+2. **第 2 步：在需要使用的项目里按需接入**
+   - **推荐（AI 对话内直接触发）**：打开目标项目，在 Codex 输入 `$dc-init`（Cursor / Antigravity 等输入 `/dc-init`）。检测到未接入时会自动执行 `dev-coach init` 轻量挂载（默认 `global` 模式，不向项目复制脚本），随后给出 1 张默认方案预览确认卡，确认即完成建档并出现在桌宠列表。
+   - **终端先挂再开对话**：`cd <你的项目目录> && dev-coach init`（然后再输入 `/dc-init`）。
+   - **接手陌生 GitHub 仓库或老项目（零污染）**：直接输入 `/dc-jiexufenxi <仓库地址或本地目录>` 只读摸底，定方向后输入 `/dc-jiexukaifa`，默认以 `stealth` 隐身托管接入。
+
+3. **第 3 步：日常开发与使用桌宠**
+   - 用大白话提需求或修 Bug 即可，助手会按 S/M/L 风险分级自动推进（微改直接 TDD，中/大功能先确认需求 → 原型 → 架构 → 里程碑），改坏了说“回退到上一个版本”即可无损还原。
+   - 桌面悬浮桌宠实时显示焦点项目状态、脑容量水位与多项目切换；点 `—` 可折叠成迷你圆球，点 `看板↗` 直达 `http://127.0.0.1:4174/` 完整总看板。常用控制：`dev-coach pet start|stop|status`、`dev-coach hub open`。
+   - 文档同步核对用 `/dc-tongbu`（`/dc-sync`），上线交付验收用 `/dc-ceshijiaofu`（`/dc-qa`）。
+
+4. **第 4 步：日后一键升级（全局生效）**
+   ```bash
+   dev-coach update
+   ```
+   （或在对话中输入 `/dc-gengxin` / `$dc-gengxin`）自动更新 `~/.dev-coach-engine/`、刷新全局入口、同步所有已注册项目（旧 `full` 项目自动瘦身）并重启 Hub。
+
+---
+
 ## 一、一句话自动部署 / 零门槛命令行安装与 `/dc-init` 首次配置
 
 在 **Cursor** 或 **Codex** 中打开你的新项目或已有项目，把下面这句话发给它（将 `<你的GitHub仓库地址>` 替换为你的实际仓库链接）：
